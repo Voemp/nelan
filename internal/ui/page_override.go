@@ -153,12 +153,15 @@ func (w *workspace) renderOverridePage() {
 			if i < len(resolvedSocks) {
 				socksPort = resolvedSocks[i].Port
 			}
+			resources := make([]routing.Resource, 0, len(p.Resources)+len(p.SSHResources))
+			resources = append(resources, p.Resources...)
+			resources = append(resources, p.SSHResources...)
 			profiles = append(profiles, routing.OverrideProfile{
 				ID:           p.ID,
 				Name:         p.Name,
 				Gateway:      p.Gateway,
 				Online:       p.Status == app.Online,
-				Resources:    p.Resources,
+				Resources:    resources,
 				Disabled:     p.Disabled,
 				SOCKSEnabled: p.SOCKSEnabled,
 				SOCKSPort:    socksPort,

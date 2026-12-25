@@ -147,6 +147,7 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, try
 		s.mu.Unlock()
 		if oldSession != nil {
 			_ = oldSession.Close()
+			s.sshPool.closeProfile(profile.ID)
 		}
 		s.logs.Addf(LogWarn, "接入点「%s」连接已断开（自动重连已关闭）", profile.Name)
 		s.notify(NotifyEvent{
@@ -176,6 +177,7 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, try
 		s.mu.Unlock()
 		if oldSession != nil {
 			_ = oldSession.Close()
+			s.sshPool.closeProfile(profile.ID)
 			oldSession = nil
 		}
 		s.logs.Addf(LogInfo, "接入点「%s」正在自动续期会话", profile.Name)
@@ -220,6 +222,7 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, try
 		s.mu.Unlock()
 		if oldSession != nil {
 			_ = oldSession.Close()
+			s.sshPool.closeProfile(profile.ID)
 		}
 		s.logs.Addf(LogWarn, "接入点「%s」无法自动重连：%s", profile.Name, problem)
 		s.notify(NotifyEvent{
@@ -247,6 +250,7 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, try
 	s.mu.Unlock()
 	if oldSession != nil {
 		_ = oldSession.Close()
+		s.sshPool.closeProfile(profile.ID)
 	}
 	s.logs.Addf(LogInfo, "接入点「%s」正在自动重新登录", profile.Name)
 	ok, asked := s.attemptLogin(reloginCtx, profile, reloginConn, true, false, true)

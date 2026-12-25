@@ -23,13 +23,14 @@ func (w *workspace) renderProfileModal() {
 		ui.OnCleanup(func() { modalAlive = false })
 
 		profile := draft.Profile
-		var hasSavedPW, hasSavedSPA bool
-		var pwErr, spaErr error
+		var hasSavedPW, hasSavedSPA, hasSavedSSHPW bool
+		var pwErr, spaErr, sshPWErr error
 		if !draft.IsNew {
 			hasSavedPW, pwErr = w.service.PasswordAvailable(profile.ID)
 			var value string
 			value, spaErr = w.service.ReadSavedSPA(profile.ID)
 			hasSavedSPA = value != ""
+			hasSavedSSHPW, sshPWErr = w.service.SSHJumpPasswordAvailable(profile.ID)
 		}
 
 		name := ui.NewSignal(profile.Name)
@@ -66,6 +67,21 @@ func (w *workspace) renderProfileModal() {
 			initialPort = app.DefaultProfileSOCKSPort
 		}
 		socksPort := ui.NewSignal(strconv.Itoa(initialPort))
+		sshJump := profile.SSHJump
+		sshExpanded := ui.NewSignal(sshJump.Enabled || sshJump.Host != "" || len(sshJump.Targets) > 0)
+		sshEnabled := ui.NewSignal(sshJump.Enabled)
+		sshHost := ui.NewSignal(sshJump.Host)
+		initialSSHPort := sshJump.Port
+		if initialSSHPort <= 0 {
+			initialSSHPort = 22
+		}
+		sshPort := ui.NewSignal(strconv.Itoa(initialSSHPort))
+		sshUsername := ui.NewSignal(sshJump.Username)
+		sshPassword := ui.NewSignal("")
+		sshClearPassword := ui.NewSignal(false)
+		sshKeyPath := ui.NewSignal(sshJump.KeyPath)
+		sshHostKey := ui.NewSignal(sshJump.HostKey)
+		sshTargets := ui.NewSignal(strings.Join(sshJump.Targets, ", "))
 
 		isEasyConnect := func() bool {
 			return protocolIDFor(protocolLabel.Get()) == store.ProtocolEasyConnect
@@ -92,11 +108,18 @@ func (w *workspace) renderProfileModal() {
 		if pwErr != nil {
 			vaultProblem = pwErr.Error()
 		}
+		if sshPWErr != nil {
+			vaultProblem = sshPWErr.Error()
+		}
 		errMsg := ui.NewSignal(vaultProblem)
 
 		pwPlaceholder := "输入密码（安全存储）"
 		if hasSavedPW {
 			pwPlaceholder = "登录身份不变可留空"
+		}
+		sshPasswordPlaceholder := "输入 SSH 密码或私钥口令"
+		if hasSavedSSHPW {
+			sshPasswordPlaceholder = "已保存，留空保留"
 		}
 		// A saved security code belongs to the gateway that stored it. Editing
 		// the address can trigger automatic discovery before the profile is saved.
@@ -184,25 +207,49 @@ func (w *workspace) renderProfileModal() {
 				errMsg.Set("独立 SOCKS5 端口必须是 1 到 65535 之间的整数")
 				return
 			}
+			rawSSHPort := strings.TrimSpace(sshPort.Peek())
+			if rawSSHPort == "" {
+				rawSSHPort = "22"
+			}
+			sshPortNum, parseErr := strconv.Atoi(rawSSHPort)
+			if parseErr != nil || sshPortNum < 1 || sshPortNum > 65535 {
+				errMsg.Set("SSH 跳板端口必须是 1 到 65535 之间的整数")
+				return
+			}
+			var sshTargetList []string
+			if rawTargets := strings.TrimSpace(sshTargets.Peek()); rawTargets != "" {
+				sshTargetList = []string{rawTargets}
+			}
 			next := store.Profile{
-				ID:           profile.ID,
-				Name:         name.Peek(),
-				Protocol:     proto,
-				Gateway:      gateway.Peek(),
-				Method:       methodIDFor(auth.methodLabel.Peek()),
-				Username:     username.Peek(),
-				Domain:       strings.TrimSpace(auth.domain.Peek()),
-				Phone:        phone.Peek(),
-				HID:          hid.Peek(),
-				HIDMAC:       hidMAC.Peek(),
-				HIDHostname:  hidHostname.Peek(),
-				HIDRegister:  hidRegister.Peek(),
-				Remember:     remember.Peek(),
-				AutoLogin:    autoLogin.Peek(),
+				ID:          profile.ID,
+				Name:        name.Peek(),
+				Protocol:    proto,
+				Gateway:     gateway.Peek(),
+				Method:      methodIDFor(auth.methodLabel.Peek()),
+				Username:    username.Peek(),
+				Domain:      strings.TrimSpace(auth.domain.Peek()),
+				Phone:       phone.Peek(),
+				HID:         hid.Peek(),
+				HIDMAC:      hidMAC.Peek(),
+				HIDHostname: hidHostname.Peek(),
+				HIDRegister: hidRegister.Peek(),
+				Remember:    remember.Peek(),
+				AutoLogin:   autoLogin.Peek(),
+				SSHJump: store.SSHJump{
+					Enabled:  sshEnabled.Peek(),
+					Host:     strings.TrimSpace(sshHost.Peek()),
+					Port:     sshPortNum,
+					Username: strings.TrimSpace(sshUsername.Peek()),
+					KeyPath:  strings.TrimSpace(sshKeyPath.Peek()),
+					HostKey:  strings.TrimSpace(sshHostKey.Peek()),
+					Targets:  sshTargetList,
+				},
 				SOCKSEnabled: socksOn,
 				SOCKSPort:    dedicatedPort,
 			}
 			pw := password.Peek()
+			sshPW := sshPassword.Peek()
+			clearSSHPW := sshClearPassword.Peek()
 			// Discovery shows the current default. Re-detecting an existing
 			// automatic profile must not turn it into a different identity.
 			if !draft.IsNew && profile.Domain == "" && next.Method == profile.Method &&
@@ -224,7 +271,13 @@ func (w *workspace) renderProfileModal() {
 			saving.Set(true)
 			spaCode, removeSPA := spa.Peek(), clearSPA.Peek()
 			go func() {
-				err := w.service.SaveProfileWithCredentials(next, pw, spaCode, removeSPA)
+				err := w.service.SaveProfileWithOptions(next, app.ProfileCredentialUpdate{
+					Password:             pw,
+					SPACode:              spaCode,
+					ClearSPA:             removeSPA,
+					SSHJumpPassword:      sshPW,
+					ClearSSHJumpPassword: clearSSHPW,
+				})
 				c.Post(func() {
 					if !modalAlive || w.ctx.Err() != nil {
 						return
@@ -519,6 +572,139 @@ func (w *workspace) renderProfileModal() {
 									style.Enter(style.Collapse(true), style.Opacity(0)),
 									style.Exit(style.Collapse(true), style.Opacity(0)),
 								)
+							})
+						})
+					})
+
+					ui.Column().Style(
+						style.Width(style.Fill),
+						style.Gap(8),
+						style.NoShrink(true),
+						style.Padding(8, 10),
+						style.Radius(8),
+						style.Background(kit.Tokens.SubCardBg),
+						style.BorderWidth(1),
+						style.BorderColor(kit.Tokens.Border),
+					).Children(func() {
+						ui.Row().
+							Key("toggle-profile-ssh-jump").
+							Label("SSH 跳板").
+							Role(ui.RoleButton).
+							Style(
+								style.Width(style.Fill),
+								style.Align(style.Center),
+								style.Justify(style.SpaceBetween),
+								style.Cursor(style.CursorPointer),
+							).
+							OnClick(func() {
+								sshExpanded.Set(!sshExpanded.Peek())
+							}).
+							Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+									ui.Text("SSH 跳板（出站）").Style(
+										style.FontSize(12.5),
+										style.FontWeight(style.Medium),
+										style.TextColor(kit.Tokens.TextSecondary),
+									)
+									ui.Text(func() string {
+										if !sshEnabled.Get() {
+											return "未启用"
+										}
+										host := strings.TrimSpace(sshHost.Get())
+										if host == "" {
+											return "已启用"
+										}
+										return "已启用 · " + host
+									}).Style(kit.TextCaption)
+								})
+								kit.Icon(kit.IconChevronDown, 14, kit.Tokens.TextMuted).Style(
+									thanksChevronRotateTransition,
+									style.When(sshExpanded, style.Rotate(180)),
+								)
+							})
+
+						ui.Show(sshExpanded, func() {
+							ui.Column().Style(
+								style.Width(style.Fill),
+								style.Gap(8),
+								style.PaddingTop(2),
+								style.NoShrink(true),
+								kit.CollapseTransition,
+								style.Enter(style.Collapse(true), style.Opacity(0)),
+								style.Exit(style.Collapse(true), style.Opacity(0)),
+							).Children(func() {
+								kit.Checkbox(sshEnabled, "启用 SSH 跳板（SSH 主机需在当前接入点资源范围内）", "field-profile-ssh-enabled")
+								ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
+									ui.Box().Style(style.Grow(2), style.Basis(0), style.MinWidth(0)).Children(func() {
+										kit.TextField(sshHost,
+											kit.WithLabel("SSH 主机"),
+											kit.WithPlaceholder("192.168.1.123"),
+											kit.WithKey("field-profile-ssh-host"),
+											kit.WithFullWidth(),
+										)
+									})
+									ui.Box().Style(style.Width(84), style.NoShrink(true)).Children(func() {
+										kit.TextField(sshPort,
+											kit.WithLabel("端口"),
+											kit.WithPlaceholder("22"),
+											kit.WithKey("field-profile-ssh-port"),
+											kit.WithFullWidth(),
+										)
+									})
+									ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+										kit.TextField(sshUsername,
+											kit.WithLabel("用户名"),
+											kit.WithPlaceholder("root"),
+											kit.WithKey("field-profile-ssh-username"),
+											kit.WithFullWidth(),
+										)
+									})
+								})
+								ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
+									ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+										kit.TextField(sshPassword,
+											kit.WithLabel("密码 / 私钥口令"),
+											kit.WithPassword(true),
+											kit.WithPlaceholder(sshPasswordPlaceholder),
+											kit.WithKey("field-profile-ssh-password"),
+											kit.WithFullWidth(),
+										)
+									})
+									ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+										kit.TextField(sshKeyPath,
+											kit.WithLabel("私钥文件（可选）"),
+											kit.WithPlaceholder("~/.ssh/id_ed25519"),
+											kit.WithKey("field-profile-ssh-key-path"),
+											kit.WithFullWidth(),
+										)
+									})
+								})
+								ui.Show(func() bool { return hasSavedSSHPW }, func() {
+									kit.Checkbox(sshClearPassword, "清除已保存的 SSH 密码", "field-profile-ssh-clear-password").OnChange(func() {
+										if sshClearPassword.Peek() {
+											sshPassword.Set("")
+										}
+									})
+								})
+								ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
+									ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+										kit.TextField(sshTargets,
+											kit.WithLabel("允许的目标"),
+											kit.WithPlaceholder("192.168.1.123:6379, 192.168.1.0/24"),
+											kit.WithKey("field-profile-ssh-targets"),
+											kit.WithFullWidth(),
+										)
+									})
+									ui.Box().Style(style.Width(200), style.NoShrink(true)).Children(func() {
+										kit.TextField(sshHostKey,
+											kit.WithLabel("主机指纹（可选）"),
+											kit.WithPlaceholder("SHA256:..."),
+											kit.WithKey("field-profile-ssh-host-key"),
+											kit.WithFullWidth(),
+										)
+									})
+								})
+								ui.Text("先通过当前接入点连接 SSH 主机，再由 SSH 主机访问目标。目标可填 IP、CIDR 或域名，可用 :端口 限制端口，多个用逗号分隔。").Style(kit.TextCaption)
 							})
 						})
 					})

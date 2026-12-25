@@ -104,6 +104,16 @@ func (s Settings) IsAutoDownloadUpdates() bool {
 	return s.AutoDownloadUpdates != nil && *s.AutoDownloadUpdates
 }
 
+type SSHJump struct {
+	Enabled  bool     `json:"enabled,omitempty"`
+	Host     string   `json:"host,omitempty"`
+	Port     int      `json:"port,omitempty"`
+	Username string   `json:"username,omitempty"`
+	KeyPath  string   `json:"key_path,omitempty"`
+	HostKey  string   `json:"host_key,omitempty"`
+	Targets  []string `json:"targets,omitempty"`
+}
+
 type Profile struct {
 	ID          string          `json:"id"`
 	Name        string          `json:"name"`
@@ -120,6 +130,9 @@ type Profile struct {
 	Remember    bool            `json:"remember,omitempty"`
 	AutoLogin   bool            `json:"auto_login,omitempty"`
 	Disabled    map[string]bool `json:"disabled,omitempty"`
+	// SSHJump adds an optional SSH jump-host layer for selected TCP targets.
+	// Credentials are stored separately in the system secret store.
+	SSHJump SSHJump `json:"ssh_jump,omitempty"`
 	// SOCKSEnabled enables a dedicated loopback SOCKS5 listener for this
 	// profile. It is disabled by default; SOCKSPort 0 means auto-assigned.
 	SOCKSEnabled bool `json:"socks_enabled,omitempty"`

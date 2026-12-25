@@ -90,7 +90,7 @@ func (s *Service) testRouteLocked(result RouteTestResult, request routeRequest) 
 	for _, profile := range s.config.Profiles {
 		profileNames[profile.ID] = profile.Name
 		current := s.connections[profile.ID]
-		if current == nil || len(current.resources) == 0 {
+		if current == nil {
 			continue
 		}
 		match, err := s.matchLocked(request, profile)
@@ -123,6 +123,12 @@ func (s *Service) testRouteLocked(result RouteTestResult, request routeRequest) 
 		}
 		appDisplay := displayAppName(result.AppName, result.AppID)
 		switch {
+		case result.AppID == sshJumpAppID:
+			if result.ProfileName != "" {
+				result.Message = fmt.Sprintf("已匹配接入点「%s」的 SSH 跳板，将经 SSH 跳板转发", result.ProfileName)
+			} else {
+				result.Message = "已匹配 SSH 跳板，将经 SSH 跳板转发"
+			}
 		case result.ProfileName != "" && appDisplay != "":
 			result.Message = fmt.Sprintf("已匹配接入点「%s」的应用「%s」，将通过隧道转发", result.ProfileName, appDisplay)
 		case result.ProfileName != "":
@@ -323,7 +329,7 @@ func findMatchingResource(resources []routing.Resource, disabled map[string]bool
 		if !res.Matches(target) {
 			continue
 		}
-		if !disabled[res.AppID] {
+		if isSSHJumpResource(res) || !disabled[res.AppID] {
 			return res, false, true
 		}
 		if !haveDisabled {

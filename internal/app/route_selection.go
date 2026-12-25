@@ -43,8 +43,9 @@ func (s *Service) matchLocked(request routeRequest, profile store.Profile) (rout
 	if current == nil {
 		return routeMatch{}, routing.ErrUnmatched
 	}
+	resources := profileResourcesWithSSH(profile, current.resources)
 	match := func(target routing.Target) (routeMatch, bool) {
-		r, disabled, found := findMatchingResource(current.resources, profile.Disabled, target)
+		r, disabled, found := findMatchingResource(resources, profile.Disabled, target)
 		return routeMatch{target: target, resource: r, disabled: disabled}, found
 	}
 	if request.resolved == nil {

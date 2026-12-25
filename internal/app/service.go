@@ -47,8 +47,9 @@ type ProfileState struct {
 	store.Profile
 	Status           Status
 	Problem          string
+	Resources        []routing.Resource // gateway-provided application resources
+	SSHResources     []routing.Resource // synthetic resources for configured SSH jump targets
 	AwaitingApproval bool
-	Resources        []routing.Resource
 	Pending          *Prompt
 }
 
@@ -107,6 +108,7 @@ type Service struct {
 	subscribers     map[chan struct{}]struct{}
 	settingsWake    chan struct{}
 	connections     map[string]*connection
+	sshPool         *sshJumpPool
 	routes          *routing.Snapshot
 	internal        *internalNames
 	generation      uint64
@@ -148,6 +150,7 @@ func Open(path string, secrets Secrets, connect Connector) (*Service, error) {
 		subscribers:    make(map[chan struct{}]struct{}),
 		settingsWake:   make(chan struct{}),
 		connections:    make(map[string]*connection),
+		sshPool:        newSSHJumpPool(),
 		flows:          make(map[*flow]struct{}),
 	}
 	s.rebuildLocked()
@@ -407,7 +410,8 @@ func (s *Service) State() State {
 	state := State{Profiles: make([]ProfileState, 0, len(s.config.Profiles))}
 	for _, profile := range s.config.Profiles {
 		profile.Disabled = maps.Clone(profile.Disabled)
-		view := ProfileState{Profile: profile, Status: Offline}
+		profile.SSHJump.Targets = slices.Clone(profile.SSHJump.Targets)
+		view := ProfileState{Profile: profile, Status: Offline, SSHResources: sshJumpResources(profile)}
 		if current := s.connections[profile.ID]; current != nil {
 			view.Status, view.Problem = current.status, current.problem
 			view.AwaitingApproval = current.awaitingApproval
@@ -459,13 +463,46 @@ func (s *Service) SaveProfileWithPassword(profile store.Profile, password string
 	return s.SaveProfileWithCredentials(profile, password, "", false)
 }
 
+// ProfileCredentialUpdate carries optional secrets updated with a profile.
+// Empty values preserve existing stored secrets unless the matching clear flag
+// is set.
+type ProfileCredentialUpdate struct {
+	Password             string
+	SPACode              string
+	ClearSPA             bool
+	SSHJumpPassword      string
+	ClearSSHJumpPassword bool
+}
+
 // SaveProfileWithCredentials saves a profile together with optional password
 // and aTrust SPA security code. An empty spaCode keeps the existing saved code
 // unless clearSPA is set. With Remember off, a supplied password is available
 // in memory for the next login only.
 func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, spaCode string, clearSPA bool) error {
+	return s.SaveProfileWithOptions(profile, ProfileCredentialUpdate{
+		Password: password,
+		SPACode:  spaCode,
+		ClearSPA: clearSPA,
+	})
+}
+
+// SaveProfileWithOptions saves a profile and all optional credentials atomically.
+func (s *Service) SaveProfileWithOptions(profile store.Profile, creds ProfileCredentialUpdate) error {
+	password := creds.Password
+	spaCode := strings.TrimSpace(creds.SPACode)
+	clearSPA := creds.ClearSPA
+	sshJumpPassword := creds.SSHJumpPassword
+	clearSSHJumpPassword := creds.ClearSSHJumpPassword
 	profile.Name = strings.TrimSpace(profile.Name)
 	profile.Protocol = profile.NormalizedProtocol()
+	sshJump, err := normalizeSSHJump(profile.SSHJump)
+	if err != nil {
+		return err
+	}
+	profile.SSHJump = sshJump
+	if sshJumpPassword != "" && s.secrets == nil {
+		return errors.New("系统凭据库不可用，无法保存 SSH 跳板密码")
+	}
 	spaCode = strings.TrimSpace(spaCode)
 	if profile.Protocol != store.ProtocolATrust {
 		spaCode = ""
@@ -523,6 +560,21 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 	}
 	unifiedPort := store.NormalizeSettings(s.config.Settings).SOCKSPort
 	index := s.profileIndex(profile.ID)
+	isNew := index < 0
+	if profile.SSHJump.Enabled && profile.SSHJump.KeyPath == "" {
+		hasNew := sshJumpPassword != ""
+		hasSaved := false
+		if !isNew && !clearSSHJumpPassword {
+			value, readErr := s.loginSecretLocked(profile.ID+sshJumpKeySuffix, "SSH 跳板密码")
+			if readErr != nil {
+				return readErr
+			}
+			hasSaved = len(value) > 0
+		}
+		if !hasNew && !hasSaved {
+			return errors.New("请填写 SSH 跳板密码或私钥文件")
+		}
+	}
 	if profile.SOCKSPort == 0 {
 		if index >= 0 {
 			resolved := ResolveProfileSOCKSPorts(s.config.Profiles, unifiedPort)
@@ -538,7 +590,6 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 	}
 	next := s.config
 	next.Profiles = slices.Clone(next.Profiles)
-	isNew := index < 0
 	gatewayChanged := false
 	resetLogin := false
 	if isNew {
@@ -576,9 +627,17 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 			}
 		}
 	}
-	if err := s.commitProfileLocked(next, profile.ID, resetLogin, spaUpdate, savedPassword); err != nil {
+	var sshUpdate *string
+	if sshJumpPassword != "" {
+		sshUpdate = &sshJumpPassword
+	} else if clearSSHJumpPassword {
+		empty := ""
+		sshUpdate = &empty
+	}
+	if err := s.commitProfileLocked(next, profile.ID, resetLogin, spaUpdate, savedPassword, sshUpdate); err != nil {
 		return err
 	}
+	s.sshPool.closeProfile(profile.ID)
 	if profile.Method == "auth/psw" && password != "" {
 		current := s.connections[profile.ID]
 		if current == nil {
@@ -617,6 +676,22 @@ func (s *Service) PasswordAvailable(id string) (bool, error) {
 		return len(value) > 0, err
 	}
 	return false, nil
+}
+
+// SSHJumpPasswordAvailable reports whether an SSH jump password is stored.
+func (s *Service) SSHJumpPasswordAvailable(id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.profileIndex(id) < 0 || s.secrets == nil {
+		return false, nil
+	}
+	value, err := s.loginSecretLocked(id+sshJumpKeySuffix, "SSH 跳板密码")
+	return len(value) > 0, err
+}
+
+func (s *Service) HasSavedSSHJumpPassword(id string) bool {
+	available, _ := s.SSHJumpPasswordAvailable(id)
+	return available
 }
 
 func (s *Service) HasSavedSPA(id string) bool {
@@ -683,9 +758,11 @@ func (s *Service) DeleteProfile(id string) error {
 	next.Profiles = slices.Delete(slices.Clone(next.Profiles), index, index+1)
 	next.Choices = slices.DeleteFunc(slices.Clone(next.Choices), func(choice store.Choice) bool { return choice.ProfileID == id })
 	clearSPA := ""
-	if err := s.commitProfileLocked(next, id, true, &clearSPA, ""); err != nil {
+	clearSSH := ""
+	if err := s.commitProfileLocked(next, id, true, &clearSPA, "", &clearSSH); err != nil {
 		return err
 	}
+	s.sshPool.closeProfile(id)
 	s.logs.Addf(LogInfo, "已删除接入点「%s」", name)
 	return nil
 }
@@ -859,7 +936,12 @@ func (s *Service) rebuildLocked() {
 	profiles := make([]routing.Profile, 0, len(s.config.Profiles))
 	for _, profile := range s.config.Profiles {
 		if current := s.connections[profile.ID]; current != nil {
-			profiles = append(profiles, routing.Profile{ID: profile.ID, Online: current.status == Online, Resources: current.resources, Disabled: profile.Disabled})
+			profiles = append(profiles, routing.Profile{
+				ID:        profile.ID,
+				Online:    current.status == Online,
+				Resources: profileResourcesWithSSH(profile, current.resources),
+				Disabled:  profile.Disabled,
+			})
 		}
 	}
 	choices := make(map[routing.Target]string, len(s.config.Choices))

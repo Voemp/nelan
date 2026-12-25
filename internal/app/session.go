@@ -330,6 +330,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	current.session = session
 	current.resources = slices.Clone(session.Resources())
 	current.status = Online
+	s.sshPool.closeProfile(profile.ID)
 	current.problem = credentialWarning
 	if profile.Remember {
 		// A forced password change during this attempt supersedes the
@@ -595,6 +596,7 @@ func (s *Service) Disconnect(id string, forget bool) error {
 	if current.cancel != nil {
 		current.cancel()
 	}
+	s.sshPool.closeProfile(id)
 	previous := &connection{status: Offline, resources: current.resources}
 	if !forget && remember {
 		previous.resume, previous.passphrase = current.resume, current.passphrase
@@ -706,6 +708,7 @@ func (s *Service) Close() {
 	clear(s.connections)
 	clear(s.subscribers)
 	s.mu.Unlock()
+	s.sshPool.closeAll()
 	for _, snap := range snapshots {
 		if saveErr := s.secrets.Set(snap.id+".session", snap.data); saveErr != nil {
 			s.logs.Addf(LogWarn, "接入点「%s」关闭时保存会话失败，请检查系统凭据库", snap.name)
@@ -805,7 +808,13 @@ func (s *Service) dialTunnel(ctx context.Context, source, displayTarget string, 
 	}
 	profile := s.config.Profiles[index]
 	disabled := maps.Clone(profile.Disabled)
-	res, _, _ := findMatchingResource(current.resources, disabled, actual)
+	resources := profileResourcesWithSSH(profile, current.resources)
+	res, _, _ := findMatchingResource(resources, disabled, actual)
+	sshJump := isSSHJumpResource(res)
+	if sshRes, ok := sshJumpResource(profile, actual); ok {
+		res = sshRes
+		sshJump = true
+	}
 	scope := formatTunnelScope(profileDisplayName(profile), strings.TrimSpace(res.AppName))
 	session := current.session
 	s.mu.Unlock()
@@ -813,9 +822,18 @@ func (s *Service) dialTunnel(ctx context.Context, source, displayTarget string, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	conn, err := session.DialContext(vpn.WithDisabledApps(ctx, disabled), actual.Network, actual.Address())
+	var conn net.Conn
+	if sshJump {
+		conn, err = s.dialSSHJump(ctx, profile, current, actual)
+	} else {
+		conn, err = session.DialContext(vpn.WithDisabledApps(ctx, disabled), actual.Network, actual.Address())
+	}
 	if err != nil {
-		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%s", source, scope, dest, vpn.ErrorDetail(err))
+		kind := "隧道失败"
+		if sshJump {
+			kind = "SSH 跳板失败"
+		}
+		s.logs.Addf(LogWarn, "[分流] %s -> %s%s %s：%s", source, kind, scope, dest, vpn.ErrorDetail(err))
 		if errors.Is(err, vpn.ErrSessionExpired) {
 			s.handleSessionExpired(id, current)
 		}

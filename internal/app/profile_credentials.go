@@ -11,9 +11,12 @@ import (
 // commitProfileLocked invalidates credentials before publishing a new identity.
 // Keep the old values only in memory so an error writing either store can be
 // rolled back without ever including a secret in config.json.
-func (s *Service) commitProfileLocked(next store.Config, id string, resetLogin bool, spa *string, password string) (err error) {
+func (s *Service) commitProfileLocked(next store.Config, id string, resetLogin bool, spa *string, password string, sshPassword *string) (err error) {
 	if s.secrets == nil && spa != nil && *spa != "" {
 		return errors.New("系统凭据库不可用，无法保存安全码")
+	}
+	if s.secrets == nil && sshPassword != nil && *sshPassword != "" {
+		return errors.New("系统凭据库不可用，无法保存 SSH 跳板密码")
 	}
 	type edit struct {
 		key   string
@@ -23,6 +26,9 @@ func (s *Service) commitProfileLocked(next store.Config, id string, resetLogin b
 	if s.secrets != nil {
 		if spa != nil {
 			edits = append(edits, edit{id + ".spa", []byte(*spa)})
+		}
+		if sshPassword != nil {
+			edits = append(edits, edit{id + sshJumpKeySuffix, []byte(*sshPassword)})
 		}
 		index := s.profileIndex(id)
 		clearLogin := resetLogin && index >= 0 && s.config.Profiles[index].Remember
@@ -62,6 +68,9 @@ func (s *Service) commitProfileLocked(next store.Config, id string, resetLogin b
 		if apply(e) != nil {
 			if e.key == id+".password" && password != "" {
 				return errors.New("无法保存密码，请允许访问系统凭据库，或取消勾选记住登录信息")
+			}
+			if e.key == id+sshJumpKeySuffix && sshPassword != nil && *sshPassword != "" {
+				return errors.New("无法保存 SSH 跳板密码，请检查系统凭据库")
 			}
 			return errors.New("无法更新登录凭据或安全码，请检查系统凭据库")
 		}
