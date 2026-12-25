@@ -13,7 +13,7 @@ import (
 
 const (
 	// DefaultVersion is the fallback version when the executable has no embedded version.
-	DefaultVersion = "0.3.4"
+	DefaultVersion = "0.3.5"
 
 	// DefaultCheckInterval is the fallback automatic update check interval.
 	DefaultCheckInterval = 24 * time.Hour
