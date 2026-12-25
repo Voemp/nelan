@@ -23,6 +23,33 @@ import (
 	"github.com/mythologyli/zju-connect/client/easyconnect"
 )
 
+func TestConnectEasyConnectSavedSessionTransientFailureIsNotExpired(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	saved, err := encodeEasyConnectSession(addr, "twf-saved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err = Connect(ctx, Settings{
+		Protocol:   "easyconnect",
+		Gateway:    "https://" + addr,
+		Resume:     saved,
+		ResumeOnly: true,
+	}, nil)
+	if err == nil {
+		t.Fatal("expected resume failure against closed port")
+	}
+	if errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("transient setup failure must not be reported as ErrSessionExpired: %v", err)
+	}
+}
+
 func TestNormalizeECDomainAndBuildResources(t *testing.T) {
 	if got := normalizeECDomain("*.Example.EDU."); got != "*.example.edu" {
 		t.Fatalf("normalizeECDomain wildcard = %q, want *.example.edu", got)
@@ -266,5 +293,27 @@ func TestEasyConnectL3StackTCPAndExpiry(t *testing.T) {
 	}
 	if _, err := l3.dialTCP(dialCtx, &net.TCPAddr{IP: peerIP, Port: 8080}); !errors.Is(err, ErrSessionExpired) {
 		t.Fatalf("dialTCP after expiry = %v, want ErrSessionExpired", err)
+	}
+}
+
+func TestEasyConnectSessionEncodeParseAndHelpers(t *testing.T) {
+	encoded, err := encodeEasyConnectSession("vpn.example.edu:443", "twf-test-123")
+	if err != nil {
+		t.Fatalf("encodeEasyConnectSession: %v", err)
+	}
+	if !HasSessionSID(encoded) {
+		t.Fatal("expected HasSessionSID to recognize EasyConnect session data")
+	}
+	if got := parseEasyConnectSession(encoded, "vpn.example.edu:443"); got != "twf-test-123" {
+		t.Fatalf("parseEasyConnectSession matching gateway = %q, want twf-test-123", got)
+	}
+	if got := parseEasyConnectSession(encoded, "other.example.edu:443"); got != "" {
+		t.Fatalf("parseEasyConnectSession mismatched gateway = %q, want empty", got)
+	}
+	if stripped := StripSessionSID(string(encoded)); stripped != "" {
+		t.Fatalf("StripSessionSID should clear EasyConnect TwfID, got %q", stripped)
+	}
+	if got := parseEasyConnectSession([]byte(`{"protocol":"atrust","gateway":"vpn.example.edu:443","twf_id":"x"}`), ""); got != "" {
+		t.Fatalf("unexpected non-easyconnect session accepted: %q", got)
 	}
 }

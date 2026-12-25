@@ -702,8 +702,11 @@ func StripSessionSID(raw string) string {
 	return string(out)
 }
 
-// HasSessionSID distinguishes a resumable aTrust session from device-only data.
+// HasSessionSID distinguishes a resumable aTrust or EasyConnect session from device-only data.
 func HasSessionSID(raw []byte) bool {
+	if parseEasyConnectSession(raw, "") != "" {
+		return true
+	}
 	var data auth.ClientAuthData
 	if json.Unmarshal(raw, &data) != nil {
 		return false

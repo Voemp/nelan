@@ -172,8 +172,11 @@ func (s *Session) CheckSession(ctx context.Context) error {
 
 // ClientData returns the latest serialized auth.ClientAuthData snapshot for this session.
 func (s *Session) ClientData() ([]byte, error) {
-	if s == nil || s.ec != nil {
+	if s == nil {
 		return nil, nil
+	}
+	if s.ec != nil {
+		return s.ec.clientData()
 	}
 	return s.health.clientData()
 }

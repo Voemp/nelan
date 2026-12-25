@@ -161,7 +161,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 			value, readErr = s.loginSecretLocked(profile.ID+".password", "密码")
 			passphrase = string(value)
 		}
-		if readErr == nil && isATrust && len(resume) == 0 {
+		if readErr == nil && len(resume) == 0 {
 			resume, readErr = s.loginSecretLocked(profile.ID+".session", "会话")
 			if readErr != nil && fresh && !autoReconnect && !current.startup && passwordLogin && passphrase != "" {
 				// An explicit password can authenticate even when the previously
@@ -173,7 +173,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	}
 	needsPassword := current.startup && passwordLogin && passphrase == ""
 	const missingPassword = "未找到已保存的密码，请手动登录并选择保存密码"
-	if readErr == nil && needsPassword && (!isATrust || !vpn.HasSessionSID(resume)) {
+	if readErr == nil && needsPassword && !vpn.HasSessionSID(resume) {
 		readErr = errors.New(missingPassword)
 	}
 	if readErr != nil {
@@ -303,6 +303,11 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 			resume = current.resume
 		}
 		if errors.Is(err, context.Canceled) {
+			current.resume = slices.Clone(resume)
+		} else if profile.NormalizedProtocol() == store.ProtocolEasyConnect && !errors.Is(err, vpn.ErrSessionExpired) {
+			// Keep a saved EasyConnect TwfID across transient setup/network
+			// failures so the next retry can still resume it; only discard it
+			// once the gateway explicitly invalidates the session.
 			current.resume = slices.Clone(resume)
 		} else {
 			current.resume = s.preserveSessionWithoutSIDLocked(profile, resume)
