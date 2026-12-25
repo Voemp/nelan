@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"nelan/internal/store"
 	"nelan/internal/ui/kit"
 	"nelan/internal/vpn"
 )
@@ -27,18 +28,65 @@ type profileAuth struct {
 
 func newProfileAuth(draft *profileModalState) *profileAuth {
 	profile := draft.Profile
+	domain := strings.TrimSpace(profile.Domain)
 	mode := automaticDomain
-	if strings.TrimSpace(profile.Domain) != "" {
+	var config *vpn.GatewayAuth
+	if domain != "" {
 		mode = manualDomain
+		if saved := savedGatewayAuth(profile); saved != nil {
+			if _, ok := saved.Choose(methodIDFor(methodLabelFor(profile.Method)), domain); ok {
+				config = saved
+			}
+		}
 	}
 	return &profileAuth{
 		methodLabel:  ui.NewSignal(methodLabelFor(profile.Method)),
-		domain:       ui.NewSignal(strings.TrimSpace(profile.Domain)),
+		domain:       ui.NewSignal(domain),
 		domainMode:   ui.NewSignal(mode),
-		config:       ui.NewSignalFunc((*vpn.GatewayAuth)(nil), nil),
+		config:       ui.NewSignalFunc(config, nil),
 		problem:      ui.NewSignal(""),
 		preferMethod: !draft.IsNew,
 	}
+}
+
+func savedGatewayAuth(profile store.Profile) *vpn.GatewayAuth {
+	saved := profile.GatewayAuth
+	if saved == nil || len(saved.Options) == 0 {
+		return nil
+	}
+	config := &vpn.GatewayAuth{
+		DefaultDomain: saved.DefaultDomain,
+		Options:       make([]vpn.AuthOption, 0, len(saved.Options)),
+	}
+	for _, opt := range saved.Options {
+		config.Options = append(config.Options, vpn.AuthOption{
+			AuthType:    opt.AuthType,
+			AuthName:    opt.AuthName,
+			LoginDomain: opt.LoginDomain,
+			Supported:   opt.Supported,
+		})
+	}
+	return config
+}
+
+func (a *profileAuth) snapshot() *store.GatewayAuth {
+	config := a.config.Peek()
+	if config == nil || len(config.Options) == 0 {
+		return nil
+	}
+	saved := &store.GatewayAuth{
+		DefaultDomain: config.DefaultDomain,
+		Options:       make([]store.AuthOption, 0, len(config.Options)),
+	}
+	for _, opt := range config.Options {
+		saved.Options = append(saved.Options, store.AuthOption{
+			AuthType:    opt.AuthType,
+			AuthName:    opt.AuthName,
+			LoginDomain: opt.LoginDomain,
+			Supported:   opt.Supported,
+		})
+	}
+	return saved
 }
 
 func (a *profileAuth) selection() [3]string {

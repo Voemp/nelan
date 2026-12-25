@@ -104,6 +104,21 @@ func (s Settings) IsAutoDownloadUpdates() bool {
 	return s.AutoDownloadUpdates != nil && *s.AutoDownloadUpdates
 }
 
+type AuthOption struct {
+	AuthType    string `json:"auth_type"`
+	AuthName    string `json:"auth_name,omitempty"`
+	LoginDomain string `json:"login_domain,omitempty"`
+	Supported   bool   `json:"supported,omitempty"`
+}
+
+// GatewayAuth caches the non-sensitive authentication sources advertised by a
+// profile's gateway for display in the editor. Login still fetches the live
+// configuration from the gateway.
+type GatewayAuth struct {
+	DefaultDomain string       `json:"default_domain,omitempty"`
+	Options       []AuthOption `json:"options,omitempty"`
+}
+
 type SSHJump struct {
 	Enabled  bool     `json:"enabled,omitempty"`
 	Host     string   `json:"host,omitempty"`
@@ -122,6 +137,7 @@ type Profile struct {
 	Method      string          `json:"method"`
 	Username    string          `json:"username,omitempty"`
 	Domain      string          `json:"domain,omitempty"`
+	GatewayAuth *GatewayAuth    `json:"gateway_auth,omitempty"`
 	Phone       string          `json:"phone,omitempty"`
 	HID         string          `json:"hid,omitempty"`
 	HIDMAC      string          `json:"hid_mac,omitempty"`

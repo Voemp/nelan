@@ -260,11 +260,13 @@ func (w *workspace) renderProfileModal() {
 				next.Method = "auth/psw"
 				next.Domain = ""
 				next.Phone = ""
+				next.GatewayAuth = nil
 			} else {
 				next.HID = ""
 				next.HIDMAC = ""
 				next.HIDHostname = ""
 				next.HIDRegister = false
+				next.GatewayAuth = auth.snapshot()
 			}
 			stopDetection()
 			detecting.Set(false)

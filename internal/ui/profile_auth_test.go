@@ -312,6 +312,33 @@ func TestProfileAuthAutoDetectFiltersAndPersistsSource(t *testing.T) {
 	}
 }
 
+func TestProfileAuthSavedDetectedDomainReopensAsSelect(t *testing.T) {
+	svc, tt := openAuthForm(t, func(context.Context, string) (vpn.GatewayAuth, error) {
+		return vpn.GatewayAuth{DefaultDomain: "local", Options: []vpn.AuthOption{
+			{AuthType: "auth/psw", LoginDomain: "local", AuthName: "本地密码认证", Supported: true},
+			{AuthType: "auth/psw", LoginDomain: "corp", AuthName: "企业账号", Supported: true},
+		}}, nil
+	})
+	clickAuthControl(t, tt, "检测")
+	waitForAuthText(t, tt, "本地密码认证")
+	clickAuthControl(t, tt, "认证域")
+	clickAuthControl(t, tt, "企业账号 · corp")
+	clickAuthControl(t, tt, "保存接入点")
+	waitForAuthText(t, tt, "办公网")
+	profiles := svc.State().Profiles
+	if len(profiles) != 1 || profiles[0].Domain != "corp" || profiles[0].GatewayAuth == nil {
+		t.Fatalf("saved source or detected options missing: %+v", profiles)
+	}
+	clickAuthControl(t, tt, "编辑 办公网")
+	if tt.HasText("手动认证域") || !tt.HasText("企业账号") {
+		t.Fatalf("saved detected domain reverted to manual input: %v", tt.Texts())
+	}
+	clickAuthControl(t, tt, "认证域")
+	if !tt.HasText("本地密码认证") || !tt.HasText("corp") {
+		t.Fatalf("saved detected domains are not selectable: %v", tt.Texts())
+	}
+}
+
 func TestEditingSPAInvalidatesDetectedSourcesButKeepsDomain(t *testing.T) {
 	for _, supported := range []bool{true, false} {
 		_, tt := openAuthForm(t, func(context.Context, string) (vpn.GatewayAuth, error) {
