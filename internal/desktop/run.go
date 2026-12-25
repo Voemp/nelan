@@ -151,6 +151,7 @@ func runMain() bool {
 	}
 	updateMgr := updater.NewManager(updater.Options{
 		CurrentVersion: appVersion,
+		StatePath:      filepath.Join(appDir, "update-state.json"),
 		OnRelaunch: func() {
 			quitting.Store(true)
 			mygo.App.Relaunch()
@@ -160,16 +161,23 @@ func runMain() bool {
 		},
 	})
 	options.Updater = updateMgr
+	updateScheduler := updater.NewScheduler(updater.SchedulerOptions{
+		Manager: updateMgr,
+		Interval: func() time.Duration {
+			return time.Duration(service.Settings().UpdateCheckIntervalSeconds) * time.Second
+		},
+		Logger: func(level, msg string) {
+			service.Log(app.LogLevel(level), msg)
+		},
+	})
+	options.TriggerUpdateCheck = updateScheduler.Trigger
 
 	var win *mygo.Window
 	var tray *mygo.Tray
+	trayIcons := &trayIconState{}
 	if runtime.GOOS == "windows" {
 		options.SetTrayIcon = func(monochrome bool) error {
-			if tray == nil {
-				return fmt.Errorf("系统托盘不可用")
-			}
-			opts := trayOptions(runtime.GOOS, "", monochrome)
-			return tray.SetIcon(opts.Icon, opts.IconIsTemplate)
+			return trayIcons.setMonochrome(monochrome)
 		}
 	}
 	trayCtx, cancelTray := context.WithCancel(context.Background())
@@ -186,6 +194,7 @@ func runMain() bool {
 		win.Show()
 		win.Restore()
 		win.Focus()
+		updateScheduler.Trigger()
 	}
 
 	// Keep process alive when the main window is hidden to the system tray.
@@ -203,6 +212,7 @@ func runMain() bool {
 	})
 	mygo.App.OnQuit(func() {
 		cancelTray()
+		trayIcons.detach()
 		if tray != nil {
 			tray.Destroy()
 			tray = nil
@@ -250,11 +260,12 @@ func runMain() bool {
 		})
 
 		initialTip := trayToolTipText(service.State())
-		t, err := mygo.NewTray(trayOptions(runtime.GOOS, initialTip, service.MonochromeTray()))
+		t, err := mygo.NewTray(trayOptionsWithBadge(runtime.GOOS, initialTip, service.MonochromeTray(), false))
 		if err != nil {
 			logger.Printf("创建系统托盘失败：%v", err)
 		} else {
 			tray = t
+			trayIcons.attach(t, runtime.GOOS, service.MonochromeTray())
 			tray.OnClick(showMainWindow)
 			tray.OnRightClick(func() {
 				items := []*mygo.MenuItem{
@@ -384,9 +395,39 @@ func runMain() bool {
 			sendNotification("nelan-update-rollback", "nelan 更新已回退", msg, showMainWindow)
 		}
 
+		flowReady := make(chan struct{})
+		mgrCh, unsubMgr := updateMgr.Subscribe()
+		svcCh, unsubSvc := service.Subscribe()
+		go func() {
+			defer unsubMgr()
+			defer unsubSvc()
+			runUpdateFlow(trayCtx, updateFlowOptions{
+				Manager:        updateMgr,
+				Settings:       service.Settings,
+				ManagerChanges: mgrCh,
+				ServiceChanges: svcCh,
+				ShowWindow: func() {
+					showMainWindow()
+					ctrl.ShowSettings()
+				},
+				Notify: sendNotification,
+				SetTrayBadge: func(show bool) {
+					if err := trayIcons.setBadge(show); err != nil {
+						logger.Printf("更新托盘图标失败：%v", err)
+					}
+				},
+				WakeScheduler: updateScheduler.Wake,
+				Logger: func(level, msg string) {
+					service.Log(app.LogLevel(level), msg)
+				},
+				Ready: flowReady,
+			})
+		}()
+		<-flowReady
+
 		service.StartAutoLogin()
 		if os.Getenv("NELAN_DISABLE_AUTO_UPDATE") != "1" {
-			go updateMgr.CheckSilent(trayCtx)
+			go updateScheduler.Run(trayCtx)
 		}
 	})
 

@@ -45,6 +45,26 @@ func TestPlatformTrayIcon(t *testing.T) {
 	}
 }
 
+func TestPlatformTrayIconBadge(t *testing.T) {
+	for _, tc := range []struct {
+		os                   string
+		monochrome, template bool
+	}{
+		{"windows", false, false}, {"windows", true, true},
+		{"darwin", false, true}, {"darwin", true, true},
+		{"linux", false, false}, {"linux", true, false},
+	} {
+		opts := trayOptionsWithBadge(tc.os, "test", tc.monochrome, true)
+		want := assets.TrayIconBadgePNG()
+		if tc.template {
+			want = assets.TrayTemplateBadgePNG()
+		}
+		if opts.IconIsTemplate != tc.template || !bytes.Equal(opts.Icon, want) || opts.ToolTip != "test" {
+			t.Errorf("wrong badge tray for %+v", tc)
+		}
+	}
+}
+
 func TestTrayMenuStatusTextCompactWidth(t *testing.T) {
 	cases := []struct {
 		name         string

@@ -19,6 +19,10 @@ const (
 	MinHealthCheckIntervalSeconds     = 15
 	MaxHealthCheckIntervalSeconds     = 3600
 
+	DefaultUpdateCheckIntervalSeconds = 24 * 60 * 60
+	MinUpdateCheckIntervalSeconds     = 60 * 60
+	MaxUpdateCheckIntervalSeconds     = 7 * 24 * 60 * 60
+
 	ProtocolATrust      = "atrust"
 	ProtocolEasyConnect = "easyconnect"
 )
@@ -30,6 +34,10 @@ type Settings struct {
 	HealthCheckIntervalSeconds int    `json:"health_check_interval_seconds,omitempty"`
 	AutoReconnect              *bool  `json:"auto_reconnect,omitempty"`
 	NotifyOnDisconnect         *bool  `json:"notify_on_disconnect,omitempty"`
+	UpdateCheckIntervalSeconds int    `json:"update_check_interval_seconds,omitempty"`
+	NotifyOnUpdate             *bool  `json:"notify_on_update,omitempty"`
+	TrayUpdateBadge            *bool  `json:"tray_update_badge,omitempty"`
+	AutoDownloadUpdates        *bool  `json:"auto_download_updates,omitempty"`
 }
 
 func BoolPtr(v bool) *bool { return &v }
@@ -42,6 +50,10 @@ func DefaultSettings() Settings {
 		HealthCheckIntervalSeconds: DefaultHealthCheckIntervalSeconds,
 		AutoReconnect:              BoolPtr(true),
 		NotifyOnDisconnect:         BoolPtr(true),
+		UpdateCheckIntervalSeconds: DefaultUpdateCheckIntervalSeconds,
+		NotifyOnUpdate:             BoolPtr(false),
+		TrayUpdateBadge:            BoolPtr(true),
+		AutoDownloadUpdates:        BoolPtr(false),
 	}
 }
 
@@ -59,6 +71,12 @@ func NormalizeSettings(s Settings) Settings {
 	}
 	s.AutoReconnect = BoolPtr(s.IsAutoReconnect())
 	s.NotifyOnDisconnect = BoolPtr(s.IsNotifyOnDisconnect())
+	if s.UpdateCheckIntervalSeconds < MinUpdateCheckIntervalSeconds || s.UpdateCheckIntervalSeconds > MaxUpdateCheckIntervalSeconds {
+		s.UpdateCheckIntervalSeconds = DefaultUpdateCheckIntervalSeconds
+	}
+	s.NotifyOnUpdate = BoolPtr(s.IsNotifyOnUpdate())
+	s.TrayUpdateBadge = BoolPtr(s.IsTrayUpdateBadge())
+	s.AutoDownloadUpdates = BoolPtr(s.IsAutoDownloadUpdates())
 	return s
 }
 
@@ -72,6 +90,18 @@ func (s Settings) IsAutoReconnect() bool {
 
 func (s Settings) IsNotifyOnDisconnect() bool {
 	return s.NotifyOnDisconnect == nil || *s.NotifyOnDisconnect
+}
+
+func (s Settings) IsNotifyOnUpdate() bool {
+	return s.NotifyOnUpdate != nil && *s.NotifyOnUpdate
+}
+
+func (s Settings) IsTrayUpdateBadge() bool {
+	return s.TrayUpdateBadge == nil || *s.TrayUpdateBadge
+}
+
+func (s Settings) IsAutoDownloadUpdates() bool {
+	return s.AutoDownloadUpdates != nil && *s.AutoDownloadUpdates
 }
 
 type Profile struct {

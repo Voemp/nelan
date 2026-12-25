@@ -167,8 +167,10 @@ type Controller struct {
 	onQuit              func()
 	onFocusChallenge    func(string)
 	onSyncNetwork       func()
+	onShowSettings      func()
 	pendingQuit         bool
 	pendingFocusProfile string
+	pendingShowSettings bool
 }
 
 // RequestQuit opens the quit confirmation modal. Safe from any goroutine.
@@ -218,16 +220,39 @@ func (ctrl *Controller) SyncNetworkState() {
 	}
 }
 
-func (ctrl *Controller) bind(onQuit func(), onFocusChallenge func(string), onSyncNetwork func()) {
+// ShowSettings brings the main window to the Settings page, where update
+// actions such as snooze and skip are available. Safe from any goroutine.
+func (ctrl *Controller) ShowSettings() {
+	if ctrl == nil {
+		return
+	}
+	ctrl.mu.Lock()
+	fn := ctrl.onShowSettings
+	if fn == nil {
+		ctrl.pendingShowSettings = true
+	}
+	ctrl.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (ctrl *Controller) bind(onQuit func(), onFocusChallenge func(string), onSyncNetwork func(), onShowSettings func()) {
 	ctrl.mu.Lock()
 	ctrl.onQuit = onQuit
 	ctrl.onFocusChallenge = onFocusChallenge
 	ctrl.onSyncNetwork = onSyncNetwork
+	ctrl.onShowSettings = onShowSettings
 	quit := ctrl.pendingQuit
 	focus := ctrl.pendingFocusProfile
+	showSettings := ctrl.pendingShowSettings
 	ctrl.pendingQuit = false
 	ctrl.pendingFocusProfile = ""
+	ctrl.pendingShowSettings = false
 	ctrl.mu.Unlock()
+	if showSettings && onShowSettings != nil {
+		onShowSettings()
+	}
 	if focus != "" && onFocusChallenge != nil {
 		onFocusChallenge(focus)
 	}
@@ -241,6 +266,7 @@ func (ctrl *Controller) unbind() {
 	ctrl.onQuit = nil
 	ctrl.onFocusChallenge = nil
 	ctrl.onSyncNetwork = nil
+	ctrl.onShowSettings = nil
 	ctrl.mu.Unlock()
 }
 
@@ -263,6 +289,8 @@ type NetworkOptions struct {
 	Controller      *Controller
 	OnConfirmQuit   func()
 	RelaunchAsAdmin func() error
+	// TriggerUpdateCheck nudges the updater scheduler to check now if due.
+	TriggerUpdateCheck func()
 }
 
 type workspace struct {
@@ -473,6 +501,13 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 					if ctx.Err() == nil {
 						w.postNetworkState(c)
 					}
+				},
+				func() {
+					c.Post(func() {
+						if ctx.Err() == nil {
+							w.activePage.Set(PageSettings)
+						}
+					})
 				},
 			)
 			ui.OnCleanup(options.Controller.unbind)
@@ -1260,14 +1295,14 @@ func formatConflictCandidates(state app.State, conflict *routing.Conflict) []str
 }
 
 func shouldShowUpdateBadge(st updater.State) bool {
-	switch st.Status {
-	case updater.StatusAvailable, updater.StatusDownloading, updater.StatusReady, updater.StatusInstalling:
-		return st.LatestVersion != ""
-	case updater.StatusError:
-		return st.Installed || st.LatestVersion != ""
-	default:
+	return updater.ShouldShowUpdateBadge(st)
+}
+
+func canDeferUpdate(st updater.State) bool {
+	if st.Installed || st.LatestVersion == "" {
 		return false
 	}
+	return st.Status == updater.StatusAvailable || st.Status == updater.StatusError
 }
 
 func clampPercent(p float32) int {
@@ -1305,6 +1340,44 @@ func (w *workspace) startInstallUpdate(_ *ui.Context) {
 	}
 	go func() {
 		_ = w.options.Updater.InstallAndRestart(w.ctx)
+	}()
+}
+
+func (w *workspace) startSnoozeUpdate(c *ui.Context) {
+	if w.options.Updater == nil {
+		return
+	}
+	go func() {
+		err := w.options.Updater.Snooze(updater.DefaultSnoozeDuration)
+		c.Post(func() {
+			if w.ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				kit.ToastError(c, err.Error())
+				return
+			}
+			kit.ToastInfo(c, "已设置稍后提醒：24 小时后再次提示")
+		})
+	}()
+}
+
+func (w *workspace) startSkipUpdate(c *ui.Context) {
+	if w.options.Updater == nil {
+		return
+	}
+	go func() {
+		err := w.options.Updater.SkipCurrent()
+		c.Post(func() {
+			if w.ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				kit.ToastError(c, err.Error())
+				return
+			}
+			kit.ToastInfo(c, "已跳过此版本，不再自动提示")
+		})
 	}()
 }
 

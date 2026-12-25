@@ -64,6 +64,74 @@ func TestEmbeddedPNGs(t *testing.T) {
 	}
 }
 
+func TestTrayBadgePNGs(t *testing.T) {
+	cases := []struct {
+		name   string
+		data   []byte
+		plain  []byte
+		w, h   int
+		dotX   int
+		dotY   int
+		gapX   int
+		gapY   int
+		redDot bool
+	}{
+		{"color", TrayIconBadgePNG(), TrayIconPNG, 32, 32, 24, 8, 0, 0, true},
+		{"template", TrayTemplateBadgePNG(), TrayTemplatePNG, 36, 36, 27, 9, 20, 9, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if bytes.Equal(tc.data, tc.plain) {
+				t.Fatalf("%s badge icon should differ from the plain icon", tc.name)
+			}
+			img, err := png.Decode(bytes.NewReader(tc.data))
+			if err != nil {
+				t.Fatalf("decode badge icon: %v", err)
+			}
+			b := img.Bounds()
+			if b.Dx() != tc.w || b.Dy() != tc.h {
+				t.Fatalf("badge icon dimensions = %dx%d, want %dx%d", b.Dx(), b.Dy(), tc.w, tc.h)
+			}
+			for _, pt := range [][2]int{
+				{b.Min.X, b.Min.Y},
+				{b.Max.X - 1, b.Min.Y},
+				{b.Min.X, b.Max.Y - 1},
+				{b.Max.X - 1, b.Max.Y - 1},
+			} {
+				if _, _, _, a := img.At(pt[0], pt[1]).RGBA(); a != 0 {
+					t.Fatalf("badge icon corner (%d,%d) alpha = %d, want transparent", pt[0], pt[1], a)
+				}
+			}
+			if _, _, _, a := img.At(b.Dx()/2, b.Dy()/2).RGBA(); a != 0xffff {
+				t.Fatalf("badge icon center alpha = %d, want opaque", a)
+			}
+			if _, _, _, a := img.At(tc.dotX, tc.dotY).RGBA(); a < 0xc000 {
+				t.Fatalf("badge dot at (%d,%d) alpha = %d, want opaque", tc.dotX, tc.dotY, a)
+			}
+			if tc.gapX > 0 {
+				if _, _, _, a := img.At(tc.gapX, tc.gapY).RGBA(); a != 0 {
+					t.Fatalf("badge gap at (%d,%d) alpha = %d, want transparent", tc.gapX, tc.gapY, a)
+				}
+			}
+			if tc.redDot {
+				foundRed := false
+				for y := 2; y < 15 && !foundRed; y++ {
+					for x := 18; x < 31; x++ {
+						r, g, bl, a := img.At(x, y).RGBA()
+						if a > 0xf000 && r > 0xd000 && g < 0x6000 && bl < 0x6000 {
+							foundRed = true
+							break
+						}
+					}
+				}
+				if !foundRed {
+					t.Fatal("badge icon has no red notification dot in the upper-right area")
+				}
+			}
+		})
+	}
+}
+
 func TestMenuBarMask(t *testing.T) {
 	img, err := png.Decode(bytes.NewReader(TrayTemplatePNG))
 	if err != nil {

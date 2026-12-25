@@ -51,7 +51,9 @@ func TestLoadMissingConfigReturnsDefaults(t *testing.T) {
 	}
 	s := cfg.Settings
 	if s.ListenAddress != "127.0.0.1" || s.SOCKSPort != 1080 || !s.IsSOCKSEnabled() ||
-		s.HealthCheckIntervalSeconds != 60 || !s.IsAutoReconnect() || !s.IsNotifyOnDisconnect() {
+		s.HealthCheckIntervalSeconds != 60 || !s.IsAutoReconnect() || !s.IsNotifyOnDisconnect() ||
+		s.UpdateCheckIntervalSeconds != store.DefaultUpdateCheckIntervalSeconds ||
+		s.IsNotifyOnUpdate() || !s.IsTrayUpdateBadge() || s.IsAutoDownloadUpdates() {
 		t.Fatalf("unexpected default settings: %+v", s)
 	}
 }
@@ -76,7 +78,9 @@ func TestLoadLegacyV1ConfigPopulatesSettingsDefaults(t *testing.T) {
 	}
 	s := cfg.Settings
 	if s.ListenAddress != "127.0.0.1" || s.SOCKSPort != 1080 || !s.IsSOCKSEnabled() ||
-		s.HealthCheckIntervalSeconds != 60 || !s.IsAutoReconnect() {
+		s.HealthCheckIntervalSeconds != 60 || !s.IsAutoReconnect() ||
+		s.UpdateCheckIntervalSeconds != store.DefaultUpdateCheckIntervalSeconds ||
+		s.IsNotifyOnUpdate() || !s.IsTrayUpdateBadge() || s.IsAutoDownloadUpdates() {
 		t.Fatalf("legacy config settings not defaulted: %+v", s)
 	}
 }
@@ -128,6 +132,10 @@ func TestSaveAndLoadPreservesSettingsAndAutoLogin(t *testing.T) {
 			HealthCheckIntervalSeconds: 120,
 			AutoReconnect:              store.BoolPtr(false),
 			NotifyOnDisconnect:         store.BoolPtr(false),
+			UpdateCheckIntervalSeconds: 6 * 60 * 60,
+			NotifyOnUpdate:             store.BoolPtr(true),
+			TrayUpdateBadge:            store.BoolPtr(false),
+			AutoDownloadUpdates:        store.BoolPtr(true),
 		},
 	}
 	if err := store.Save(path, want); err != nil {
@@ -142,7 +150,9 @@ func TestSaveAndLoadPreservesSettingsAndAutoLogin(t *testing.T) {
 	}
 	if got.Settings.ListenAddress != "::1" || got.Settings.SOCKSPort != 2080 ||
 		got.Settings.IsSOCKSEnabled() || got.Settings.HealthCheckIntervalSeconds != 120 ||
-		got.Settings.IsAutoReconnect() || got.Settings.IsNotifyOnDisconnect() {
+		got.Settings.IsAutoReconnect() || got.Settings.IsNotifyOnDisconnect() ||
+		got.Settings.UpdateCheckIntervalSeconds != 6*60*60 || !got.Settings.IsNotifyOnUpdate() ||
+		got.Settings.IsTrayUpdateBadge() || !got.Settings.IsAutoDownloadUpdates() {
 		t.Fatalf("settings mismatch: %+v", got.Settings)
 	}
 }
@@ -152,9 +162,12 @@ func TestNormalizeSettingsHandlesInvalidValues(t *testing.T) {
 		ListenAddress:              "   ",
 		SOCKSPort:                  70000,
 		HealthCheckIntervalSeconds: 5,
+		UpdateCheckIntervalSeconds: 12,
 	})
 	if got.ListenAddress != "127.0.0.1" || got.SOCKSPort != 1080 || !got.IsSOCKSEnabled() ||
-		got.HealthCheckIntervalSeconds != 60 || !got.IsAutoReconnect() {
+		got.HealthCheckIntervalSeconds != 60 || !got.IsAutoReconnect() ||
+		got.UpdateCheckIntervalSeconds != store.DefaultUpdateCheckIntervalSeconds ||
+		got.IsNotifyOnUpdate() || !got.IsTrayUpdateBadge() || got.IsAutoDownloadUpdates() {
 		t.Fatalf("normalized unexpected: %+v", got)
 	}
 }

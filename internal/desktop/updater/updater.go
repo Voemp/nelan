@@ -15,6 +15,11 @@ const (
 	// DefaultVersion is the fallback version when the executable has no embedded version.
 	DefaultVersion = "0.3.3"
 
+	// DefaultCheckInterval is the fallback automatic update check interval.
+	DefaultCheckInterval = 24 * time.Hour
+	// DefaultSnoozeDuration is how long "稍后提醒" postpones update prompts.
+	DefaultSnoozeDuration = 24 * time.Hour
+
 	errUpdatesDisabledMessage = "当前构建不支持自动更新（仅正式安装包且目录可写时可用）"
 )
 
@@ -92,6 +97,7 @@ type State struct {
 	Installed       bool
 	Error           string
 	LastCheckSilent bool
+	LastCheckedAt   time.Time
 }
 
 // Options configures a Manager instance.
@@ -100,6 +106,10 @@ type Options struct {
 	Backend        Backend
 	OnRelaunch     func()
 	Logger         func(level string, msg string)
+	// StatePath persists check timing, failure backoff, skipped versions, and snoozed reminders.
+	StatePath string
+	// Now overrides the clock for deterministic tests.
+	Now func() time.Time
 }
 
 // Manager coordinates checking, downloading/staging, and relaunching updates
@@ -109,6 +119,8 @@ type Manager struct {
 	opts        Options
 	state       State
 	pending     *Release
+	persisted   persistedState
+	now         func() time.Time
 	subscribers map[chan struct{}]struct{}
 }
 
@@ -121,14 +133,46 @@ func NewManager(opts Options) *Manager {
 	if opts.Backend == nil {
 		opts.Backend = mygoBackend{onRelaunch: opts.OnRelaunch}
 	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
 
-	return &Manager{
+	m := &Manager{
 		opts: opts,
 		state: State{
 			CurrentVersion: ver,
 			Status:         StatusIdle,
 		},
+		now:         now,
 		subscribers: make(map[chan struct{}]struct{}),
+	}
+	persisted, err := loadPersistedState(opts.StatePath)
+	if err != nil {
+		m.logf("WARN", "读取更新状态文件失败，将使用默认状态：%v", err)
+	} else {
+		m.persisted = persisted
+	}
+	return m
+}
+
+// Enabled reports whether the update backend supports in-app updates.
+func (m *Manager) Enabled() bool {
+	if m == nil || m.opts.Backend == nil {
+		return false
+	}
+	return m.opts.Backend.Enabled()
+}
+
+// ShouldShowUpdateBadge reports whether st represents an update the UI should surface.
+func ShouldShowUpdateBadge(st State) bool {
+	switch st.Status {
+	case StatusAvailable, StatusDownloading, StatusReady, StatusInstalling:
+		return st.LatestVersion != ""
+	case StatusError:
+		return st.Installed || st.LatestVersion != ""
+	default:
+		return false
 	}
 }
 
@@ -219,16 +263,20 @@ func (m *Manager) check(ctx context.Context, silent bool) error {
 		return m.handleUpdatesDisabled(silent)
 	}
 	rel, err := backend.Check(ctx)
+	now := m.now()
 	if err != nil {
 		if errors.Is(err, mygo.ErrUpdatesDisabled) {
 			return m.handleUpdatesDisabled(silent)
 		}
-		m.setCheckError(fmt.Errorf("检查更新失败：%w", err), silent)
+		m.setCheckError(fmt.Errorf("检查更新失败：%w", err), silent, now)
 		return err
 	}
 
 	if rel == nil {
 		m.mu.Lock()
+		m.persisted.SnoozedVersion = ""
+		m.persisted.SnoozedUntilUnixNano = 0
+		m.recordAttemptLocked(now, false)
 		m.pending = nil
 		m.state.Status = StatusUpToDate
 		m.state.LatestVersion = currentVer
@@ -240,6 +288,7 @@ func (m *Manager) check(ctx context.Context, silent bool) error {
 		m.state.Installed = false
 		m.state.Error = ""
 		m.state.LastCheckSilent = silent
+		m.state.LastCheckedAt = now
 		m.notifyLocked()
 		m.mu.Unlock()
 		m.logf("INFO", "当前已是最新版本 v%s", currentVer)
@@ -249,11 +298,49 @@ func (m *Manager) check(ctx context.Context, silent bool) error {
 	latestVer := normalizeVersion(rel.Version)
 	if latestVer == "" {
 		err := errors.New("检查更新失败：远程版本标签为空")
-		m.setCheckError(err, silent)
+		m.setCheckError(err, silent, now)
 		return err
 	}
 
 	m.mu.Lock()
+	suppressedReason := ""
+	if silent {
+		if m.persisted.SkippedVersion != "" && latestVer == m.persisted.SkippedVersion {
+			suppressedReason = "skipped"
+		} else if m.persisted.SnoozedVersion != "" && latestVer == m.persisted.SnoozedVersion &&
+			now.Before(m.persisted.snoozedUntil()) {
+			suppressedReason = "snoozed"
+		}
+	}
+	if suppressedReason != "" {
+		m.recordAttemptLocked(now, false)
+		m.pending = nil
+		m.state.Status = StatusUpToDate
+		m.state.LatestVersion = currentVer
+		m.state.ReleaseNotes = ""
+		m.state.ReleaseDate = time.Time{}
+		m.state.DownloadedBytes = 0
+		m.state.TotalBytes = 0
+		m.state.Progress = 0
+		m.state.Installed = false
+		m.state.Error = ""
+		m.state.LastCheckSilent = silent
+		m.state.LastCheckedAt = now
+		m.notifyLocked()
+		m.mu.Unlock()
+		if suppressedReason == "skipped" {
+			m.logf("INFO", "已跳过新版本 v%s", latestVer)
+		} else {
+			m.logf("INFO", "新版本 v%s 已设置稍后提醒，暂不提示", latestVer)
+		}
+		return nil
+	}
+
+	// A release we are about to surface overrides any earlier skip/snooze choice.
+	m.persisted.SkippedVersion = ""
+	m.persisted.SnoozedVersion = ""
+	m.persisted.SnoozedUntilUnixNano = 0
+	m.recordAttemptLocked(now, false)
 	m.pending = rel
 	m.state = State{
 		CurrentVersion:  currentVer,
@@ -262,6 +349,7 @@ func (m *Manager) check(ctx context.Context, silent bool) error {
 		ReleaseNotes:    rel.Notes,
 		ReleaseDate:     rel.Date,
 		LastCheckSilent: silent,
+		LastCheckedAt:   now,
 	}
 	m.notifyLocked()
 	m.mu.Unlock()
@@ -270,7 +358,27 @@ func (m *Manager) check(ctx context.Context, silent bool) error {
 	return nil
 }
 
+func (m *Manager) recordAttemptLocked(now time.Time, failed bool) {
+	if now.IsZero() {
+		now = m.now()
+	}
+	m.state.LastCheckedAt = now
+	if now.IsZero() {
+		return
+	}
+	m.persisted.LastAttemptAtUnixNano = now.UnixNano()
+	if failed {
+		m.persisted.FailureCount++
+	} else {
+		m.persisted.FailureCount = 0
+	}
+	if err := savePersistedState(m.opts.StatePath, m.persisted); err != nil {
+		m.logf("WARN", "保存更新状态文件失败：%v", err)
+	}
+}
+
 func (m *Manager) handleUpdatesDisabled(silent bool) error {
+	now := m.now()
 	m.mu.Lock()
 	m.pending = nil
 	m.state = State{CurrentVersion: m.state.CurrentVersion, Status: StatusIdle, LastCheckSilent: silent}
@@ -278,6 +386,7 @@ func (m *Manager) handleUpdatesDisabled(silent bool) error {
 		m.state.Status = StatusError
 		m.state.Error = errUpdatesDisabledMessage
 	}
+	m.recordAttemptLocked(now, false)
 	m.notifyLocked()
 	m.mu.Unlock()
 	if silent {
@@ -287,19 +396,109 @@ func (m *Manager) handleUpdatesDisabled(silent bool) error {
 	return mygo.ErrUpdatesDisabled
 }
 
-func (m *Manager) setCheckError(err error, silent bool) {
+func (m *Manager) setCheckError(err error, silent bool, now time.Time) {
 	m.mu.Lock()
+	m.recordAttemptLocked(now, true)
 	m.state.Status = StatusError
 	if m.pending == nil && !m.state.Installed {
 		m.state.LatestVersion = ""
 	}
 	m.state.Error = err.Error()
 	m.state.LastCheckSilent = silent
+	m.state.LastCheckedAt = now
 	m.notifyLocked()
 	m.mu.Unlock()
 	if !silent {
 		m.logf("WARN", "%v", err)
 	}
+}
+
+// Snooze postpones prompting for the currently available update by d. Silent
+// checks suppress the same version until the snooze expires; a manual check
+// overrides the snooze and surfaces the update again.
+func (m *Manager) Snooze(d time.Duration) error {
+	if m == nil {
+		return nil
+	}
+	if d <= 0 {
+		d = DefaultSnoozeDuration
+	}
+	now := m.now()
+	m.mu.Lock()
+	ver, ok := m.deferrableVersionLocked()
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("当前没有可稍后提醒的更新")
+	}
+	m.persisted.SnoozedVersion = ver
+	m.persisted.SnoozedUntilUnixNano = now.Add(d).UnixNano()
+	m.persisted.SkippedVersion = ""
+	m.clearPendingUpdateLocked()
+	if err := savePersistedState(m.opts.StatePath, m.persisted); err != nil {
+		m.logf("WARN", "保存更新状态文件失败：%v", err)
+	}
+	m.notifyLocked()
+	m.mu.Unlock()
+	m.logf("INFO", "已推迟新版本 v%s 的提醒至 %s", ver, now.Add(d).Format("2006-01-02 15:04"))
+	return nil
+}
+
+// SkipCurrent skips prompting for the currently available update version.
+// Automatic checks ignore this version until a newer one is published; a
+// manual check surfaces it again.
+func (m *Manager) SkipCurrent() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	ver, ok := m.deferrableVersionLocked()
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("当前没有可跳过的更新")
+	}
+	m.persisted.SkippedVersion = ver
+	m.persisted.SnoozedVersion = ""
+	m.persisted.SnoozedUntilUnixNano = 0
+	m.clearPendingUpdateLocked()
+	if err := savePersistedState(m.opts.StatePath, m.persisted); err != nil {
+		m.logf("WARN", "保存更新状态文件失败：%v", err)
+	}
+	m.notifyLocked()
+	m.mu.Unlock()
+	m.logf("INFO", "已跳过新版本 v%s", ver)
+	return nil
+}
+
+func (m *Manager) deferrableVersionLocked() (string, bool) {
+	if m.state.Installed || m.state.Status == StatusChecking || m.state.Status == StatusDownloading ||
+		m.state.Status == StatusInstalling || m.state.Status == StatusReady {
+		return "", false
+	}
+	if m.state.Status != StatusAvailable && m.state.Status != StatusError {
+		return "", false
+	}
+	ver := normalizeVersion(m.state.LatestVersion)
+	if m.pending != nil {
+		ver = normalizeVersion(m.pending.Version)
+	}
+	if ver == "" {
+		return "", false
+	}
+	return ver, true
+}
+
+func (m *Manager) clearPendingUpdateLocked() {
+	m.pending = nil
+	m.state.Status = StatusUpToDate
+	m.state.LatestVersion = m.state.CurrentVersion
+	m.state.ReleaseNotes = ""
+	m.state.ReleaseDate = time.Time{}
+	m.state.DownloadedBytes = 0
+	m.state.TotalBytes = 0
+	m.state.Progress = 0
+	m.state.Installed = false
+	m.state.Error = ""
+	m.state.LastCheckSilent = true
 }
 
 // Download invokes the release's official Install hook with live progress reporting,
@@ -457,6 +656,62 @@ func (m *Manager) RestartCanceled() {
 		m.state.Status = StatusReady
 		m.notifyLocked()
 	}
+}
+
+func (m *Manager) lastAttemptAt() time.Time {
+	if m == nil {
+		return time.Time{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.persisted.lastAttemptAt()
+}
+
+// nextAutoCheckAt computes when the next automatic check should run.
+func (m *Manager) nextAutoCheckAt(interval time.Duration, now time.Time) time.Time {
+	if interval <= 0 {
+		interval = DefaultCheckInterval
+	}
+	if m == nil {
+		return now.Add(interval)
+	}
+	m.mu.Lock()
+	p := m.persisted
+	m.mu.Unlock()
+
+	attempt := p.lastAttemptAt()
+	var due time.Time
+	switch {
+	case attempt.IsZero():
+		due = now
+	case p.FailureCount > 0:
+		due = attempt.Add(failureBackoff(p.FailureCount, interval))
+	default:
+		due = attempt.Add(interval)
+	}
+	if p.SnoozedVersion != "" && p.SnoozedUntilUnixNano > 0 {
+		snoozeAt := p.snoozedUntil()
+		if snoozeAt.Before(due) {
+			due = snoozeAt
+		}
+	}
+	return due
+}
+
+func failureBackoff(failures int, interval time.Duration) time.Duration {
+	steps := [...]time.Duration{15 * time.Minute, time.Hour, 4 * time.Hour, 24 * time.Hour}
+	idx := failures - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(steps) {
+		idx = len(steps) - 1
+	}
+	delay := steps[idx]
+	if interval > 0 && delay > interval {
+		delay = interval
+	}
+	return delay
 }
 
 func normalizeVersion(v string) string {

@@ -111,7 +111,48 @@ func settingsEqual(a, b store.Settings) bool {
 		a.IsSOCKSEnabled() == b.IsSOCKSEnabled() &&
 		a.HealthCheckIntervalSeconds == b.HealthCheckIntervalSeconds &&
 		a.IsAutoReconnect() == b.IsAutoReconnect() &&
-		a.IsNotifyOnDisconnect() == b.IsNotifyOnDisconnect()
+		a.IsNotifyOnDisconnect() == b.IsNotifyOnDisconnect() &&
+		a.UpdateCheckIntervalSeconds == b.UpdateCheckIntervalSeconds &&
+		a.IsNotifyOnUpdate() == b.IsNotifyOnUpdate() &&
+		a.IsTrayUpdateBadge() == b.IsTrayUpdateBadge() &&
+		a.IsAutoDownloadUpdates() == b.IsAutoDownloadUpdates()
+}
+
+var updateCheckIntervals = []struct {
+	label   string
+	seconds int
+}{
+	{"6 小时", 6 * 60 * 60},
+	{"12 小时", 12 * 60 * 60},
+	{"24 小时", 24 * 60 * 60},
+	{"3 天", 3 * 24 * 60 * 60},
+	{"7 天", 7 * 24 * 60 * 60},
+}
+
+var updateCheckIntervalLabels = func() []string {
+	labels := make([]string, len(updateCheckIntervals))
+	for i, opt := range updateCheckIntervals {
+		labels[i] = opt.label
+	}
+	return labels
+}()
+
+func updateCheckIntervalLabel(seconds int) string {
+	for _, opt := range updateCheckIntervals {
+		if opt.seconds == seconds {
+			return opt.label
+		}
+	}
+	return "24 小时"
+}
+
+func updateCheckIntervalSeconds(label string) int {
+	for _, opt := range updateCheckIntervals {
+		if opt.label == label {
+			return opt.seconds
+		}
+	}
+	return store.DefaultUpdateCheckIntervalSeconds
 }
 
 func socksSettingsChanged(a, b store.Settings) bool {
@@ -122,6 +163,9 @@ func socksSettingsChanged(a, b store.Settings) bool {
 
 func (w *workspace) renderSettingsPage() {
 	c := ui.Current()
+	if w.options.TriggerUpdateCheck != nil {
+		w.options.TriggerUpdateCheck()
+	}
 	committed := w.service.Settings()
 
 	listenAddr := ui.NewSignal(committed.ListenAddress)
@@ -130,6 +174,10 @@ func (w *workspace) renderSettingsPage() {
 	healthInterval := ui.NewSignal(strconv.Itoa(committed.HealthCheckIntervalSeconds))
 	autoReconnect := ui.NewSignal(committed.IsAutoReconnect())
 	notifyOnDisconnect := ui.NewSignal(committed.IsNotifyOnDisconnect())
+	updateInterval := ui.NewSignal(updateCheckIntervalLabel(committed.UpdateCheckIntervalSeconds))
+	notifyOnUpdate := ui.NewSignal(committed.IsNotifyOnUpdate())
+	trayUpdateBadge := ui.NewSignal(committed.IsTrayUpdateBadge())
+	autoDownloadUpdates := ui.NewSignal(committed.IsAutoDownloadUpdates())
 
 	listenAddrErr := ui.NewSignal("")
 	socksPortErr := ui.NewSignal("")
@@ -171,6 +219,10 @@ func (w *workspace) renderSettingsPage() {
 		next.SOCKSEnabled = store.BoolPtr(socksEnabled.Peek())
 		next.AutoReconnect = store.BoolPtr(autoReconnect.Peek())
 		next.NotifyOnDisconnect = store.BoolPtr(notifyOnDisconnect.Peek())
+		next.UpdateCheckIntervalSeconds = updateCheckIntervalSeconds(updateInterval.Peek())
+		next.NotifyOnUpdate = store.BoolPtr(notifyOnUpdate.Peek())
+		next.TrayUpdateBadge = store.BoolPtr(trayUpdateBadge.Peek())
+		next.AutoDownloadUpdates = store.BoolPtr(autoDownloadUpdates.Peek())
 
 		if settingsEqual(next, committed) {
 			return
@@ -193,6 +245,10 @@ func (w *workspace) renderSettingsPage() {
 			socksEnabled.Set(committed.IsSOCKSEnabled())
 			autoReconnect.Set(committed.IsAutoReconnect())
 			notifyOnDisconnect.Set(committed.IsNotifyOnDisconnect())
+			updateInterval.Set(updateCheckIntervalLabel(committed.UpdateCheckIntervalSeconds))
+			notifyOnUpdate.Set(committed.IsNotifyOnUpdate())
+			trayUpdateBadge.Set(committed.IsTrayUpdateBadge())
+			autoDownloadUpdates.Set(committed.IsAutoDownloadUpdates())
 			if !errors.Is(err, net.ErrClosed) {
 				kit.ToastError(c, err.Error())
 			}
@@ -252,22 +308,34 @@ func (w *workspace) renderSettingsPage() {
 	})
 
 	type discreteSettings struct {
-		socksEnabled       bool
-		autoReconnect      bool
-		notifyOnDisconnect bool
+		socksEnabled        bool
+		autoReconnect       bool
+		notifyOnDisconnect  bool
+		updateInterval      string
+		notifyOnUpdate      bool
+		trayUpdateBadge     bool
+		autoDownloadUpdates bool
 	}
 
 	ui.Watch(func() discreteSettings {
 		return discreteSettings{
-			socksEnabled:       socksEnabled.Get(),
-			autoReconnect:      autoReconnect.Get(),
-			notifyOnDisconnect: notifyOnDisconnect.Get(),
+			socksEnabled:        socksEnabled.Get(),
+			autoReconnect:       autoReconnect.Get(),
+			notifyOnDisconnect:  notifyOnDisconnect.Get(),
+			updateInterval:      updateInterval.Get(),
+			notifyOnUpdate:      notifyOnUpdate.Get(),
+			trayUpdateBadge:     trayUpdateBadge.Get(),
+			autoDownloadUpdates: autoDownloadUpdates.Get(),
 		}
 	}, func(v, _ discreteSettings) {
 		// Ignore the initial snapshot and a rollback after a write failure.
 		if v.socksEnabled == committed.IsSOCKSEnabled() &&
 			v.autoReconnect == committed.IsAutoReconnect() &&
-			v.notifyOnDisconnect == committed.IsNotifyOnDisconnect() {
+			v.notifyOnDisconnect == committed.IsNotifyOnDisconnect() &&
+			v.updateInterval == updateCheckIntervalLabel(committed.UpdateCheckIntervalSeconds) &&
+			v.notifyOnUpdate == committed.IsNotifyOnUpdate() &&
+			v.trayUpdateBadge == committed.IsTrayUpdateBadge() &&
+			v.autoDownloadUpdates == committed.IsAutoDownloadUpdates() {
 			return
 		}
 		commitSettings()
@@ -554,6 +622,69 @@ func (w *workspace) renderSettingsPage() {
 				}, style.Padding(16), style.Gap(12))
 			}
 
+			// App update preferences card
+			kit.Card(func() {
+				ui.Text("应用更新").Style(kit.TextTitle)
+
+				renderSettingRow(
+					"检查更新间隔",
+					"应用在后台运行时按此间隔自动检查新版本",
+					nil,
+					func() {
+						ui.Box().Style(style.Width(140), style.NoShrink(true)).Children(func() {
+							kit.Select(updateInterval, updateCheckIntervalLabels,
+								kit.WithKey("select-update-interval"),
+								kit.WithAriaLabel("检查更新间隔"),
+								kit.WithSelectWidth(140),
+								kit.WithSelectSize(kit.SizeMD),
+							)
+						})
+					},
+				)
+
+				ui.Divider()
+
+				renderSettingRow(
+					"有新版本时发送系统通知",
+					"发现新版本或更新下载完成时发送系统通知",
+					nil,
+					func() {
+						kit.Switch(notifyOnUpdate, "",
+							kit.WithKey("switch-notify-on-update"),
+							kit.WithAriaLabel("有新版本时发送系统通知"),
+						)
+					},
+				)
+
+				ui.Divider()
+
+				renderSettingRow(
+					"托盘图标显示新版角标",
+					"有新版本时在托盘图标右上角显示圆点提示",
+					nil,
+					func() {
+						kit.Switch(trayUpdateBadge, "",
+							kit.WithKey("switch-tray-update-badge"),
+							kit.WithAriaLabel("托盘图标显示新版角标"),
+						)
+					},
+				)
+
+				ui.Divider()
+
+				renderSettingRow(
+					"自动下载更新",
+					"发现新版本后自动在后台下载，重启应用后生效",
+					nil,
+					func() {
+						kit.Switch(autoDownloadUpdates, "",
+							kit.WithKey("switch-auto-download-updates"),
+							kit.WithAriaLabel("自动下载更新"),
+						)
+					},
+				)
+			}, style.Padding(16), style.Gap(12))
+
 			// About nelan card
 			kit.Card(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(14)).Children(func() {
@@ -650,6 +781,49 @@ func (w *workspace) renderSettingsPage() {
 								c.OpenURL("https://github.com/Voemp/nelan")
 							}),
 						)
+					})
+				})
+
+				ui.Show(func() bool { return canDeferUpdate(w.updateState.Get()) }, func() {
+					ui.Row().Style(
+						style.Width(style.Fill),
+						style.Align(style.Center),
+						style.Justify(style.SpaceBetween),
+						style.Gap(12),
+						style.Padding(10, 12),
+						style.Radius(10),
+						style.Background(kit.Tokens.AccentSoft),
+						style.BorderWidth(1),
+						style.BorderColor(kit.Tokens.AccentBorder),
+					).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(func() string {
+								st := w.updateState.Get()
+								if st.Status == updater.StatusError {
+									return "新版本 v" + st.LatestVersion + " 下载未完成"
+								}
+								return "发现新版本 v" + st.LatestVersion
+							}).Style(kit.TextBody, style.FontWeight(style.Medium))
+							ui.Text("可以稍后提醒（24 小时后），或跳过此版本不再自动提示").Style(kit.TextCaption)
+						})
+						ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+							kit.Button("稍后提醒",
+								kit.WithVariant(kit.ButtonSecondary),
+								kit.WithSize(kit.SizeSM),
+								kit.WithKey("btn-snooze-update"),
+								kit.WithOnClick(func() {
+									w.startSnoozeUpdate(c)
+								}),
+							)
+							kit.Button("跳过此版本",
+								kit.WithVariant(kit.ButtonSecondary),
+								kit.WithSize(kit.SizeSM),
+								kit.WithKey("btn-skip-update"),
+								kit.WithOnClick(func() {
+									w.startSkipUpdate(c)
+								}),
+							)
+						})
 					})
 				})
 

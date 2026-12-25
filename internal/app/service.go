@@ -298,10 +298,12 @@ func (s *Service) UpdateSettings(next store.Settings) error {
 	}
 	close(s.settingsWake)
 	s.settingsWake = make(chan struct{})
-	s.logs.Addf(LogInfo, "已更新设置：SOCKS5=%t (%s:%d)，健康检查=%ds，自动重连=%t，断开通知=%t",
+	s.logs.Addf(LogInfo, "已更新设置：SOCKS5=%t (%s:%d)，健康检查=%ds，自动重连=%t，断开通知=%t，更新检查=%ds，更新通知=%t，托盘角标=%t，自动下载更新=%t",
 		validated.IsSOCKSEnabled(), validated.ListenAddress, validated.SOCKSPort,
 		validated.HealthCheckIntervalSeconds, validated.IsAutoReconnect(),
-		validated.IsNotifyOnDisconnect())
+		validated.IsNotifyOnDisconnect(), validated.UpdateCheckIntervalSeconds,
+		validated.IsNotifyOnUpdate(), validated.IsTrayUpdateBadge(),
+		validated.IsAutoDownloadUpdates())
 	return nil
 }
 
@@ -324,6 +326,13 @@ func validateAndNormalizeSettings(next store.Settings) (store.Settings, error) {
 	if next.HealthCheckIntervalSeconds < store.MinHealthCheckIntervalSeconds || next.HealthCheckIntervalSeconds > store.MaxHealthCheckIntervalSeconds {
 		return store.Settings{}, fmt.Errorf("健康检查间隔必须在 %d 到 %d 秒之间", store.MinHealthCheckIntervalSeconds, store.MaxHealthCheckIntervalSeconds)
 	}
+	updateInterval := next.UpdateCheckIntervalSeconds
+	if updateInterval == 0 {
+		updateInterval = store.DefaultUpdateCheckIntervalSeconds
+	}
+	if updateInterval < store.MinUpdateCheckIntervalSeconds || updateInterval > store.MaxUpdateCheckIntervalSeconds {
+		return store.Settings{}, fmt.Errorf("更新检查间隔必须在 %d 到 %d 秒之间", store.MinUpdateCheckIntervalSeconds, store.MaxUpdateCheckIntervalSeconds)
+	}
 	return store.Settings{
 		ListenAddress:              listenAddr,
 		SOCKSPort:                  next.SOCKSPort,
@@ -331,6 +340,10 @@ func validateAndNormalizeSettings(next store.Settings) (store.Settings, error) {
 		HealthCheckIntervalSeconds: next.HealthCheckIntervalSeconds,
 		AutoReconnect:              store.BoolPtr(next.IsAutoReconnect()),
 		NotifyOnDisconnect:         store.BoolPtr(next.IsNotifyOnDisconnect()),
+		UpdateCheckIntervalSeconds: updateInterval,
+		NotifyOnUpdate:             store.BoolPtr(next.IsNotifyOnUpdate()),
+		TrayUpdateBadge:            store.BoolPtr(next.IsTrayUpdateBadge()),
+		AutoDownloadUpdates:        store.BoolPtr(next.IsAutoDownloadUpdates()),
 	}, nil
 }
 

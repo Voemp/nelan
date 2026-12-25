@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,29 @@ import (
 
 	"github.com/egoist/mygo"
 )
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+func (c *fakeClock) Set(t time.Time) {
+	c.mu.Lock()
+	c.now = t
+	c.mu.Unlock()
+}
 
 type fakeBackend struct {
 	enabled  bool
@@ -595,5 +619,243 @@ func TestManagerDownloadFailsOnInvalidMLDSA65SignatureAndPreservesRetry(t *testi
 	stReady := mgr.State()
 	if stReady.Status != StatusReady || stReady.LatestVersion != "0.2.0" || !stReady.Installed || stReady.Progress != 1 || stReady.Error != "" {
 		t.Fatalf("unexpected state after retry Download: %+v", stReady)
+	}
+}
+func TestManagerSkipVersionPersistsAndManualCheckOverrides(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "update-state.json")
+	clock := &fakeClock{now: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)}
+	version := "v0.2.0"
+	backend := &fakeBackend{
+		enabled: true,
+		checkFn: func(context.Context) (*Release, error) {
+			return &Release{
+				Version: version,
+				Install: func(context.Context, func(int64, int64)) error { return nil },
+			}, nil
+		},
+	}
+	newMgr := func() *Manager {
+		return NewManager(Options{
+			CurrentVersion: "0.1.0",
+			Backend:        backend,
+			StatePath:      statePath,
+			Now:            clock.Now,
+		})
+	}
+
+	mgr := newMgr()
+	if err := mgr.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("CheckSilent failed: %v", err)
+	}
+	if st := mgr.State(); st.Status != StatusAvailable || st.LatestVersion != "0.2.0" {
+		t.Fatalf("expected available update, got %+v", st)
+	}
+	if err := mgr.SkipCurrent(); err != nil {
+		t.Fatalf("SkipCurrent failed: %v", err)
+	}
+	if st := mgr.State(); st.Status != StatusUpToDate || st.LatestVersion != "0.1.0" || ShouldShowUpdateBadge(st) {
+		t.Fatalf("skip should hide update prompt: %+v", st)
+	}
+
+	// Restarted manager keeps skipping the same version on silent checks.
+	mgr2 := newMgr()
+	if err := mgr2.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("silent re-check failed: %v", err)
+	}
+	if st := mgr2.State(); st.Status != StatusUpToDate || ShouldShowUpdateBadge(st) {
+		t.Fatalf("persisted skip should suppress silent check: %+v", st)
+	}
+
+	// A newer version is not suppressed.
+	version = "v0.3.0"
+	if err := mgr2.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("silent check for newer version failed: %v", err)
+	}
+	if st := mgr2.State(); st.Status != StatusAvailable || st.LatestVersion != "0.3.0" {
+		t.Fatalf("newer version should surface despite older skip: %+v", st)
+	}
+	if err := mgr2.SkipCurrent(); err != nil {
+		t.Fatalf("SkipCurrent v0.3.0 failed: %v", err)
+	}
+
+	// A manual check overrides the skip and surfaces the version again.
+	if err := mgr2.Check(context.Background()); err != nil {
+		t.Fatalf("manual Check failed: %v", err)
+	}
+	if st := mgr2.State(); st.Status != StatusAvailable || st.LatestVersion != "0.3.0" {
+		t.Fatalf("manual check should surface skipped version: %+v", st)
+	}
+	if err := mgr2.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("CheckSilent after manual override failed: %v", err)
+	}
+	if st := mgr2.State(); st.Status != StatusAvailable || st.LatestVersion != "0.3.0" {
+		t.Fatalf("manual check should have cleared skip preference: %+v", st)
+	}
+}
+
+func TestManagerSnoozeSuppressesUntilDeadlineAndPersists(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "update-state.json")
+	t0 := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: t0}
+	backend := &fakeBackend{
+		enabled: true,
+		checkFn: func(context.Context) (*Release, error) {
+			return &Release{
+				Version: "v0.2.0",
+				Install: func(context.Context, func(int64, int64)) error { return nil },
+			}, nil
+		},
+	}
+	newMgr := func() *Manager {
+		return NewManager(Options{
+			CurrentVersion: "0.1.0",
+			Backend:        backend,
+			StatePath:      statePath,
+			Now:            clock.Now,
+		})
+	}
+
+	mgr := newMgr()
+	if err := mgr.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("CheckSilent failed: %v", err)
+	}
+	if err := mgr.Snooze(24 * time.Hour); err != nil {
+		t.Fatalf("Snooze failed: %v", err)
+	}
+	if st := mgr.State(); st.Status != StatusUpToDate || ShouldShowUpdateBadge(st) {
+		t.Fatalf("snooze should hide update prompt: %+v", st)
+	}
+	wantDue := t0.Add(24 * time.Hour)
+	if due := mgr.nextAutoCheckAt(7*24*time.Hour, clock.Now()); !due.Equal(wantDue) {
+		t.Fatalf("next auto check after snooze = %v, want snooze deadline %v", due, wantDue)
+	}
+
+	clock.Advance(time.Hour)
+	mgr2 := newMgr()
+	if err := mgr2.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("silent check during snooze failed: %v", err)
+	}
+	if st := mgr2.State(); st.Status != StatusUpToDate || ShouldShowUpdateBadge(st) {
+		t.Fatalf("silent check during active snooze should stay suppressed: %+v", st)
+	}
+
+	clock.Set(wantDue.Add(time.Second))
+	if err := mgr2.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("silent check after snooze failed: %v", err)
+	}
+	if st := mgr2.State(); st.Status != StatusAvailable || st.LatestVersion != "0.2.0" {
+		t.Fatalf("expired snooze should surface update again: %+v", st)
+	}
+	if due := mgr2.nextAutoCheckAt(7*24*time.Hour, clock.Now()); !due.Equal(clock.Now().Add(7 * 24 * time.Hour)) {
+		t.Fatalf("snooze should be cleared after resurfacing, got due=%v", due)
+	}
+}
+
+func TestManagerSnoozeManualCheckOverrides(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "update-state.json")
+	t0 := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: t0}
+	mgr := NewManager(Options{
+		CurrentVersion: "0.1.0",
+		StatePath:      statePath,
+		Now:            clock.Now,
+		Backend: &fakeBackend{
+			enabled: true,
+			checkFn: func(context.Context) (*Release, error) {
+				return &Release{Version: "v0.2.0", Install: func(context.Context, func(int64, int64)) error { return nil }}, nil
+			},
+		},
+	})
+	if err := mgr.CheckSilent(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Snooze(24 * time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Hour)
+	if err := mgr.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st := mgr.State(); st.Status != StatusAvailable || st.LatestVersion != "0.2.0" {
+		t.Fatalf("manual check should override snooze: %+v", st)
+	}
+	wantDue := clock.Now().Add(7 * 24 * time.Hour)
+	if due := mgr.nextAutoCheckAt(7*24*time.Hour, clock.Now()); !due.Equal(wantDue) {
+		t.Fatalf("manual override should clear snooze, due=%v want=%v", due, wantDue)
+	}
+}
+
+func TestManagerScheduleBackoffAndPersistence(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "update-state.json")
+	t0 := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: t0}
+	failing := true
+	backend := &fakeBackend{
+		enabled: true,
+		checkFn: func(context.Context) (*Release, error) {
+			if failing {
+				return nil, errors.New("network unreachable")
+			}
+			return nil, nil
+		},
+	}
+	mgr := NewManager(Options{
+		CurrentVersion: "0.1.0",
+		Backend:        backend,
+		StatePath:      statePath,
+		Now:            clock.Now,
+	})
+	if due := mgr.nextAutoCheckAt(24*time.Hour, clock.Now()); !due.Equal(t0) {
+		t.Fatalf("fresh manager should be due immediately, got %v", due)
+	}
+
+	if err := mgr.CheckSilent(context.Background()); err == nil {
+		t.Fatal("expected first silent check to fail")
+	}
+	if due := mgr.nextAutoCheckAt(24*time.Hour, clock.Now()); !due.Equal(t0.Add(15 * time.Minute)) {
+		t.Fatalf("first failure backoff = %v, want 15m", due.Sub(t0))
+	}
+	clock.Advance(15 * time.Minute)
+	_ = mgr.CheckSilent(context.Background())
+	if due := mgr.nextAutoCheckAt(24*time.Hour, clock.Now()); !due.Equal(clock.Now().Add(time.Hour)) {
+		t.Fatalf("second failure backoff = %v, want 1h", due.Sub(clock.Now()))
+	}
+	clock.Advance(time.Hour)
+	_ = mgr.CheckSilent(context.Background())
+	if due := mgr.nextAutoCheckAt(24*time.Hour, clock.Now()); !due.Equal(clock.Now().Add(4 * time.Hour)) {
+		t.Fatalf("third failure backoff = %v, want 4h", due.Sub(clock.Now()))
+	}
+	clock.Advance(4 * time.Hour)
+	_ = mgr.CheckSilent(context.Background())
+	if due := mgr.nextAutoCheckAt(24*time.Hour, clock.Now()); !due.Equal(clock.Now().Add(24 * time.Hour)) {
+		t.Fatalf("fourth failure backoff = %v, want 24h", due.Sub(clock.Now()))
+	}
+	if got := failureBackoff(4, time.Hour); got != time.Hour {
+		t.Fatalf("backoff should cap at configured interval, got %v", got)
+	}
+
+	clock.Advance(24 * time.Hour)
+	failing = false
+	if err := mgr.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("successful check failed: %v", err)
+	}
+	wantDue := clock.Now().Add(24 * time.Hour)
+	if due := mgr.nextAutoCheckAt(24*time.Hour, clock.Now()); !due.Equal(wantDue) {
+		t.Fatalf("success should reset backoff, due=%v want=%v", due, wantDue)
+	}
+
+	// Restarted manager restores schedule timing from disk.
+	clock.Advance(2 * time.Hour)
+	mgr2 := NewManager(Options{
+		CurrentVersion: "0.1.0",
+		Backend:        backend,
+		StatePath:      statePath,
+		Now:            clock.Now,
+	})
+	if due := mgr2.nextAutoCheckAt(24*time.Hour, clock.Now()); !due.Equal(wantDue) {
+		t.Fatalf("persisted schedule after restart = %v, want %v", due, wantDue)
+	}
+	if st := mgr2.State(); !st.LastCheckedAt.IsZero() {
+		t.Fatalf("fresh manager state should not claim a check happened in this process: %+v", st)
 	}
 }
