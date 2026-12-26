@@ -192,7 +192,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 		}
 		return nil, localizeATrustError(authErr)
 	}
-	sessionClientData, marshalErr := json.Marshal(loginResult.ClientData)
+	data, marshalErr := json.Marshal(loginResult.ClientData)
 	if marshalErr != nil {
 		_ = s.Close()
 		return nil, errors.New("无法序列化登录会话")
@@ -203,26 +203,36 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	})
 	s.client = c
 	s.negotiatedSignKey = loginResult.SignKey != ""
-	data, err := c.SetupContext(loginCtx, atrust.SetupOptions{
-		ServerAddress: gateway.Hostname(), ServerPort: port,
-		ClientData: sessionClientData, ResourceData: loginResult.ResourceData,
-		ChallengeHandler: newChallengeHandler(loginCtx, gateway, settings.shouldAutoCaptureBrowser(), ask),
-	})
+	if spaSeed != "" {
+		// SetupContext owns its TLS handshakes and cannot send the SPA extension.
+		err = s.setupSPATunnel(loginCtx, gateway.Hostname(), loginResult.ResourceData)
+	} else {
+		data, err = c.SetupContext(loginCtx, atrust.SetupOptions{
+			ServerAddress: gateway.Hostname(), ServerPort: port,
+			ClientData: data, ResourceData: loginResult.ResourceData,
+			ChallengeHandler: newChallengeHandler(loginCtx, gateway, settings.shouldAutoCaptureBrowser(), ask),
+		})
+		if err == nil {
+			s.resources = readResources(c)
+			s.hosts, _ = c.DNSResource()
+			if servers, _ := c.DNSServers(); len(servers) > 0 {
+				s.resolver = s.dnsResolver(servers)
+			}
+		}
+	}
 	if err != nil {
 		_ = s.Close()
 		if loginCtx.Err() != nil {
 			return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
+		}
+		if errors.Is(err, ErrSessionExpired) {
+			return nil, err
 		}
 		return nil, localizeATrustError(err)
 	}
 	if !c.CanUseTCPTunnel() {
 		_ = s.Close()
 		return nil, errors.New("该网关未提供 TCP 隧道")
-	}
-	s.resources = readResources(c)
-	s.hosts, _ = c.DNSResource()
-	if servers, _ := c.DNSServers(); len(servers) > 0 {
-		s.resolver = s.dnsResolver(servers)
 	}
 	s.health.gateway = authHost
 	s.health.sid = c.SID
@@ -236,8 +246,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if info, parseErr := auth.ParseServerVersionInfo(s.health.data.ServerVersionInfo); parseErr == nil {
 		s.zeroRTT = info.TCPTunnelZeroRTT()
 	}
-	// A second resource fetch could rotate the SID again after SetupContext
-	// captured the cookies used by the tunnel and persistence.
+	// A second resource fetch could rotate the SID after the login snapshot.
 	applyAppNames(s.resources, parseAppNames(loginResult.ResourceData))
 	if settings.Save != nil {
 		if err := settings.Save(data); err != nil {

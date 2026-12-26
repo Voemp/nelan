@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -172,9 +173,42 @@ func TestTunnelSignKeyAcrossAuthConfigUpdates(t *testing.T) {
 	}
 }
 
-func startSignedTunnelNode(t *testing.T, wantKey []byte) string {
+func requireSPATLS(t *testing.T) *tls.Config {
 	t.Helper()
-	return startMockTCPTunnelServer(t, func(c net.Conn) {
+	return &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if !slices.Contains(hello.Extensions, uint16(spaTLSExtensionType)) {
+			t.Error("missing SPA extension in TLS handshake")
+			return nil, fmt.Errorf("SPA required")
+		}
+		return nil, nil
+	}}
+}
+
+func readTestVIPRequest(t *testing.T, r io.Reader) bool {
+	t.Helper()
+	var header [7]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil || !slices.Equal(header[:5], []byte{5, 1, 0xd0, 0x53, 0}) {
+		t.Errorf("invalid VIP request header: %v", err)
+		return false
+	}
+	authLen := int(binary.BigEndian.Uint16(header[5:]))
+	request := make([]byte, authLen+10)
+	if _, err := io.ReadFull(r, request); err != nil {
+		t.Errorf("read VIP request: %v", err)
+		return false
+	}
+	var auth struct{ SID string }
+	if json.Unmarshal(request[:authLen], &auth) != nil || auth.SID != "sid-1" ||
+		!slices.Equal(request[authLen:], []byte{5, 4, 0, 1, 0, 0, 0, 0, 0, 0}) {
+		t.Error("invalid VIP request or stale SID")
+		return false
+	}
+	return true
+}
+
+func startSignedTunnelNode(t *testing.T, wantKey []byte, config *tls.Config) string {
+	t.Helper()
+	return startMockTCPTunnelServerTLS(t, config, func(c net.Conn) {
 		reader := bufio.NewReader(c)
 		head, err := reader.Peek(3)
 		if err != nil {
@@ -182,19 +216,7 @@ func startSignedTunnelNode(t *testing.T, wantKey []byte) string {
 		}
 		switch {
 		case head[1] == 0x01 && head[2] == 0xD0:
-			// getIP: consume the auth frame and VIP request, then return a VIP.
-			if _, err := reader.Discard(3); err != nil {
-				t.Errorf("discard IP header: %v", err)
-				return
-			}
-			var authHeader [4]byte
-			if _, err := io.ReadFull(reader, authHeader[:]); err != nil {
-				t.Errorf("read IP auth header: %v", err)
-				return
-			}
-			authLen := int(binary.BigEndian.Uint16(authHeader[2:4]))
-			if _, err := io.CopyN(io.Discard, reader, int64(authLen)+10); err != nil {
-				t.Errorf("read IP request: %v", err)
+			if !readTestVIPRequest(t, reader) {
 				return
 			}
 			authReply := []byte(`{"code":0,"message":"OK"}`)
@@ -241,7 +263,7 @@ func signedTunnelResources(nodeAddr string) string {
 // The tunnel must sign with the key negotiated at login, not a random one.
 func TestConnectPassesAntiMITMSignKeyToTunnel(t *testing.T) {
 	wantKey := deriveTestSignKey("ABCD", "65537", "abc")
-	nodeAddr := startSignedTunnelNode(t, wantKey)
+	nodeAddr := startSignedTunnelNode(t, wantKey, &tls.Config{})
 
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -303,18 +325,36 @@ func TestConnectSignsFirstTunnelAfterSecondaryAuth(t *testing.T) {
 		enable           int
 		secondaryConfig  string
 		tunnelChallenge  string
+		spa              string
 	}{
-		{"SMS with partial secondary config", "auth/sms", "sms", 1, csrfOnly, "abc"},
-		{"SMS with authId and CSRF refresh only", "auth/authCheck", "sms", 0, csrfOnly, "abc"},
-		{"SMS with authId and a new signing challenge", "auth/authCheck", "sms", 1, rotated, "def"},
-		{"TOTP with signing parameters and no extra check", "auth/token", "totp", 0, csrfOnly, "abc"},
-		{"TOTP with anti-MITM enabled", "auth/token", "totp", 1, csrfOnly, "abc"},
+		{"SMS with partial secondary config", "auth/sms", "sms", 1, csrfOnly, "abc", ""},
+		{"SMS with authId and CSRF refresh only", "auth/authCheck", "sms", 0, csrfOnly, "abc", ""},
+		{"SMS with authId and a new signing challenge", "auth/authCheck", "sms", 1, rotated, "def", ""},
+		{"TOTP with signing parameters and no extra check", "auth/token", "totp", 0, csrfOnly, "abc", ""},
+		{"TOTP with anti-MITM enabled", "auth/token", "totp", 1, csrfOnly, "abc", ""},
+		{"SPA and SMS", "auth/sms", "sms", 1, csrfOnly, "abc", "fc14116030915409"},
+		{"SPA and TOTP", "auth/token", "totp", 0, csrfOnly, "abc", "j7vU-uv2V-GrJu"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			node := startSignedTunnelNode(t, deriveTestSignKey("ABCD", "65537", tc.tunnelChallenge))
-			gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			config := &tls.Config{}
+			if tc.spa != "" {
+				config = requireSPATLS(t)
+				if tc.kind == "sms" {
+					config.MaxVersion = tls.VersionTLS12
+				}
+			}
+			node := startSignedTunnelNode(t, deriveTestSignKey("ABCD", "65537", tc.tunnelChallenge), config)
+			var manifests, submissions atomic.Int32
+			gateway := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/public/manifest", "/passport/v1/public/phoneNumber", "/controller/v1/public/endpointStrategy":
+				case "/public/manifest":
+					manifests.Add(1)
+					if r.Method != http.MethodGet || r.Header.Get("Cookie") != "" || r.Header.Get("x-csrf-token") != "" {
+						t.Error("manifest should be a public GET")
+					}
+					http.SetCookie(w, &http.Cookie{Name: "sid", Value: "unrelated", Path: "/"})
+					io.WriteString(w, `{"code":0,"data":{}}`)
+				case "/passport/v1/public/phoneNumber", "/controller/v1/public/endpointStrategy":
 					io.WriteString(w, `{"code":0,"data":{}}`)
 				case "/passport/v1/public/authConfig":
 					if r.URL.Query().Get("mod") == "1" {
@@ -343,6 +383,7 @@ func TestConnectSignsFirstTunnelAfterSecondaryAuth(t *testing.T) {
 						t.Error("SMS sent without the authId or refreshed CSRF token")
 					}
 					if r.Method == http.MethodPost {
+						submissions.Add(1)
 						if tc.kind == "sms" && r.Header.Get("x-csrf-token") != "csrf-2" {
 							t.Error("secondary CSRF token not applied")
 						}
@@ -352,19 +393,22 @@ func TestConnectSignsFirstTunnelAfterSecondaryAuth(t *testing.T) {
 				case "/passport/v1/user/onlineInfo":
 					io.WriteString(w, `{"code":0,"data":{"username":"alice"}}`)
 				case "/controller/v1/user/clientResource":
+					w.Header().Set("Connection", "close")
 					io.WriteString(w, signedTunnelResources(node))
 				default:
 					t.Errorf("unexpected request %s", r.URL.Path)
 					http.NotFound(w, r)
 				}
 			}))
+			gateway.TLS = config
+			gateway.StartTLS()
 			defer gateway.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			prompts := 0
 			sess, err := Connect(ctx, Settings{
 				Gateway: gateway.URL, Method: "auth/psw", Username: "alice", Password: "test",
-				Resume: []byte(`{"device_id":"dev-1"}`),
+				Resume: []byte(`{"device_id":"dev-1"}`), SPA: tc.spa,
 			}, func(_ context.Context, ch Challenge) (Answer, error) {
 				prompts++
 				if ch.CodeKind != tc.kind {
@@ -376,8 +420,11 @@ func TestConnectSignsFirstTunnelAfterSecondaryAuth(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer sess.Close()
-			if prompts != 1 {
-				t.Fatalf("secondary authentication prompts = %d, want 1", prompts)
+			if manifests.Load() != 1 {
+				t.Fatalf("manifest requests = %d, want 1", manifests.Load())
+			}
+			if prompts != 1 || submissions.Load() != 1 {
+				t.Fatalf("secondary authentication prompts = %d, submissions = %d, want one each", prompts, submissions.Load())
 			}
 			// A rejected first request used to invalidate the SID on the next one.
 			deadline, _ := ctx.Deadline()

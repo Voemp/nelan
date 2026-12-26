@@ -185,14 +185,8 @@ func (s *Session) dialTCPTunnel(ctx context.Context, selector client.DomainResou
 }
 
 func (s *Session) connectTCPTunnel(ctx context.Context, nodeAddr, sid string, selector client.DomainResource, domain string, addr *net.TCPAddr) (net.Conn, error) {
-	rawConn, err := s.dialUnderlay(ctx, "tcp", nodeAddr)
+	tlsConn, err := dialATrustTLS(ctx, s.dialUnderlay, "tcp", nodeAddr)
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect to aTrust server: %w", err)
-	}
-	host, _, _ := net.SplitHostPort(nodeAddr)
-	tlsConn, err := handshakeATrust(ctx, rawConn, host)
-	if err != nil {
-		_ = rawConn.Close()
 		return nil, fmt.Errorf("failed to connect to aTrust server: %w", err)
 	}
 	if err := tlsConn.SetReadDeadline(tcpTunnelHandshakeDeadline(ctx, time.Now())); err != nil {
@@ -392,6 +386,29 @@ func parseTCPTunnelAuthResponse(data string) error {
 	return nil
 }
 
+// The VIP request (0xd0) and TCP connect (0x81) share the same auth reply.
+func readATrustTunnelAuthReply(reader io.Reader, method byte) error {
+	var hello [2]byte
+	if _, err := io.ReadFull(reader, hello[:]); err != nil {
+		return fmt.Errorf("failed to read tunnel server hello: %w", err)
+	}
+	if hello != [2]byte{0x05, method} {
+		return fmt.Errorf("unexpected tunnel server hello: % X", hello)
+	}
+	var header [4]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return fmt.Errorf("failed to read tunnel auth header: %w", err)
+	}
+	if header[0] != 0x53 || header[1] != 0 {
+		return fmt.Errorf("unexpected tunnel auth response: %02X %02X", header[0], header[1])
+	}
+	payload := make([]byte, binary.BigEndian.Uint16(header[2:]))
+	if _, err := io.ReadFull(reader, payload); err != nil {
+		return fmt.Errorf("failed to read tunnel auth response: %w", err)
+	}
+	return parseTCPTunnelAuthResponse(string(payload))
+}
+
 func waitForTCPConnectReply(ctx context.Context, conn net.Conn, reader *bufio.Reader) (reuse bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -411,31 +428,7 @@ func waitForTCPConnectReply(ctx context.Context, conn net.Conn, reader *bufio.Re
 		}
 	}()
 
-	serverHello := make([]byte, 2)
-	if _, err := io.ReadFull(reader, serverHello); err != nil {
-		return false, fmt.Errorf("failed to read tcp tunnel server hello: %w", err)
-	}
-	if serverHello[0] != 0x05 || serverHello[1] != 0x81 {
-		return false, fmt.Errorf("unexpected tcp tunnel server hello: %02X %02X", serverHello[0], serverHello[1])
-	}
-
-	authHeader := make([]byte, 2)
-	if _, err := io.ReadFull(reader, authHeader); err != nil {
-		return false, fmt.Errorf("failed to read tcp tunnel auth response: %w", err)
-	}
-	if authHeader[0] != 0x53 || authHeader[1] != 0x00 {
-		return false, fmt.Errorf("unexpected tcp tunnel auth response: %02X %02X", authHeader[0], authHeader[1])
-	}
-
-	var lengthBytes [2]byte
-	if _, err := io.ReadFull(reader, lengthBytes[:]); err != nil {
-		return false, fmt.Errorf("failed to read tcp tunnel protocol response: %w", err)
-	}
-	payload := make([]byte, binary.BigEndian.Uint16(lengthBytes[:]))
-	if _, err := io.ReadFull(reader, payload); err != nil {
-		return false, fmt.Errorf("failed to read tcp tunnel protocol response: %w", err)
-	}
-	if err := parseTCPTunnelAuthResponse(string(payload)); err != nil {
+	if err := readATrustTunnelAuthReply(reader, 0x81); err != nil {
 		return false, err
 	}
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布
+
+### 问题修复
+- 修复部分 aTrust 接入点配置安全码（SPA）后，完成短信或动态口令验证仍报 `tls: internal error` 的问题。读取网关清单、探测隧道节点和申请虚拟 IP 时都会携带 SPA 扩展。[#12](https://github.com/Voemp/nelan/issues/12)
+
 ## 0.3.6
 
 ### 问题修复

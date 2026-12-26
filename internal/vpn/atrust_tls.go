@@ -8,6 +8,20 @@ import (
 	utls "github.com/refraction-networking/utls"
 )
 
+// Keep the SPA marker from the underlay until the TLS stack builds ClientHello.
+func dialATrustTLS(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, addr string) (net.Conn, error) {
+	raw, err := dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	host, _, _ := net.SplitHostPort(addr)
+	conn, err := handshakeATrust(ctx, raw, host)
+	if err != nil {
+		_ = raw.Close()
+	}
+	return conn, err
+}
+
 func handshakeATrust(ctx context.Context, raw net.Conn, host string) (net.Conn, error) {
 	spa, ok := raw.(*spaConn)
 	if !ok {

@@ -25,11 +25,17 @@ import (
 
 func startMockTCPTunnelServer(t *testing.T, onConn func(net.Conn)) string {
 	t.Helper()
+	return startMockTCPTunnelServerTLS(t, &tls.Config{}, onConn)
+}
+
+func startMockTCPTunnelServerTLS(t *testing.T, config *tls.Config, onConn func(net.Conn)) string {
+	t.Helper()
 	certSrc := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	certs := certSrc.TLS.Certificates
+	config = config.Clone()
+	config.Certificates = certSrc.TLS.Certificates
 	certSrc.Close()
 
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: certs})
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", config)
 	if err != nil {
 		t.Fatalf("tls.Listen: %v", err)
 	}

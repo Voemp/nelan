@@ -175,7 +175,16 @@ func authenticateATrust(
 			if err != nil {
 				return nil, err
 			}
-			return sess.finishLogin(ctx, username)
+			result, err := sess.finishLogin(ctx, username)
+			if err != nil || normalizeSPACode(settings.SPA) == "" {
+				return result, err
+			}
+			manifest, err := sess.spaManifest(ctx)
+			if err != nil {
+				return nil, err
+			}
+			result.ClientData.ServerVersionInfo = manifest
+			return result, nil
 		}
 		if retry || settings.Method != "auth/psw" {
 			return nil, errors.New("网关仍要求修改密码，请前往网关门户处理")
