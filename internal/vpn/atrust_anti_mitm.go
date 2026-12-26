@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -45,6 +46,7 @@ func (s *atrustPwdSession) performAntiMITMRequest(ctx context.Context, ticket st
 		return err
 	}
 	s.setHeaders(req, "application/json")
+	s.signControllerRequest(req, payload)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return err
@@ -53,32 +55,35 @@ func (s *atrustPwdSession) performAntiMITMRequest(ctx context.Context, ticket st
 	if err != nil {
 		return err
 	}
+	actual, err := hex.DecodeString(strings.TrimSpace(resp.Header.Get("X-Response-Sig")))
+	if err != nil || !hmac.Equal(actual, atrustHMACBytes(s.signKey, body)) {
+		return errors.New("防中间人校验失败，网关响应签名无效")
+	}
 	var re struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
+		Code json.Number `json:"code"`
+		Data struct {
 			Nonce string `json:"nonce"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &re); err != nil {
-		return err
+	if json.Unmarshal(body, &re) != nil {
+		return errors.New("防中间人校验失败，无法解析网关响应")
 	}
-	if re.Data.Nonce != nonce {
-		return fmt.Errorf("aTrust anti-MITM request nonce mismatch")
-	}
-	if re.Code == 10000004 {
-		return fmt.Errorf("aTrust anti-MITM request denied: session not found")
-	}
-	if re.Code == 10000008 {
-		return fmt.Errorf("aTrust anti-MITM request detected a MITM attack")
-	}
-	expectedBytes, err := hex.DecodeString(atrustHMAC(s.signKey, body))
+	code, err := re.Code.Int64()
 	if err != nil {
-		return fmt.Errorf("aTrust anti-MITM response signature mismatch")
+		return errors.New("防中间人校验失败，网关未返回有效状态码")
 	}
-	actualBytes, err := hex.DecodeString(strings.TrimSpace(resp.Header.Get("X-Response-Sig")))
-	if err != nil || !hmac.Equal(actualBytes, expectedBytes) {
-		return fmt.Errorf("aTrust anti-MITM response signature mismatch")
+	// A signed rejection can omit data.nonce. Report it before checking the echo.
+	switch code {
+	case 10000004:
+		return errors.New("防中间人校验失败，网关未找到会话（错误码 10000004）")
+	case 10000008:
+		return errors.New("网关拒绝防中间人校验，已中止登录（错误码 10000008）")
+	case 0:
+		if re.Data.Nonce != nonce {
+			return errors.New("防中间人校验失败，网关返回的 nonce 与本次请求不一致")
+		}
+		return nil
+	default:
+		return fmt.Errorf("网关拒绝防中间人校验（错误码 %d）", code)
 	}
-	return nil
 }

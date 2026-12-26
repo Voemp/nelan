@@ -413,11 +413,7 @@ func (s *atrustPwdSession) endpointStrategy(ctx context.Context) error {
 	}
 	s.setHeaders(req, "")
 	req.Header.Set("x-csrf-token", s.csrfToken)
-	if len(s.signKey) > 0 {
-		sig := atrustHMAC(s.signKey, []byte(path))
-		req.Header.Set("X-Request-Sig", sig)
-		req.Header.Set("x-sdp-signature", sig)
-	}
+	s.signControllerRequest(req, nil)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return err
