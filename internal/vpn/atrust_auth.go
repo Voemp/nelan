@@ -322,9 +322,13 @@ func (s *atrustPwdSession) encrypt(plain string) (string, error) {
 }
 
 func atrustHMAC(key, msg []byte) string {
+	return strings.ToUpper(hex.EncodeToString(atrustHMACBytes(key, msg)))
+}
+
+func atrustHMACBytes(key, msg []byte) []byte {
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write(msg)
-	return strings.ToUpper(hex.EncodeToString(mac.Sum(nil)))
+	return mac.Sum(nil)
 }
 
 // Gateways vary in the types of extra fields such as authId. Only read
@@ -614,6 +618,15 @@ func encodeATrustClickCaptcha(ans Answer, img []byte) (string, error) {
 	return string(raw), nil
 }
 
+func (s *atrustPwdSession) signControllerRequest(req *http.Request, body []byte) {
+	if len(s.signKey) == 0 {
+		return
+	}
+	sig := atrustHMAC(s.signKey, append([]byte(req.URL.RequestURI()), body...))
+	req.Header.Set("X-Request-Sig", sig)
+	req.Header.Set("x-sdp-signature", sig)
+}
+
 func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
 	if s.ticket != "" {
 		_ = s.endpointStrategy(ctx)
@@ -637,11 +650,7 @@ func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
 		return err
 	}
 	s.setHeaders(req, "application/json;charset=utf-8")
-	if len(s.signKey) > 0 {
-		sig := atrustHMAC(s.signKey, append([]byte(path), rawReq...))
-		req.Header.Set("X-Request-Sig", sig)
-		req.Header.Set("x-sdp-signature", sig)
-	}
+	s.signControllerRequest(req, rawReq)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return err
