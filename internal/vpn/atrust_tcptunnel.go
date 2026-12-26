@@ -24,6 +24,8 @@ import (
 
 const tcpTunnelHandshakeTimeout = 18 * time.Second
 
+var errTunnelIdentity = errors.New("aTrust 隧道签名或设备 ID 校验失败（错误码 10000030）")
+
 type tcpTunnelConn struct {
 	tlsConn net.Conn
 	reader  *bufio.Reader
@@ -292,7 +294,14 @@ func (s *Session) performTCPTunnelHandshake(
 	if err := writeAll(conn, message); err != nil {
 		return false, fmt.Errorf("failed to send tcp tunnel handshake: %w", err)
 	}
-	return waitForTCPConnectReply(ctx, conn, reader)
+	reuse, err := waitForTCPConnectReply(ctx, conn, reader)
+	if errors.Is(err, errTunnelIdentity) {
+		if s.negotiatedSignKey {
+			return false, fmt.Errorf("%w，已使用登录协商的签名密钥", err)
+		}
+		return false, fmt.Errorf("%w，登录时未收到完整签名参数", err)
+	}
+	return reuse, err
 }
 
 func tcpTunnelHandshakeDeadline(ctx context.Context, now time.Time) time.Time {
@@ -367,6 +376,11 @@ func parseTCPTunnelAuthResponse(data string) error {
 		return fmt.Errorf("failed to parse tcp tunnel auth response: %w", err)
 	}
 	if response.Code != 0 {
+		if response.Code == 10000030 {
+			// Don't echo identifiers or signature material from the node.
+			// Only an explicit SID rejection should trigger reauthentication.
+			return errTunnelIdentity
+		}
 		message := sanitizeDetail(response.Message, 200)
 		// Upstream zju-connect calls log.Fatalf on 10000004/75500002, terminating the
 		// whole desktop app; surface ErrSessionExpired instead so nelan can recover.

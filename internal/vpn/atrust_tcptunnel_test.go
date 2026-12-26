@@ -210,6 +210,35 @@ func TestTunnelSessionRotationDuringHandshake(t *testing.T) {
 	}
 }
 
+func TestTunnelIdentityRejectionReportsSigningStateWithoutSecrets(t *testing.T) {
+	node := startMockTCPTunnelServer(t, func(c net.Conn) {
+		readTunnelHandshake(t, bufio.NewReader(c))
+		writeTunnelAuthReply(t, c, `{"code":10000030,"message":"invalid deviceId=private-device xRequestSig=private-signature"}`)
+	})
+	for _, tc := range []struct {
+		negotiated bool
+		want       string
+	}{
+		{true, "已使用登录协商的签名密钥"},
+		{false, "未收到完整签名参数"},
+	} {
+		sess := newTestTunnelSession(node, false)
+		sess.negotiatedSignKey = tc.negotiated
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := sess.DialContext(ctx, "tcp", "10.0.0.10:443")
+		cancel()
+		sess.Close()
+		if conn != nil {
+			conn.Close()
+			t.Fatal("expected the node to reject the connection")
+		}
+		if err == nil || errors.Is(err, ErrSessionExpired) || !strings.Contains(err.Error(), "10000030") ||
+			!strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
+			t.Fatalf("unexpected error for negotiated=%t: %v", tc.negotiated, err)
+		}
+	}
+}
+
 func TestDialTCPTunnelReturnsErrSessionExpiredWithoutExiting(t *testing.T) {
 	for _, code := range []int{10000004, 75500002} {
 		nodeAddr := startMockTCPTunnelServer(t, func(c net.Conn) {

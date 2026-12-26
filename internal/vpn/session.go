@@ -86,6 +86,9 @@ type Session struct {
 	hosts        map[string][]net.IP
 	resolver     *net.Resolver
 	health       sessionHealth
+
+	// SetupContext also fills SignKey when the gateway supplied no challenge.
+	negotiatedSignKey bool
 }
 
 type atrustUnderlayDialer struct {
@@ -199,6 +202,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 		UnderlayDialer: &atrustUnderlayDialer{base: transport, dial: dial},
 	})
 	s.client = c
+	s.negotiatedSignKey = loginResult.SignKey != ""
 	data, err := c.SetupContext(loginCtx, atrust.SetupOptions{
 		ServerAddress: gateway.Hostname(), ServerPort: port,
 		ClientData: sessionClientData, ResourceData: loginResult.ResourceData,
