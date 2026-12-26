@@ -109,13 +109,12 @@ type atrustLoginResult struct {
 	ResourceData []byte
 	Username     string
 	SID          string
-	// SignKey is the hex request-signing key negotiated by the last authConfig.
-	// Gateways with anti-MITM enabled verify tunnel requests against it.
+	// SignKey is the hex key from the most recent complete signing challenge.
 	SignKey string
 }
 
-// sessionOptions must carry SignKey: zju-connect replaces an empty key with a
-// random one, which gateways enforcing anti-MITM reject along with the SID.
+// zju-connect replaces an empty SignKey with a random one. Nodes that
+// verify tunnel signatures reject that key along with the SID.
 func (r *atrustLoginResult) sessionOptions() atrust.SessionOptions {
 	return atrust.SessionOptions{
 		Username:     r.Username,
@@ -308,7 +307,7 @@ func (s *atrustPwdSession) finishLogin(ctx context.Context, username string) (*a
 		return nil, errors.New("aTrust 认证成功但未返回有效会话")
 	}
 	var signKey string
-	if s.antiMITMEnabled {
+	if s.hasTunnelSignKey {
 		signKey = strings.ToUpper(hex.EncodeToString(s.signKey))
 	}
 	return &atrustLoginResult{ClientData: data, ResourceData: resourceData, Username: username, SID: sid, SignKey: signKey}, nil
@@ -451,7 +450,9 @@ func (s *atrustPwdSession) withCaptcha(ctx context.Context, process func(graphCh
 		if err != nil {
 			return err
 		}
-		_, _ = s.authConfig(ctx)
+		if _, err := s.authConfig(ctx); err != nil {
+			return err
+		}
 		ans, err := s.ask(ctx, Challenge{
 			Kind:    "click-captcha",
 			Message: "按网关要求依次点击图片。",

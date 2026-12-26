@@ -173,7 +173,7 @@ type atrustPwdSession struct {
 	pubKeyExp           string
 	antiReplayRand      string
 	signKey             []byte
-	antiMITMEnabled     bool
+	hasTunnelSignKey    bool
 	ticket              string
 	serverVersionInfo   json.RawMessage
 	httpClient          *http.Client
@@ -462,14 +462,27 @@ func (s *atrustPwdSession) authConfigWith(ctx context.Context, purpose authConfi
 		s.ticket = config.Ticket
 	}
 	anti := config.AntiMITM
-	s.antiMITMEnabled = anti.Enable == 1
-	first := sha256.Sum256([]byte(anti.DevicePubKeyMod + anti.DevicePubKeyExp + atrustSignatureSalt))
-	second := sha256.Sum256([]byte(strings.ToUpper(hex.EncodeToString(first[:])) + anti.Challenge))
-	s.signKey = make([]byte, sha256.Size)
-	for i := range s.signKey {
-		s.signKey[i] = first[i] ^ second[i]
+	// The anti-MITM switch controls the extra verification request. A gateway
+	// can still supply a signing challenge for reportEnv and the TCP tunnel.
+	// A mod=1 response during SMS or browser login may only update the CSRF
+	// token. Keep the current key unless that response negotiates a new one.
+	complete := strings.TrimSpace(anti.DevicePubKeyMod) != "" &&
+		strings.TrimSpace(anti.DevicePubKeyExp) != "" && strings.TrimSpace(anti.Challenge) != ""
+	if purpose == configLogin || complete || !s.hasTunnelSignKey {
+		first := sha256.Sum256([]byte(anti.DevicePubKeyMod + anti.DevicePubKeyExp + atrustSignatureSalt))
+		second := sha256.Sum256([]byte(strings.ToUpper(hex.EncodeToString(first[:])) + anti.Challenge))
+		s.signKey = make([]byte, sha256.Size)
+		for i := range s.signKey {
+			s.signKey[i] = first[i] ^ second[i]
+		}
+		// Legacy controllers use the empty-input signature for reportEnv
+		// only. Never install it as a fixed tunnel key.
+		s.hasTunnelSignKey = complete
 	}
-	if anti.Enable == 1 && !bool(anti.AntiMITMRequest) && len(s.signKey) > 0 && anti.Ticket != "" {
+	if anti.Enable == 1 && !s.hasTunnelSignKey {
+		return nil, errors.New("aTrust 网关未返回完整的防中间人校验参数")
+	}
+	if anti.Enable == 1 && !bool(anti.AntiMITMRequest) && anti.Ticket != "" {
 		if err := s.performAntiMITMRequest(ctx, anti.Ticket); err != nil {
 			return nil, err
 		}
@@ -553,7 +566,9 @@ func (s *atrustPwdSession) loginPassword(ctx context.Context, username, password
 				if imgErr != nil {
 					return atrustModifyPwdData{}, imgErr
 				}
-				_, _ = s.authConfig(ctx)
+				if _, err := s.authConfig(ctx); err != nil {
+					return atrustModifyPwdData{}, err
+				}
 				ans, askErr := s.ask(ctx, Challenge{
 					Kind:    "click-captcha",
 					Message: "按网关要求依次点击图片。",

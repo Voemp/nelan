@@ -3,15 +3,20 @@ package vpn
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,6 +58,7 @@ func TestLoginSignKeyFollowsAntiMITMConfig(t *testing.T) {
 		name     string
 		anti     string
 		wantSign bool
+		wantErr  bool
 	}{
 		{
 			name:     "enabled",
@@ -60,10 +66,30 @@ func TestLoginSignKeyFollowsAntiMITMConfig(t *testing.T) {
 			wantSign: true,
 		},
 		{
-			name:     "disabled",
+			name:     "disabled without a challenge",
 			anti:     `,"antiMITMAttackData":{"enable":0}`,
 			wantSign: false,
 		},
+		{
+			name:     "disabled with a challenge",
+			anti:     `,"antiMITMAttackData":{"enable":"0","devicePubKeyMod":"ABCD","devicePubKeyExp":"65537","challenge":"abc","ticket":"unused"}`,
+			wantSign: true,
+		},
+		{
+			name:     "no switch with a challenge",
+			anti:     `,"antiMITMAttackData":{"devicePubKeyMod":"ABCD","devicePubKeyExp":"65537","challenge":"abc"}`,
+			wantSign: true,
+		},
+		{
+			name: "incomplete challenge",
+			anti: `,"antiMITMAttackData":{"enable":0,"devicePubKeyMod":"ABCD","devicePubKeyExp":"65537","challenge":" "}`,
+		},
+		{
+			name:    "required check missing signing parameters",
+			anti:    `,"antiMITMAttackData":{"enable":1,"ticket":"test-ticket"}`,
+			wantErr: true,
+		},
+		{name: "no signing data"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,13 +97,23 @@ func TestLoginSignKeyFollowsAntiMITMConfig(t *testing.T) {
 					_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1,"csrfToken":"csrf-1"`+tc.anti+`}}`)
 					return
 				}
+				if r.URL.Path != "/controller/v1/user/clientResource" {
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
 				_, _ = io.WriteString(w, `{"code":0,"data":{}}`)
 			}))
 			defer server.Close()
 			host := strings.TrimPrefix(server.URL, "https://")
 			s := newATrustPwdSession(host, nil, nil)
 			s.httpClient.Jar.SetCookies(&url.URL{Scheme: "https", Host: host}, []*http.Cookie{{Name: "sid", Value: "test", Path: "/"}})
-			if _, err := s.authConfig(context.Background()); err != nil {
+			_, err := s.authConfig(t.Context())
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "校验参数") || s.hasTunnelSignKey {
+					t.Fatalf("incomplete anti-MITM challenge: %v", err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			result, err := s.finishLogin(context.Background(), "tester")
@@ -90,16 +126,55 @@ func TestLoginSignKeyFollowsAntiMITMConfig(t *testing.T) {
 					t.Fatalf("SignKey = %q, want %q", result.SignKey, want)
 				}
 			} else if result.SignKey != "" {
-				t.Fatalf("disabled anti-MITM must not pin a SignKey, got %q", result.SignKey)
+				t.Fatal("missing signing parameters must not pin a tunnel key")
 			}
 		})
 	}
 }
 
-// The tunnel must sign with the key negotiated at login, not a random one.
-func TestConnectPassesAntiMITMSignKeyToTunnel(t *testing.T) {
-	wantKey := deriveTestSignKey("ABCD", "65537", "abc")
-	nodeAddr := startMockTCPTunnelServer(t, func(c net.Conn) {
+func TestTunnelSignKeyAcrossAuthConfigUpdates(t *testing.T) {
+	const initial = `{"enable":1,"antiMITMRequest":true,"devicePubKeyMod":"ABCD","devicePubKeyExp":"65537","challenge":"abc"}`
+	const rotated = `{"enable":1,"antiMITMRequest":true,"devicePubKeyMod":"ABCD","devicePubKeyExp":"65537","challenge":"def"}`
+	for _, tc := range []struct {
+		name    string
+		purpose authConfigPurpose
+		next    string
+		want    string
+	}{
+		{"SMS returns flags only", configSecondary, `{"enable":1,"antiMITMRequest":true}`, "abc"},
+		{"callback omits signing data", configCallback, `null`, "abc"},
+		{"SMS negotiates another key", configSecondary, rotated, "def"},
+		{"new login starts without signing data", configLogin, `null`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				anti := initial
+				if calls.Add(1) > 1 {
+					anti = tc.next
+				}
+				fmt.Fprintf(w, `{"code":0,"data":{"antiMITMAttackData":%s}}`, anti)
+			}))
+			defer server.Close()
+			s := newATrustPwdSession(server.Listener.Addr().String(), nil, nil)
+			defer s.httpClient.CloseIdleConnections()
+			if _, err := s.authConfig(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.authConfigWith(t.Context(), tc.purpose); err != nil {
+				t.Fatal(err)
+			}
+			if s.hasTunnelSignKey != (tc.want != "") ||
+				tc.want != "" && !slices.Equal(s.signKey, deriveTestSignKey("ABCD", "65537", tc.want)) {
+				t.Error("unexpected tunnel signing key after authConfig update")
+			}
+		})
+	}
+}
+
+func startSignedTunnelNode(t *testing.T, wantKey []byte) string {
+	t.Helper()
+	return startMockTCPTunnelServer(t, func(c net.Conn) {
 		reader := bufio.NewReader(c)
 		head, err := reader.Peek(3)
 		if err != nil {
@@ -142,9 +217,12 @@ func TestConnectPassesAntiMITMSignKeyToTunnel(t *testing.T) {
 				t.Errorf("marshal unsigned request: %v", err)
 				return
 			}
-			if !strings.EqualFold(signature, atrustHMAC(wantKey, unsigned)) {
-				t.Errorf("tunnel request signature = %q, does not match login SignKey", signature)
+			if req.SID != "sid-1" {
 				writeTunnelAuthReply(t, c, `{"code":10000004,"message":"invalid SID"}`)
+				return
+			}
+			if req.DeviceID != "dev-1" || !strings.EqualFold(signature, atrustHMAC(wantKey, unsigned)) {
+				writeTunnelAuthReply(t, c, `{"code":10000030,"message":"sig or deviceId verify failed"}`)
 				return
 			}
 			writeTunnelAuthReply(t, c, `{"code":0}`)
@@ -153,6 +231,16 @@ func TestConnectPassesAntiMITMSignKeyToTunnel(t *testing.T) {
 			t.Errorf("unexpected tunnel request prefix: % x", head)
 		}
 	})
+}
+
+func signedTunnelResources(nodeAddr string) string {
+	return `{"code":0,"data":{"appList":{"data":{"appInfo":[{"apps":[{"ID":"app-ip","NodeGroupID":"g1","AccessModel":"L3VPN","AddressList":[{"Protocol":"tcp","Port":"80","Host":"10.0.0.1"}]}]}],"config":{"nodeGroupConf":{"majorNodeGroup":{"ID":"g1"},"nodeGroupList":[{"ID":"g1","addressInfo":[{"Address":"` + nodeAddr + `","Type":"wan"}]}]}}}}}}`
+}
+
+// The tunnel must sign with the key negotiated at login, not a random one.
+func TestConnectPassesAntiMITMSignKeyToTunnel(t *testing.T) {
+	wantKey := deriveTestSignKey("ABCD", "65537", "abc")
+	nodeAddr := startSignedTunnelNode(t, wantKey)
 
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -166,7 +254,7 @@ func TestConnectPassesAntiMITMSignKeyToTunnel(t *testing.T) {
 		case "/passport/v1/user/onlineInfo":
 			_, _ = io.WriteString(w, `{"code":0,"data":{"username":"alice"}}`)
 		case "/controller/v1/user/clientResource":
-			_, _ = io.WriteString(w, `{"code":0,"data":{"appList":{"data":{"appInfo":[{"apps":[{"ID":"app-ip","NodeGroupID":"g1","AccessModel":"L3VPN","AddressList":[{"Protocol":"tcp","Port":"80","Host":"10.0.0.1"}]}]}],"config":{"nodeGroupConf":{"majorNodeGroup":{"ID":"g1"},"nodeGroupList":[{"ID":"g1","addressInfo":[{"Address":"`+nodeAddr+`","Type":"wan"}]}]}}}}}}`)
+			_, _ = io.WriteString(w, signedTunnelResources(nodeAddr))
 		default:
 			http.NotFound(w, r)
 		}
@@ -199,4 +287,84 @@ func TestConnectPassesAntiMITMSignKeyToTunnel(t *testing.T) {
 		t.Fatalf("tunnel dial with negotiated SignKey failed: %v", err)
 	}
 	_ = conn.Close()
+}
+
+func TestConnectSignsFirstTunnelAfterSecondaryAuth(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKey := deriveTestSignKey("ABCD", "65537", "abc")
+	node := startSignedTunnelNode(t, wantKey)
+	for _, tc := range []struct {
+		name, next, kind string
+		enable           int
+	}{
+		{"SMS with partial secondary config", "auth/sms", "sms", 1},
+		{"TOTP with signing parameters and no extra check", "auth/token", "totp", 0},
+		{"TOTP with anti-MITM enabled", "auth/token", "totp", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/public/manifest", "/passport/v1/public/phoneNumber", "/controller/v1/public/endpointStrategy":
+					io.WriteString(w, `{"code":0,"data":{}}`)
+				case "/passport/v1/public/authConfig":
+					if r.URL.Query().Get("mod") == "1" {
+						io.WriteString(w, `{"code":0,"data":{"csrfToken":"csrf-2"}}`)
+						return
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"isLogin":0,"pubKey":%q,"pubKeyExp":"%d","authServerInfoList":[{"authType":"auth/psw","loginDomain":"local"}],"antiMITMAttackData":{"enable":%d,"antiMITMRequest":true,"devicePubKeyMod":"ABCD","devicePubKeyExp":"65537","challenge":"abc"}}}`, key.N.Text(16), key.E, tc.enable)
+				case "/passport/v1/auth/psw":
+					fmt.Fprintf(w, `{"code":0,"data":{"ticket":"test-ticket","nextService":%q}}`, tc.next)
+				case "/controller/v1/public/reportEnv":
+					raw, err := io.ReadAll(r.Body)
+					var report struct {
+						DeviceID string `json:"deviceId"`
+					}
+					if err != nil || json.Unmarshal(raw, &report) != nil || report.DeviceID != "dev-1" ||
+						r.Header.Get("X-Request-Sig") != atrustHMAC(wantKey, append([]byte(r.URL.RequestURI()), raw...)) {
+						t.Error("invalid pre-login device or signature")
+					}
+					io.WriteString(w, `{"code":0}`)
+				case "/passport/v1/auth/sms", "/passport/v1/auth/token":
+					if r.Method == http.MethodPost {
+						if tc.kind == "sms" && r.Header.Get("x-csrf-token") != "csrf-2" {
+							t.Error("secondary CSRF token not applied")
+						}
+						http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sid-1", Path: "/"})
+					}
+					io.WriteString(w, `{"code":0,"data":{}}`)
+				case "/passport/v1/user/onlineInfo":
+					io.WriteString(w, `{"code":0,"data":{"username":"alice"}}`)
+				case "/controller/v1/user/clientResource":
+					io.WriteString(w, signedTunnelResources(node))
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer gateway.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			sess, err := Connect(ctx, Settings{
+				Gateway: gateway.URL, Method: "auth/psw", Username: "alice", Password: "test",
+				Resume: []byte(`{"device_id":"dev-1"}`),
+			}, func(_ context.Context, ch Challenge) (Answer, error) {
+				if ch.CodeKind != tc.kind {
+					t.Fatalf("challenge = %q, want %q", ch.CodeKind, tc.kind)
+				}
+				return Answer{Text: "012345"}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sess.Close()
+			conn, err := sess.DialContext(ctx, "tcp", "10.0.0.1:80")
+			if err != nil {
+				t.Fatalf("first application request: %v", err)
+			}
+			conn.Close()
+		})
+	}
 }
