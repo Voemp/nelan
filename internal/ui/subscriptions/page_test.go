@@ -214,7 +214,10 @@ func TestOnboardingAndApproval(t *testing.T) {
 	f.wait("没有节点变更")
 	f.click("返回")
 	f.click("处理历史")
-	f.wait("已批准")
+	f.wait("订阅处理历史")
+	if !f.tt.HasExactText("已批准") {
+		t.Fatal("history does not show the approved record")
+	}
 	f.click("返回")
 	f.wait("已跟踪 2 个节点")
 	f.screenshot("sources")
