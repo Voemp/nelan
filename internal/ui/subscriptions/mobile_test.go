@@ -21,8 +21,7 @@ import (
 // fixture's padding this gives Page 276 × 396 DIPs on the smallest phone.
 func phone(t *testing.T, width, height float32, base string, sources ...sub.Source) *fixture {
 	t.Helper()
-	f := mount(t, base, sources...)
-	f.tt.Resize(width, height)
+	f := mountAt(t, width, height, base, sources...)
 	f.tt.SetInsets(28, 0, 52, 0)
 	f.tt.Advance(250 * time.Millisecond)
 	return f
@@ -69,17 +68,23 @@ func (f *fixture) assertPrivate(fragments ...string) {
 
 func (f *fixture) swipeUp(label string) {
 	f.t.Helper()
+	f.pan(label, .6)
+}
+
+func (f *fixture) pan(label string, fraction float32) {
+	f.t.Helper()
 	r, ok := f.tt.Find(label)
 	if !ok || r.H < 60 {
 		f.t.Fatalf("missing or collapsed scroll region %q: %+v", label, r)
 	}
-	p := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H*.85}
+	p := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H*(.5+fraction/2)}
 	f.tt.FingerDown(p)
 	for range 6 {
-		p.Y -= r.H / 10
+		p.Y -= r.H * fraction / 6
 		f.tt.FingerMove(p)
 	}
 	f.tt.Advance(180 * time.Millisecond)
+	f.tt.FingerMove(p)
 	f.tt.FingerUp(p)
 	f.tt.Advance(400 * time.Millisecond)
 }

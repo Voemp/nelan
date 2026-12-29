@@ -21,20 +21,40 @@ func (p *page) review(v screen) {
 	if proposal != nil {
 		title = proposal.Mode
 	}
-	p.header(title, func() { p.home(v.catalog) }, func() {
-		if len(bytes.TrimSpace(d.base)) == 0 {
-			p.button("新手模板与选路", "sub-policy", kit.ButtonSecondary, func() { v.kind = "policy"; p.show(v) })
+	initial := len(bytes.TrimSpace(d.base)) == 0
+	policy := func() {
+		v.kind = "policy"
+		p.show(v)
+	}
+	replan := func() {
+		next := *d
+		next.opts.Decisions = nil
+		next.base = p.current()
+		next.proposal = nil
+		v.review = &next
+		p.show(v)
+		p.plan(v, next.opts)
+	}
+	actions := func() {
+		if initial {
+			p.button("新手模板与选路", "sub-policy", kit.ButtonSecondary, policy).Style(s.When(p.compact, s.Grow(1)))
 		}
-		p.button("重新计算", "sub-replan", kit.ButtonSecondary, func() {
-			next := *d
-			next.opts.Decisions = nil
-			next.base = p.current()
-			next.proposal = nil
-			v.review = &next
-			p.show(v)
-			p.plan(v, next.opts)
-		})
+		p.button("重新计算", "sub-replan", kit.ButtonSecondary, replan).Style(s.When(p.compact, s.Grow(1)))
+	}
+	p.header(title, func() { p.home(v.catalog) }, func() {
+		if initial {
+			ui.Show(p.wide, actions)
+			ui.Show(p.short, func() {
+				p.iconButton(kit.IconRoutes, "新手模板与选路", "sub-policy", kit.ButtonSecondary, policy)
+				p.iconButton(kit.IconRefresh, "重新计算", "sub-replan", kit.ButtonSecondary, replan)
+			})
+		} else {
+			actions()
+		}
 	})
+	if initial {
+		ui.Show(func() bool { return p.compact() && !p.short() }, func() { ui.Row().Style(bar).Children(actions) })
+	}
 	stale := func() bool { return !bytes.Equal(p.options.Current(), d.base) }
 	ui.Show(stale, func() {
 		ui.Text("当前 YAML 已变化，请重新计算并检查新差异。").Style(kit.TextBody, s.TextColor(kit.Tokens.Warning))
@@ -95,14 +115,16 @@ func (p *page) review(v screen) {
 			rows = append(rows, detailRow{id: fmt.Sprintf("change-%d", i), title: name, badge: change.Kind, detail: detail, tone: tone})
 		}
 	}
-	tab := ui.NewSignal("changes")
+	initialTab := "changes"
 	if proposal == nil {
-		tab = ui.NewSignal("steps")
+		initialTab = "steps"
 	}
-	tabs := []kit.TabItem{{ID: "changes", Label: "变更与影响"}, {ID: "steps", Label: "处理步骤"}, {ID: "nodes", Label: "来源节点"}}
-	kit.Tabs(tab, func() []kit.TabItem { return tabs }, kit.WithTabSize(kit.SizeSM), kit.WithStyle(s.AlignSelf(s.Start)))
+	tab := ui.NewSignal(initialTab)
+	p.tabs(tab, "sub-preview-kind", kit.TabItem{ID: "changes", Label: "变更与影响"}, kit.TabItem{ID: "steps", Label: "处理步骤"}, kit.TabItem{ID: "nodes", Label: "来源节点"})
 	filter := ui.NewSignal("")
-	kit.TextField(filter, kit.WithKey("sub-filter"), kit.WithLeadingIcon(kit.IconSearch), kit.WithPlaceholder("筛选预览，支持正则表达式，不影响送审内容"), kit.WithAriaLabel("筛选预览"), kit.WithFullWidth(), kit.WithInputSize(kit.SizeSM))
+	kit.TextField(filter, kit.WithKey("sub-filter"), kit.WithLeadingIcon(kit.IconSearch), kit.WithPlaceholder("按正则筛选，不影响送审内容"),
+		kit.WithAriaLabel("筛选预览"), kit.WithFullWidth(), kit.WithInputSize(kit.SizeSM),
+		kit.WithStyle(s.When(p.compact, s.Height(kit.ControlHeight(kit.SizeLG)))))
 	data := map[string][]detailRow{"steps": steps, "nodes": nodes, "changes": rows}
 	filtered := ui.NewMemoFunc(func() []detailRow {
 		list := data[tab.Get()]
@@ -142,7 +164,7 @@ func (p *page) review(v screen) {
 				if row.badge != "" {
 					kit.StatusBadge(row.badge, row.tone)
 				}
-				ui.Text(row.title).Style(kit.TextSection, line, fill)
+				ui.Text(row.title).Style(kit.TextSection, s.SingleLine(p.wide), fill)
 			})
 			if row.detail != "" {
 				text := ui.Text(row.detail).Style(kit.TextMuted)
@@ -157,8 +179,13 @@ func (p *page) review(v screen) {
 	}
 	ui.Divider()
 	ui.Row().Style(bar).Children(func() {
-		ui.Text(fmt.Sprintf("%d 个来源  ·  %d 个输出节点  ·  %d 项变更", len(d.batch.Reports), nodeCount, len(proposal.Changes))).Style(kit.TextMuted, line, fill)
-		kit.Button("送至工作区审阅", kit.WithKey("sub-submit"), kit.WithVariant(kit.ButtonPrimary), kit.WithSize(kit.SizeSM),
+		ui.Text(func() string {
+			if p.compact() {
+				return fmt.Sprintf("%d 个来源 · %d 项变更\n%d 个输出节点", len(d.batch.Reports), len(proposal.Changes), nodeCount)
+			}
+			return fmt.Sprintf("%d 个来源  ·  %d 个输出节点  ·  %d 项变更", len(d.batch.Reports), nodeCount, len(proposal.Changes))
+		}).Style(kit.TextMuted, fill)
+		kit.Button("送至工作区审阅", kit.WithKey("sub-submit"), kit.WithVariant(kit.ButtonPrimary), kit.WithSize(kit.SizeSM), p.buttonStyle(),
 			kit.WithDisabled(func() bool { return p.working() || stale() }), kit.WithOnClick(func() { p.submit(v) }))
 	})
 }
@@ -173,13 +200,17 @@ func (p *page) conflict(v screen) {
 	conflicts := d.proposal.Conflicts
 	first := conflicts[0]
 	action := ui.NewSignal("")
-	alias := ui.NewSignal(first.Suggested)
+	suggested := first.Suggested
+	if strings.Contains(suggested, "://") {
+		suggested = ""
+	}
+	alias := ui.NewSignal(suggested)
 	target := ui.NewSignal("")
 	ui.Row().Style(bar).Children(func() {
 		kit.StatusBadge(fmt.Sprintf("待处理 %d 项", len(conflicts)), kit.ToneWarning)
 		ui.Text(first.Reason).Style(kit.TextSection, fill)
 	})
-	ui.ScrollView().Style(flex).Children(func() {
+	ui.ScrollView().Style(flex).Label("冲突详情").Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(2, 8, 16, 2), s.Gap(12), s.NoShrink(true)).Children(func() {
 			ui.Text(display(first.Name)).Style(kit.TextTitle)
 			origin := "来源  " + sourceName(v.catalog, first.SourceID)
@@ -196,7 +227,8 @@ func (p *page) conflict(v screen) {
 			for _, a := range first.Actions {
 				choices = append(choices, string(a))
 			}
-			kit.Select(action, choices, kit.WithPlaceholder("选择处理方式"), kit.WithKey("sub-action"), kit.WithAriaLabel("处理方式"), kit.WithFullWidth())
+			kit.Select(action, choices, kit.WithPlaceholder("选择处理方式"), kit.WithKey("sub-action"), kit.WithAriaLabel("处理方式"), kit.WithFullWidth(),
+				kit.WithStyle(s.When(p.compact, s.Height(kit.ControlHeight(kit.SizeLG)))))
 			ui.DynamicOn(action.Get, func(a string) {
 				switch sub.Action(a) {
 				case sub.Rename:
@@ -217,8 +249,8 @@ func (p *page) conflict(v screen) {
 		})
 	})
 	ui.Row().Style(bar).Children(func() {
-		ui.Text("处理完成后仍需审阅 YAML 差异。").Style(kit.TextCaption, fill, line)
-		kit.Button("确认此项", kit.WithKey("sub-resolve"), kit.WithVariant(kit.ButtonPrimary), kit.WithSize(kit.SizeSM), kit.WithDisabled(func() bool { return p.working() || action.Get() == "" }), kit.WithOnClick(func() {
+		ui.Text("处理完成后仍需审阅 YAML 差异。").Style(kit.TextCaption, fill)
+		kit.Button("确认此项", kit.WithKey("sub-resolve"), kit.WithVariant(kit.ButtonPrimary), kit.WithSize(kit.SizeSM), p.buttonStyle(), kit.WithDisabled(func() bool { return p.working() || action.Get() == "" }), kit.WithOnClick(func() {
 			opt := d.opts
 			opt.Decisions = maps.Clone(opt.Decisions)
 			if opt.Decisions == nil {

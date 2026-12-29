@@ -104,6 +104,11 @@ type fixture struct {
 
 func mount(t *testing.T, base string, sources ...sub.Source) *fixture {
 	t.Helper()
+	return mountAt(t, 820, 620, base, sources...)
+}
+
+func mountAt(t *testing.T, width, height float32, base string, sources ...sub.Source) *fixture {
+	t.Helper()
 	f := &fixture{t: t, lib: sub.Library{Dir: t.TempDir(), Secrets: &credentials{}}}
 	var rev string
 	for _, source := range sources {
@@ -136,7 +141,7 @@ func mount(t *testing.T, base string, sources ...sub.Source) *fixture {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(22), s.Background(kit.Tokens.CardBg)).Children(func() {
 			ui.Show(f.visible, func() { Page(opts) })
 		})
-	}, 820, 620)
+	}, width, height)
 	t.Cleanup(func() { assertCleanUI(t, f.tt); f.tt.Close() })
 	return f
 }

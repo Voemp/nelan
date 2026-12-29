@@ -44,13 +44,15 @@ func (p *page) policy(v screen) {
 	transit := ui.NewSignal(kind)
 	full := d.batch.Reports[0].Format == sub.FullConfig
 	template := ui.NewSignal(!full || opt.NodesOnly)
-	if full {
-		kit.Checkbox(template, "只取节点，改用新手模板", "sub-template")
-	}
 	routes := d.batch.Routes()
-	list := make([]routeRow, 0, len(routes))
+	// On a phone the settings are the first row of the same bounded list.
+	// They can scroll out of the way even with both conditions and an error
+	// showing. All edits and confirmations outlive virtual row recycling.
+	rows := make([]routeRow, len(routes)+1)
+	rows[0].key = "settings"
+	list := rows[1:]
 	for i, r := range routes {
-		list = append(list, routeRow{r, fmt.Sprintf("%s-%d", r.SourceID, i), ui.NewSignal(opt.Verified[r.ID].Verified)})
+		list[i] = routeRow{r, fmt.Sprintf("%s-%d", r.SourceID, i), ui.NewSignal(opt.Verified[r.ID].Verified)}
 	}
 	// A confirmation only attests to the exact condition shown at the time.
 	ui.Watch(func() [2]string { return [2]string{chosen.Get(), filter.Get()} }, func(next, prev [2]string) {
@@ -63,48 +65,90 @@ func (p *page) policy(v screen) {
 			}
 		}
 	})
-	ui.Show(template, func() {
-		ui.Row().Style(bar).Children(func() {
-			kit.Select(chosen, []string{auto, region, carrier, fixed}, kit.WithKey("sub-route-mode"), kit.WithSelectWidth(125), kit.WithAriaLabel("选路条件"))
-			kit.Select(transit, []string{"不限中转", "节点无需中转", "经指定中转"}, kit.WithKey("sub-transit"), kit.WithSelectWidth(145), kit.WithAriaLabel("中转条件"))
+	verify := func() bool { return chosen.Get() == region || chosen.Get() == carrier }
+	controls := func() {
+		ui.Row().Style(bar, s.When(p.compact, s.Gap(6))).Children(func() {
+			size := func(minWidth float32) kit.CommonOption {
+				return kit.WithStyle(s.When(p.compact, s.MinWidth(minWidth), s.Grow(1), s.PaddingX(8), s.Height(kit.ControlHeight(kit.SizeLG))))
+			}
+			kit.Select(chosen, []string{auto, region, carrier, fixed}, kit.WithKey("sub-route-mode"), kit.WithSelectWidth(125), kit.WithAriaLabel("选路条件"), size(120))
+			kit.Select(transit, []string{"不限中转", "节点无需中转", "经指定中转"}, kit.WithKey("sub-transit"), kit.WithSelectWidth(145), kit.WithAriaLabel("中转条件"), size(134))
 		})
 		ui.Show(func() bool { return transit.Get() == "经指定中转" }, func() {
 			field(relay, "sub-relay", "指定中转", "已有 dialer-proxy 的精确名称")
 		})
 		ui.Show(func() bool { return chosen.Get() != auto }, func() {
-			kit.TextField(filter, kit.WithKey("sub-condition"), kit.WithAriaLabel("条件值"), kit.WithFullWidth(), kit.WithPlaceholder(func() string {
-				switch chosen.Get() {
-				case fixed:
-					return "要固定的节点名称"
-				case region:
-					return "地区名称"
-				default:
-					return "运营商名称"
-				}
-			}))
+			kit.TextField(filter, kit.WithKey("sub-condition"), kit.WithAriaLabel("条件值"), kit.WithFullWidth(),
+				kit.WithPassword(func() bool { return strings.Contains(filter.Get(), "://") }),
+				kit.WithPlaceholder(func() string {
+					switch chosen.Get() {
+					case fixed:
+						return "要固定的节点名称"
+					case region:
+						return "地区名称"
+					default:
+						return "运营商名称"
+					}
+				}))
 		})
-		ui.Show(func() bool { return chosen.Get() == region || chosen.Get() == carrier }, func() {
+		ui.Show(verify, func() {
 			ui.Text("只勾选你核实过符合条件的节点。其他节点按未知处理，名称不能证明属地或运营商。").Style(kit.TextMuted)
 		}, func() {
 			ui.Text("只筛选节点的中转链。本机直连目标由规则中的 DIRECT 指定。").Style(kit.TextMuted)
 		})
-		ui.List(func() []routeRow { return list }, func(r routeRow) string { return r.key }, func(r routeRow, _ ui.ListRow) {
-			ui.Row().Style(bar, s.Padding(6, 4)).Children(func() {
-				ui.Show(func() bool { return chosen.Get() == region || chosen.Get() == carrier }, func() {
-					kit.Checkbox(r.confirmed, "", "verify-"+r.key).Label("已核实 " + display(r.Name))
+	}
+	settings := func() {
+		if full {
+			p.checkbox(template, "只取节点，改用新手模板", "sub-template")
+		}
+		ui.Show(template, controls, func() {
+			ui.Text("保留第一份完整配置的策略组、规则和其他设置。其他来源仅提供节点。").Style(kit.TextMuted)
+		})
+	}
+	key := func(r routeRow) string { return r.key }
+	route := func(r routeRow, _ ui.ListRow) {
+		ui.Row().Style(bar, s.Padding(6, 4), s.When(p.compact, s.Gap(6))).Children(func() {
+			ui.Show(verify, func() {
+				p.checkbox(r.confirmed, "", "verify-"+r.key).Label("已核实 " + display(r.Name))
+			})
+			ui.Show(p.compact, func() {
+				ui.Column().Style(fill, s.Gap(4)).Children(func() {
+					ui.Text(display(r.Name)).Style(kit.TextSection)
+					if r.Relay != "" {
+						ui.Text("经 " + display(r.Relay)).Style(kit.TextCaption)
+					}
+					ui.Text(sourceName(v.catalog, r.SourceID)).Style(kit.TextCaption)
 				})
+			}, func() {
 				ui.Text(display(r.Name)).Style(kit.TextSection, line, fill)
 				if r.Relay != "" {
 					ui.Text("经 "+display(r.Relay)).Style(kit.TextCaption, line)
 				}
 				ui.Text(sourceName(v.catalog, r.SourceID)).Style(kit.TextCaption, line)
-				ui.Show(func() bool { return chosen.Get() == fixed }, func() {
-					p.button("选用", "use-"+r.key, kit.ButtonSecondary, func() { filter.Set(r.Name) })
-				})
 			})
+			ui.Show(func() bool { return chosen.Get() == fixed }, func() {
+				p.button("选用", "use-"+r.key, kit.ButtonSecondary, func() { filter.Set(r.Name) })
+			})
+		})
+	}
+	ui.Show(p.compact, func() {
+		ui.List(func() []routeRow {
+			if template.Get() {
+				return rows
+			}
+			return rows[:1]
+		}, key, func(r routeRow, item ui.ListRow) {
+			if r.key == "settings" {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 8, 8, 0), s.Gap(8)).Children(settings)
+			} else {
+				route(r, item)
+			}
 		}).Style(flex).Label("可用线路")
 	}, func() {
-		ui.Text("保留第一份完整配置的策略组、规则和其他设置。其他来源仅提供节点。").Style(kit.TextMuted, fill)
+		settings()
+		ui.Show(template, func() {
+			ui.List(func() []routeRow { return list }, key, route).Style(flex).Label("可用线路")
+		}, func() { ui.Box().Style(flex) })
 	})
 	ui.Row().Style(bar).Children(func() {
 		ui.Text("无匹配时不会放宽条件。固定地区不保证固定公网 IP。").Style(kit.TextCaption, fill)

@@ -72,15 +72,7 @@ func (p *page) editor(c *sub.Catalog, id string) {
 	}, func() {
 		ui.ScrollView().Style(flex).Label("订阅表单").Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(14), s.When(p.compact, s.Gap(8)), s.Padding(2, 8, 16, 2)).Children(func() {
-				ui.DynamicOn(p.compact, func(compact bool) {
-					opts := []kit.TabsOption{kit.WithTabSize(kit.SizeSM), kit.WithKey("sub-input-kind"), kit.WithStyle(s.AlignSelf(s.Start))}
-					if compact {
-						opts = append(opts, kit.WithFullWidth(), kit.WithTabSize(kit.SizeMD))
-					}
-					kit.Tabs(choice, func() []kit.TabItem {
-						return []kit.TabItem{{ID: "url", Label: "订阅地址"}, {ID: "text", Label: "粘贴内容"}}
-					}, opts...)
-				})
+				p.tabs(choice, "sub-input-kind", kit.TabItem{ID: "url", Label: "订阅地址"}, kit.TabItem{ID: "text", Label: "粘贴内容"})
 				field(name, "sub-name", "来源名称", "留空自动命名")
 				ui.Show(func() bool { return choice.Get() == "url" }, func() {
 					// A newly pasted link always starts hidden, even if the user

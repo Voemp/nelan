@@ -77,12 +77,12 @@ func Page(opts Options) {
 	size := root.Size()
 	p.compact = ui.NewMemo(func() bool { return size.Get().Width < 560 }).Get
 	p.height = func() float32 { return size.Get().Height }
-	root.Style(s.When(p.compact, s.Gap(8)))
+	root.Style(s.When(p.compact, s.Gap(8)), s.When(p.short, s.Gap(4)))
 	root.Children(func() {
 		ui.Show(func() bool { return p.problem.Get() != "" }, func() {
 			ui.Row().Style(bar, s.Background(kit.Tokens.DangerSoft), s.Padding(8, 12), s.Radius(8)).Children(func() {
 				kit.Icon(kit.IconAlert, 16, kit.Tokens.Danger)
-				ui.ScrollView().Style(fill, s.MaxHeight(80)).Children(func() {
+				ui.ScrollView().Style(fill, s.MaxHeight(80), s.When(p.short, s.MaxHeight(40))).Children(func() {
 					ui.Text(p.problem).Style(kit.TextBody, s.Width(s.Fill), s.NoShrink(true))
 				})
 				p.button("重新载入", "sub-reload", kit.ButtonGhost, p.load)
@@ -295,6 +295,9 @@ func (p *page) submit(v screen) {
 
 func (p *page) wide() bool { return !p.compact() }
 
+// The on-screen keyboard can leave much less height than the phone itself.
+func (p *page) short() bool { return p.compact() && p.height() < 320 }
+
 func (p *page) buttonStyle() kit.CommonOption {
 	return kit.WithStyle(s.When(p.compact, s.Height(kit.ControlHeight(kit.SizeLG)), s.PaddingX(10), s.FontSize(13.5)))
 }
@@ -317,12 +320,26 @@ func (p *page) checkbox(value *ui.Signal[bool], label, key string) ui.Element {
 	return el
 }
 
+func (p *page) tabs(value *ui.Signal[string], key string, items ...kit.TabItem) {
+	ui.DynamicOn(p.compact, func(compact bool) {
+		size := kit.SizeSM
+		opts := []kit.TabsOption{kit.WithKey(key), kit.WithStyle(s.AlignSelf(s.Start))}
+		if compact {
+			opts = append(opts, kit.WithFullWidth())
+			if len(items) == 2 {
+				size = kit.SizeMD
+			}
+		}
+		kit.Tabs(value, func() []kit.TabItem { return items }, append(opts, kit.WithTabSize(size))...)
+	})
+}
+
 func (p *page) header(title string, back func(), actions func()) {
-	ui.Row().Style(bar).Children(func() {
+	ui.Row().Style(bar, s.When(p.short, s.Gap(4))).Children(func() {
 		if back != nil {
 			p.button("返回", "sub-back", kit.ButtonGhost, back)
 		}
-		ui.Text(title).Style(kit.TextTitle, fill, line)
+		ui.Text(title).Style(kit.TextTitle, fill, line, s.When(p.short, s.SingleLine(false), s.FontSize(14)))
 		if actions != nil {
 			actions()
 		}
