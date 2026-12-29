@@ -127,52 +127,83 @@ func references(root *yaml.Node) ([]reference, error) {
 			}
 		}
 	}
-	var walk func(*yaml.Node, string, string)
-	walk = func(n *yaml.Node, section, owner string) {
-		switch n.Kind {
-		case yaml.SequenceNode:
-			for _, child := range n.Content {
-				who := owner
-				if section == "proxies" || section == "proxy-groups" {
-					who = field(child, "name")
+	// Only inspect schema-defined positions. In particular, a literal
+	// header named "proxy" inside ws-opts is not a dialer reference.
+	policy := func(n *yaml.Node, section, owner, key string) error {
+		v := value(n, key)
+		if v == nil {
+			return nil
+		}
+		if v.Kind != yaml.ScalarNode {
+			return errLayout
+		}
+		add(v, owner, fmt.Sprintf("%s · %s 第 %d 行", section, key, v.Line), 0, len(v.Value), nil)
+		return nil
+	}
+	for _, section := range []string{"proxies", "proxy-groups", "listeners", "tunnels"} {
+		list := value(root, section)
+		if list == nil || list.Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, child := range list.Content {
+			if section == "proxies" || section == "proxy-groups" {
+				if err := policy(child, section, field(child, "name"), "dialer-proxy"); err != nil {
+					return nil, err
 				}
-				walk(child, section, who)
+			} else if err := policy(child, section, "", "proxy"); err != nil {
+				return nil, err
 			}
-		case yaml.MappingNode:
-			for i := 0; i < len(n.Content); i += 2 {
-				key, v := n.Content[i].Value, n.Content[i+1]
-				if v.Kind == yaml.ScalarNode && (key == "proxy" || key == "dialer-proxy") {
-					add(v, owner, fmt.Sprintf("%s · %s 第 %d 行", section, key, v.Line), 0, len(v.Value), nil)
-				} else if (key == "proxy" || key == "dialer-proxy") && v.Kind == yaml.AliasNode {
-					// Unknown aliases cannot be rewritten or dereferenced safely.
-					add(v, owner, "别名引用", 0, len(v.Value), nil)
-				} else {
-					walk(v, section, owner)
-				}
-			}
-		case yaml.ScalarNode:
-			if section == "dns" {
-				if prefix, params, ok := strings.Cut(n.Value, "#"); ok {
-					proxy, _, _ := strings.Cut(params, "&")
-					if !strings.Contains(proxy, "=") && proxy != "RULES" {
-						start := len(prefix) + 1
-						add(n, "", "DNS 出站", start, start+len(proxy), nil)
-					}
-				}
-			}
-			if section == "tunnels" {
-				if comma := strings.LastIndexByte(n.Value, ','); comma >= 0 {
-					target := strings.TrimSpace(n.Value[comma+1:])
-					start := comma + 1 + strings.Index(n.Value[comma+1:], target)
-					add(n, "", "隧道出站", start, start+len(target), nil)
+			if section == "tunnels" && child.Kind == yaml.ScalarNode {
+				if comma := strings.LastIndexByte(child.Value, ','); comma >= 0 {
+					target := strings.TrimSpace(child.Value[comma+1:])
+					start := comma + 1 + strings.Index(child.Value[comma+1:], target)
+					add(child, "", "隧道出站", start, start+len(target), nil)
 				}
 			}
 		}
 	}
-	for _, section := range []string{"proxies", "proxy-groups", "proxy-providers", "rule-providers", "listeners", "tunnels", "dns"} {
-		if n := value(root, section); n != nil {
-			walk(n, section, "")
+	for _, section := range []string{"proxy-providers", "rule-providers"} {
+		providers := value(root, section)
+		if providers == nil || providers.Kind != yaml.MappingNode {
+			continue
 		}
+		for i := 1; i < len(providers.Content); i += 2 {
+			provider := providers.Content[i]
+			if err := policy(provider, section, "", "proxy"); err != nil {
+				return nil, err
+			}
+			if err := policy(value(provider, "override"), section, "", "dialer-proxy"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var nameservers func(*yaml.Node)
+	nameservers = func(n *yaml.Node) {
+		if n == nil {
+			return
+		}
+		switch n.Kind {
+		case yaml.MappingNode:
+			for i := 1; i < len(n.Content); i += 2 {
+				nameservers(n.Content[i])
+			}
+		case yaml.SequenceNode:
+			for _, child := range n.Content {
+				nameservers(child)
+			}
+		case yaml.ScalarNode:
+			if prefix, params, ok := strings.Cut(n.Value, "#"); ok {
+				proxy, _, _ := strings.Cut(params, "&")
+				if !strings.Contains(proxy, "=") && proxy != "RULES" {
+					start := len(prefix) + 1
+					add(n, "", "DNS 出站", start, start+len(proxy), nil)
+				}
+			}
+		}
+	}
+	dns := value(root, "dns")
+	for _, k := range []string{"nameserver", "default-nameserver", "proxy-server-nameserver", "direct-nameserver", "nameserver-policy", "fallback"} {
+		nameservers(value(dns, k))
 	}
 	return refs, nil
 }
@@ -186,10 +217,19 @@ func applyReferences(root *yaml.Node, replacements map[string]string) error {
 		return err
 	}
 	removed := map[*yaml.Node]bool{}
-	lists := map[*yaml.Node]bool{}
+	lists := map[*yaml.Node]map[string]bool{}
+	unchanged := map[*yaml.Node]map[string]*yaml.Node{}
 	for _, r := range refs {
 		target, ok := replacements[r.target]
 		if !ok {
+			if r.list != nil {
+				if unchanged[r.list] == nil {
+					unchanged[r.list] = map[string]*yaml.Node{}
+				}
+				if unchanged[r.list][r.target] == nil {
+					unchanged[r.list][r.target] = r.node
+				}
+			}
 			continue
 		}
 		if r.node.Kind != yaml.ScalarNode {
@@ -202,18 +242,41 @@ func applyReferences(root *yaml.Node, replacements map[string]string) error {
 			return fmt.Errorf("%s 不支持该名称，请先手动调整", r.path)
 		}
 		if r.list != nil {
-			lists[r.list] = true
-			if target == "" || slices.ContainsFunc(r.list.Content, func(v *yaml.Node) bool { return v.Value == target && !removed[v] }) {
+			if lists[r.list] == nil {
+				lists[r.list] = map[string]bool{}
+			}
+			lists[r.list][target] = true
+			if target == "" {
 				removed[r.node] = true
 				continue
 			}
 		}
 		r.replace(target)
 	}
-	for list := range lists {
-		list.Content = slices.DeleteFunc(list.Content, func(v *yaml.Node) bool { return removed[v] })
+	for list, targets := range lists {
+		// In a fallback chain [A, DIRECT, B], redirecting A to B must not
+		// put DIRECT first. Keep the first post-substitution occurrence.
+		seen := map[string]bool{}
+		list.Content = slices.DeleteFunc(list.Content, func(v *yaml.Node) bool {
+			if removed[v] {
+				return true
+			}
+			if !targets[v.Value] {
+				return false
+			}
+			if seen[v.Value] {
+				return true
+			}
+			seen[v.Value] = true
+			return false
+		})
 		if len(list.Content) == 0 {
 			return errors.New("替换后组内没有成员，请保留节点或指定替代出口")
+		}
+		for i, v := range list.Content {
+			if old := unchanged[list][v.Value]; targets[v.Value] && old != nil {
+				list.Content[i] = old
+			}
 		}
 	}
 	return nil

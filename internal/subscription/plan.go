@@ -103,7 +103,7 @@ const (
 
 type tracked struct {
 	Link
-	used bool
+	used, ambiguous bool
 }
 
 type merger struct {
@@ -220,6 +220,9 @@ func (b *Batch) Plan(current []byte, baseline []Link, opt PlanOptions) (*Proposa
 	if err := m.arrange(b.feeds); err != nil {
 		return nil, err
 	}
+	if err := m.bindRelays(); err != nil {
+		return nil, err
+	}
 	if err := applyReferences(m.root, m.replacements); err != nil {
 		return nil, err
 	}
@@ -234,6 +237,7 @@ func (b *Batch) Plan(current []byte, baseline []Link, opt PlanOptions) (*Proposa
 	if err := validateReferences(m.root); err != nil {
 		return nil, err
 	}
+	m.finalizeLinks(orig)
 	if m.result.Mode == Template {
 		text, err := encode(m.root, false)
 		if err != nil {
@@ -267,7 +271,16 @@ func (m *merger) find(id string, raw *yaml.Node) (*tracked, bool) {
 	}
 	if len(byName) == 1 && !byName[0].used {
 		link := byName[0]
+		if link.Original == fingerprint(raw, true) {
+			return link, false
+		}
 		return link, link.Endpoint != endpointID(raw) || field(raw, "server") == "" || field(raw, "port") == ""
+	}
+	for _, link := range byName {
+		link.ambiguous = true
+	}
+	for _, link := range exact {
+		link.ambiguous = true
 	}
 	return nil, len(byName) > 0 || len(exact) > 1
 }
@@ -292,7 +305,7 @@ func (m *merger) resolve(c Conflict) (Decision, error) {
 	d.Name = strings.TrimSpace(d.Name)
 	switch d.Action {
 	case Rename:
-		if !validName(d.Name) || builtin(d.Name) || m.byName[d.Name] != nil {
+		if !validName(d.Name) || builtin(d.Name) || m.byName[d.Name] != nil || m.owners[d.Name] != "" {
 			return Decision{}, errors.New("另存名称无效或已占用")
 		}
 	case Retarget:
@@ -341,7 +354,8 @@ func (m *merger) accept(id string, it item, key string) error {
 		m.result.Changes = append(m.result.Changes, Change{SourceID: id, Name: name, Previous: existing, Kind: "跨源去重"})
 		return nil
 	}
-	collision := m.byName[name] != nil && m.byName[name] != local || builtin(name)
+	reserved := m.owners[name] != "" && (old == nil || old.Name != name)
+	collision := m.byName[name] != nil && m.byName[name] != local || builtin(name) || reserved
 	if collision {
 		reason = "与已有节点、组或保留名称重名"
 	}
@@ -356,7 +370,7 @@ func (m *merger) accept(id string, it item, key string) error {
 		}
 		for suffix := 2; ; suffix++ {
 			conflict.Suggested = fmt.Sprintf("%s (%d)", name, suffix)
-			if m.byName[conflict.Suggested] == nil {
+			if m.byName[conflict.Suggested] == nil && m.owners[conflict.Suggested] == "" {
 				break
 			}
 		}
@@ -420,8 +434,11 @@ func (m *merger) remove(old *tracked, key string) error {
 	}
 	paths := m.paths(name)
 	change := Change{SourceID: old.SourceID, Name: name, Previous: name, Kind: "删除", From: m.originalOrder[name], References: paths}
-	if len(paths) > 0 || fingerprint(local, false) != old.Hash {
+	if len(paths) > 0 || fingerprint(local, false) != old.Hash || old.ambiguous {
 		c := Conflict{ID: key, SourceID: old.SourceID, Name: name, Reason: "来源已移除，本地仍有手改", Actions: []Action{Keep}, References: paths}
+		if old.ambiguous {
+			c.Reason = "来源身份不唯一，无法确认原节点是否移除"
+		}
 		if len(paths) > 0 {
 			c.Reason = "来源已移除，仍有引用"
 			c.Actions = append(c.Actions, Retarget)
