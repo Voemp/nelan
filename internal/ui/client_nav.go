@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/device"
+	"nelan/internal/fields"
 	"nelan/internal/ui/kit"
 )
 
@@ -311,6 +312,13 @@ func (v *clientView) results() []searchResult {
 		return hits
 	}
 	if d := v.doc.Get(); d != nil {
+		// Resolve an exact catalog path without searching raw YAML, provider
+		// names or credentials. Internal list indices are zero-based.
+		if loc, ok := d.Locate(q); ok {
+			if f, known := fields.Lookup(q); known && !f.Sensitive && f.Path == q {
+				add(q, fmt.Sprintf("配置 · 第 %d 行", loc.Line), func() { v.locate(loc, true) })
+			}
+		}
 		for _, g := range d.Groups {
 			add(g.Name, "策略组", func() { v.proxies.Reveal(g.Name, ""); v.navigate(PageProxies) })
 			if len(hits) >= 7 {
@@ -387,7 +395,7 @@ func (v *clientView) dialogs() {
 			}
 			var field ui.Element
 			kit.TextField(v.query, kit.WithInputRef(&field), kit.WithLeadingIcon(kit.IconSearch),
-				kit.WithPlaceholder("搜索页面、代理、规则、连接或设备"), kit.WithAriaLabel("全局搜索"), kit.WithKey("global-query"),
+				kit.WithPlaceholder("搜索页面、代理、规则、配置字段、连接或设备"), kit.WithAriaLabel("全局搜索"), kit.WithKey("global-query"),
 				kit.WithFullWidth(), kit.WithOnSubmit(func() { open(0) }))
 			field.Focus()
 			ui.Show(func() bool { return len(hits.Get()) == 0 }, func() { ui.Text("没有匹配项").Style(kit.TextMuted) })

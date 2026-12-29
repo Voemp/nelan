@@ -36,7 +36,8 @@ func mountSearch(t *testing.T, raw string) (*clientTester, *clientView) {
 			state: ui.NewSignal(&client.State{Document: doc, Index: client.NewIndex(doc)})}
 		v.list = connections.New(connections.Options{Records: v.records, Selected: v.chosen})
 		v.editor = editor.New(editor.Options{Current: func() string { return string(v.raw()) }, Expand: v.expandEditor})
-		v.proxies = proxies.New(proxies.Options{Document: v.doc.Get, Records: v.records})
+		v.proxies = proxies.New(proxies.Options{Document: v.doc.Get, Records: v.records,
+			Locate: func(loc profile.Location) { v.locate(loc, true) }})
 		v.shortcuts()
 		ui.DynamicOn(ws.activePage.Get, func(page PageID) {
 			switch page {
@@ -138,6 +139,46 @@ func TestGlobalSearchRevealsRuleAfterHiddenEditorUpdate(t *testing.T) {
 	w.Advance(240 * time.Millisecond)
 	if line, _ := v.editor.Position(); line != d.Rules[0].Line || v.editor.Text() != uiSample {
 		t.Fatalf("hidden editor selected line %d, want %d in current text", line, d.Rules[0].Line)
+	}
+}
+
+func TestGlobalSearchLocatesKnownSettingsWithoutValues(t *testing.T) {
+	w, v := mountSearch(t, "mixed-port: 7890\ntun:\n  enable: false\nsecret: sample-private-value\n")
+	w.searchFor("TUN.ENABLE")
+	if !w.has("配置 · 第 3 行") || w.HasText("sample-private-value") {
+		t.Fatalf("missing setting reference or exposed a value: %q", w.Texts())
+	}
+	w.Key(0, ui.KeyEnter)
+	w.Advance(240 * time.Millisecond)
+	if line, _ := v.editor.Position(); line != 3 {
+		t.Fatalf("did not locate the nested setting, caret at %d", line)
+	}
+	w.searchFor("mixed-port")
+	if !w.has("配置 · 第 1 行") || w.HasText("7890") {
+		t.Fatalf("unexpected setting search content: %q", w.Texts())
+	}
+	w.press("配置 · 第 1 行")
+	if line, _ := v.editor.Position(); line != 1 {
+		t.Fatalf("did not locate the top-level setting, caret at %d", line)
+	}
+	w.searchFor("secret")
+	if !w.has("没有匹配项") {
+		t.Fatal("sensitive setting was indexed")
+	}
+}
+
+func TestGlobalSearchRevealsCurrentProxyWithoutSwitching(t *testing.T) {
+	w, v := mountSearch(t, "proxies: [{name: Office, type: direct}]\nproxy-groups: [{name: Dev, type: select, proxies: [Office, DIRECT]}]\n")
+	w.searchFor("Office")
+	w.Key(0, ui.KeyEnter)
+	w.Advance(240 * time.Millisecond)
+	if v.w.activePage.Peek() != PageProxies || !w.has("成员定义") || !w.HasText("Dev  /  Office") {
+		t.Fatalf("proxy result did not open its details: %q", w.Texts())
+	}
+	w.searchFor("Dev")
+	w.press("策略组")
+	if !w.has("查看Dev策略") || !w.has("关闭代理详情") || w.HasText("Dev  /  Office") || v.field.Peek() != 0 {
+		t.Fatalf("group result did not open its details: %q", w.Texts())
 	}
 }
 
