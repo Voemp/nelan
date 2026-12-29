@@ -11,6 +11,7 @@ class RootRoutesTest {
         var routes = ""
         var failSecond = false
         var failJournal = false
+        var ignoreModifications = false
 
         override fun readJournal() = saved
         override fun writeJournal(ranges: List<String>) {
@@ -30,6 +31,7 @@ class RootRoutesTest {
             }
             assertTrue("a mutation preceded its recovery journal", saved.isNotEmpty())
             if (args[1] == "rule") {
+                if (ignoreModifications) return ""
                 val line = "${args[4]}:\tfrom all uidrange ${args[6]} lookup ${args[8]}"
                 if (args[2] == "del") {
                     assertTrue(rules.remove(line))
@@ -48,6 +50,8 @@ class RootRoutesTest {
     @Test fun excludesThisAppAndRestrictsTheAndroidUser() {
         assertEquals(listOf("110000-110099", "110101-119999"), root.prepare(110100, null))
         assertEquals(listOf("10000-19999"), root.prepare(0, null))
+        assertEquals(listOf("110000-110099", "110101-119999"), root.prepare(110100, null, serviceUid = 0))
+        assertThrows(Failure::class.java) { root.prepare(10100, null, serviceUid = 10101) }
         assertEquals(listOf("10001-19999"), root.prepare(10000, null))
         assertEquals(listOf("10000-19998"), root.prepare(19999, null))
         assertEquals(listOf("12345-12345"), root.prepare(10100, 12345))
@@ -98,9 +102,29 @@ class RootRoutesTest {
         assertEquals(2, fake.rules.size)
         root.restore()
         assertEquals(1, fake.rules.size)
-        val before = fake.calls.size
+        val before = fake.calls.count { !it.contains("show") }
         fake.failJournal = true
         assertThrows(Failure::class.java) { root.activate(ranges) }
-        assertEquals(before, fake.calls.size)
+        assertEquals(before, fake.calls.count { !it.contains("show") })
+    }
+
+    @Test fun newlyCreatedThirdPartyRuleAbortsBeforeAnyChange() {
+        val ranges = root.prepare(10100, null)
+        fake.rules += "9991: from all lookup main"
+        assertThrows(Failure::class.java) { root.activate(ranges) }
+        assertTrue(fake.calls.all { it.contains("show") })
+        assertTrue(fake.saved.isEmpty())
+    }
+
+    @Test fun silentIpFailureNeverReportsConnectedOrClearsARequiredJournal() {
+        val ranges = root.prepare(10100, null)
+        fake.ignoreModifications = true
+        assertThrows(Failure::class.java) { root.activate(ranges) }
+        root.restore()
+        fake.ignoreModifications = false
+        root.activate(ranges)
+        fake.ignoreModifications = true
+        assertThrows(Failure::class.java) { root.restore() }
+        assertEquals(ranges, fake.saved)
     }
 }

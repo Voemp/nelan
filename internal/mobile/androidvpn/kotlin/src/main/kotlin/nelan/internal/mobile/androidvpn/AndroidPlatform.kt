@@ -76,7 +76,7 @@ internal class AndroidPlatform(private val app: Context) : Platform {
             throw Failure("package_missing", "所选应用未安装或不可见，未扩大接管范围")
         }
         val uid = info.applicationInfo?.uid
-        if (uid == null || uid == Process.myUid() || info.sharedUserId != null)
+        if (uid == null || uid == Process.myUid() || uid == app.applicationInfo.uid || info.sharedUserId != null)
             throw Failure("invalid_package", "无法单独接管本应用或共享 UID 的应用")
         return uid
     }
@@ -86,7 +86,7 @@ internal class AndroidPlatform(private val app: Context) : Platform {
         if (scope.root && !CoreJNI.rootAvailable())
             throw Failure("root_unavailable", "服务进程未获 CAP_NET_ADMIN，无法创建 root TUN。不会调用 su 或请求提权")
         val target = validateDevice(scope)
-        val ranges = if (scope.root) routes.prepare(Process.myUid(), target) else null
+        val ranges = if (scope.root) routes.prepare(app.applicationInfo.uid, target, Process.myUid()) else null
         if (!scope.root && VpnService.prepare(app) != null)
             throw Failure("permission_denied", "系统 VPN 授权已失效")
         val foreground = launchForeground(app, scope)
