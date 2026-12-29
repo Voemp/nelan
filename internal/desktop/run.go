@@ -238,11 +238,13 @@ func runMain() bool {
 		options.OpenAtLogin = mygo.App.OpenAtLogin
 		options.SetOpenAtLogin = mygo.App.SetOpenAtLogin
 		startHidden := service.SilentStartup() && mygo.App.WasOpenedAtLogin()
+		area := mygo.Screen.PrimaryDisplay().WorkArea
+		width, height := initialSize(area.Width, area.Height)
 		win = mygo.NewWindow(mygo.WindowOptions{
 			Hidden:               startHidden,
 			Title:                "nelan",
-			Width:                1080,
-			Height:               700,
+			Width:                width,
+			Height:               height,
 			MinWidth:             840,
 			MinHeight:            560,
 			StateKey:             "main",

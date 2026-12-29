@@ -1,4 +1,6 @@
 /build/
+/resources/*-*/bin/
+/resources/*-*/mihomo.LICENSE
 /.mygo/
 mygo_windows_*.syso
 mygo-update*.key

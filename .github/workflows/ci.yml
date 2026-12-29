@@ -50,6 +50,7 @@ jobs:
         include:
           - { name: macOS, platform: "darwin/arm64,darwin/amd64" }
           - { name: Windows, platform: "windows/amd64,windows/arm64" }
+          - { name: Linux, platform: "linux/amd64,linux/arm64" }
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -59,6 +60,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Prepare verified Mihomo resources for each architecture
+        shell: bash
+        env:
+          TARGETS: ${{ matrix.platform }}
+        run: |
+          for platform in ${TARGETS//,/ }; do
+            go run ./scripts/mihomo -bundle -os "${platform%/*}" -arch "${platform#*/}"
+          done
 
       - name: Install NSIS, for the Windows installers
         if: matrix.name == 'Windows'
@@ -97,6 +107,7 @@ jobs:
           name: nelan-${{ matrix.name }}
           path: |
             build/darwin-*/*.tar.gz
+            build/linux-*/*.tar.gz
             build/*/*-setup-*.exe
             build/windows-amd64/install.ps1
             ${{ matrix.name == 'Windows' && 'build/SHA256SUMS' || '' }}

@@ -28,20 +28,41 @@ func main() {
 	target := flag.String("os", runtime.GOOS, "target GOOS")
 	arch := flag.String("arch", runtime.GOARCH, "target GOARCH")
 	output := flag.String("o", "", "output file (default build/mihomo[.exe])")
+	bundle := flag.Bool("bundle", false, "prepare MyGo platform resources including the upstream license")
 	flag.Parse()
+	if *bundle {
+		if *output != "" {
+			fmt.Fprintln(os.Stderr, "-bundle and -o cannot be combined")
+			os.Exit(2)
+		}
+		switch *target {
+		case "windows", "linux", "darwin":
+		default:
+			fmt.Fprintln(os.Stderr, "unsupported desktop OS")
+			os.Exit(2)
+		}
+		if *arch != "amd64" && *arch != "arm64" {
+			fmt.Fprintln(os.Stderr, "unsupported desktop architecture")
+			os.Exit(2)
+		}
+		*output = filepath.Join("resources", *target+"-"+*arch, "bin", "mihomo")
+		if *target == "windows" {
+			*output += ".exe"
+		}
+	}
 	if *output == "" {
 		*output = filepath.Join("build", "mihomo")
 		if *target == "windows" {
 			*output += ".exe"
 		}
 	}
-	if err := build(*target, *arch, *output); err != nil {
+	if err := build(*target, *arch, *output, *bundle); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func build(target, arch, output string) error {
+func build(target, arch, output string, bundle bool) error {
 	out, err := filepath.Abs(output)
 	if err != nil {
 		return err
@@ -67,6 +88,15 @@ func build(target, arch, output string) error {
 	}
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return err
+	}
+	if bundle {
+		license, err := os.ReadFile(filepath.Join(work, "LICENSE"))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(out)), "mihomo.LICENSE"), license, 0o644); err != nil {
+			return err
+		}
 	}
 	// Use upstream's go.mod (including replaces), go.sum and release build tag.
 	cmd := exec.Command("go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
