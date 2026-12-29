@@ -57,14 +57,8 @@ func (m *Model) mount(expanded bool) {
 	st.Theme.Tokens[code.TokenComment] = code.TokenStyle{Color: kit.Tokens.TextMuted}
 	st.Theme.Tokens[code.TokenOperator] = code.TokenStyle{Color: kit.Tokens.TextMuted}
 	st.Theme.Tokens[code.TokenString] = code.TokenStyle{Color: kit.Tokens.Success}
-	st.RenderFindBar = func(bar ui.Element, f *code.FindBar) {
-		code.DefaultFindBar(bar, f)
-		// MyGo selects a typed query's first match during layout, after its
-		// ordinary input notification. Follow the resulting status as well.
-		ui.Watch(func() [2]string { return [2]string{f.Query().Get(), f.Status().Get()} }, func(_, _ [2]string) {
-			ui.OnCleanup(ui.Current().After(0, st.Refresh))
-		})
-	}
+	st.Theme.Tokens[code.TokenVariable] = code.TokenStyle{Color: kit.Tokens.Success}
+	st.RenderFindBar, st.RenderGoToLine = m.findBar, goToLineBar
 
 	panel := ui.Column().Key(name).Style(
 		s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Overflow(s.Clip),
@@ -95,6 +89,9 @@ func (m *Model) mount(expanded bool) {
 		m.view = code.View(st).Key("yaml-document").Style(
 			s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0),
 		)
+		if expanded {
+			m.view.Focus()
+		}
 		m.observe()
 		m.watchChanges()
 		// A remount keeps the old viewport's scroll offset. Once the new

@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -190,4 +191,62 @@ func TestEditorWithOptionalCallbacksOmitted(t *testing.T) {
 		t.Fatal("unbound discard failed")
 	}
 	assertCleanUI(t, tt)
+}
+
+func TestReferenceBeforeMountAndWithHiddenSidebar(t *testing.T) {
+	current := ui.NewSignal(sample)
+	m := New(Options{Current: current.Get})
+	ref := ReferenceAt(sample, 17, 5)
+	if !m.LocateReference(ref) || m.state.CursorPos().Line != 16 {
+		t.Fatal("could not locate before first mount")
+	}
+	show := ui.NewSignal(false)
+	tt := ui.NewTester(func() { ui.Show(show, m.Compact) }, 235, 190)
+	defer tt.Close()
+	show.Set(true)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("域名后缀") {
+		t.Fatal("initial location missing")
+	}
+	show.Set(false)
+	tt.Frame()
+	current.Set("ipv6: true\n" + sample)
+	m.Sync()
+	if !m.LocateReference(ref) || m.state.CursorPos().Line != 17 {
+		t.Fatal("hidden editor used a stale outline")
+	}
+	show.Set(true)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("域名后缀") {
+		t.Fatal("hidden location missing")
+	}
+	assertCleanUI(t, tt)
+}
+
+func TestLargeDocumentPublishesIndexAndChanges(t *testing.T) {
+	h := mountEditor(t)
+	m := h.model
+	prefix := strings.Repeat("# 说明\n", 11000)
+	h.current.Set(prefix + sample)
+	h.Frame()
+	m.SetText(prefix + strings.Replace(sample, "  stack: mixed\n", "", 1))
+	h.Frame()
+	h.Advance(100 * time.Millisecond)
+	// Advance the test clock while the worker reads its immutable snapshot.
+	// Limit the wall time only to avoid hanging on a lost result.
+	deadline := time.Now().Add(5 * time.Second)
+	for (m.outline() == nil || len(m.state.Blocks()) == 0) && time.Now().Before(deadline) {
+		runtime.Gosched()
+		h.Advance(20 * time.Millisecond)
+	}
+	if m.outline() == nil || len(m.state.Blocks()) != 1 {
+		t.Fatal("large document never finished indexing and diffing")
+	}
+	m.Locate(11005)
+	h.Frame()
+	if !h.HasText("启用 TUN") {
+		t.Fatal("indexed field missing for a long document")
+	}
 }

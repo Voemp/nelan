@@ -315,3 +315,41 @@ func TestAnnotationAndHover(t *testing.T) {
 	h.Frame()
 	h.capture(t, "dark")
 }
+
+func TestFindReplaceAndGoTo(t *testing.T) {
+	h := mountEditor(t)
+	m := h.model
+	h.click(t, "跳转到配置区段")
+	h.click(t, "转到行…")
+	h.Type("5:3")
+	h.Key(0, ui.KeyEnter)
+	h.Frame()
+	if pos := m.state.CursorPos(); pos.Line != 4 || pos.Col != 2 {
+		t.Fatalf("go to line returned %+v", pos)
+	}
+	h.click(t, "放大编辑器")
+	if !m.Focused() {
+		t.Fatal("expanded editor must accept typing immediately")
+	}
+	h.click(t, "查找配置")
+	h.Type("开发")
+	h.Frame()
+	h.click(t, "下一个匹配")
+	if !h.HasText("2 / 2") || !h.HasText("兜底规则") {
+		t.Fatalf("next match failed: %v", h.Texts())
+	}
+	h.click(t, "上一个匹配")
+	h.click(t, "显示或隐藏替换")
+	h.click(t, "替换文本")
+	h.Type("研发")
+	h.capture(t, "replace")
+	h.click(t, "全部替换")
+	if m.Text() != strings.ReplaceAll(sample, "开发", "研发") || h.current.Peek() != sample {
+		t.Fatal("replace all did not edit just the draft")
+	}
+	h.click(t, "关闭查找")
+	h.click(t, "撤销")
+	if m.Text() != sample || m.Dirty() {
+		t.Fatal("bulk replace was not a single undo step")
+	}
+}

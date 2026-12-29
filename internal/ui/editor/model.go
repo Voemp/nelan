@@ -147,7 +147,7 @@ func (m *Model) Redo() { m.state.Run(code.Redo) }
 
 // Find opens MyGo's find bar, expanding the editor if the host supports it.
 func (m *Model) Find() {
-	if !m.expanded && m.opts.Expand != nil {
+	if (!m.view.Valid() || !m.expanded) && m.opts.Expand != nil {
 		m.opts.Expand(true)
 	}
 	m.state.Run(code.Find)
@@ -177,6 +177,9 @@ func (m *Model) goTo(line, colBytes int) {
 // from an earlier document. Retain the configuration version in the host.
 // A zero Reference cannot resolve, including on invalid or ambiguous input.
 func ReferenceAt(raw string, line, column int) Reference {
+	if line < 1 || column < 1 {
+		return Reference{}
+	}
 	d := indexYAML(raw)
 	p, ok := d.at(line, column)
 	if !ok {
@@ -191,11 +194,20 @@ func ReferenceAt(raw string, line, column int) Reference {
 // LocateReference follows an unchanged, uniquely identifiable setting after
 // reordering. A false result leaves the caret unchanged for historical review.
 func (m *Model) LocateReference(ref Reference) bool {
-	d := m.index.Peek()
-	if d.doc == nil || d.version != m.state.Buffer.Version() {
+	if ref.id == 0 || m.state.Composing() {
 		return false
 	}
-	p, ok := d.doc.resolve(ref)
+	idx := m.index.Peek()
+	if idx.doc == nil || idx.version != m.state.Buffer.Version() {
+		// A collapsed sidebar may receive a link before the first mount.
+		// Leave large documents to the background indexer.
+		if m.state.Buffer.Len() > inlineIndexLimit {
+			return false
+		}
+		idx = indexed{m.state.Buffer.Version(), indexYAML(m.state.Buffer.String())}
+		m.index.Set(idx)
+	}
+	p, ok := idx.doc.resolve(ref)
 	if ok {
 		m.goToPoint(p)
 	}
@@ -211,6 +223,8 @@ func (m *Model) goToPoint(p point) {
 	}
 	m.goTo(p.line, col)
 }
+
+const inlineIndexLimit = 32 << 10
 
 // observe runs only while a view is mounted. The editor exposes a tracked
 // Version, so moving the caret or repainting does not reparse the document.
@@ -238,7 +252,7 @@ func (m *Model) observe() {
 		if old := m.index.Peek(); old.version == snapshot.Version() && old.doc != nil {
 			return
 		}
-		if snapshot.Len() <= 32<<10 {
+		if snapshot.Len() <= inlineIndexLimit {
 			m.index.Set(indexed{snapshot.Version(), indexYAML(snapshot.String())})
 			return
 		}
