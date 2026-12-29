@@ -31,7 +31,7 @@ const (
 )
 
 // ErrPermission reports that the current process lacks OS privileges required
-// to create or configure the TUN interface (Administrator on Windows, root on macOS).
+// to configure TUN (Administrator on Windows, root on macOS, CAP_NET_ADMIN on Linux).
 var ErrPermission = errors.New("需要管理员权限")
 
 // interfacePrefix reserves addresses for the virtual interface itself.
@@ -73,7 +73,7 @@ func Start(ctx context.Context, routes []netip.Prefix, dial Dial) (*Tunnel, erro
 		return nil, err
 	}
 	name := tun.CalculateInterfaceName(interfaceName)
-	rawTun, err := tun.New(deviceOptions(name))
+	rawTun, err := openDevice(ctx, name)
 	if err != nil {
 		return nil, wrapCreateError(name, err)
 	}
@@ -83,8 +83,8 @@ func Start(ctx context.Context, routes []netip.Prefix, dial Dial) (*Tunnel, erro
 	return newTunnel(ctx, newPacketDevice(rawTun), name, interfacePrefix, routes, dial)
 }
 
-// tun.New opens the device. Skip tun.Tun.Start since the platform package
-// journals and installs the routes itself.
+// The platform package journals and installs all resource routes. Do not let
+// sing-tun manage routing rules or DNS on our behalf.
 func deviceOptions(name string) tun.Options {
 	return tun.Options{
 		Name:         name,
@@ -137,13 +137,16 @@ func (t *Tunnel) Close() error {
 // requires, and the caller must install the routes afterwards. UDP, ICMP
 // forwarding and IPv6 are not part of the data plane yet.
 func Supported() bool {
-	return runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+	return runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux"
 }
 
 func wrapCreateError(name string, err error) error {
 	if isPermissionError(err) {
 		if runtime.GOOS == "windows" {
 			return fmt.Errorf("%w才能创建 TUN 网卡 %s，请以管理员身份运行 nelan：%w", ErrPermission, name, err)
+		}
+		if runtime.GOOS == "linux" {
+			return fmt.Errorf("%w才能创建 TUN 网卡 %s，请检查 /dev/net/tun 的访问权限和 CAP_NET_ADMIN：%w", ErrPermission, name, err)
 		}
 		return fmt.Errorf("%w（root/sudo）才能创建 TUN 网卡 %s：%w", ErrPermission, name, err)
 	}
