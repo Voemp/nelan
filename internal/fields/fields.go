@@ -28,6 +28,7 @@ type Field struct {
 type Info struct {
 	Field
 	Known         bool   `json:"known"`
+	RuleType      string `json:"rule_type,omitempty"`
 	Version       string `json:"version,omitempty"`
 	VersionKnown  bool   `json:"version_known"`
 	Default       string `json:"default,omitempty"`
@@ -100,6 +101,7 @@ func Explain(path, version string) Info {
 func ExplainRule(kind, version string) Info {
 	info := Explain("rules[]", version)
 	if r, ok := ruleKinds[kind]; ok {
+		info.RuleType = kind
 		info.Title, info.Summary, info.Example = r.title, r.summary, r.example
 	}
 	return info

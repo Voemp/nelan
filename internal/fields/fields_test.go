@@ -80,7 +80,7 @@ func TestExplanationsNeverEchoUntrustedInput(t *testing.T) {
 	}
 	for kind := range ruleKinds {
 		i := ExplainRule(kind, "")
-		if !i.Known || i.Path != "rules[]" || !strings.Contains(i.Example, kind+",") || i.Source != docs+"rules/" {
+		if !i.Known || i.RuleType != kind || i.Path != "rules[]" || !strings.Contains(i.Example, kind+",") || i.Source != docs+"rules/" {
 			t.Errorf("incomplete rule explanation for %q", kind)
 		}
 	}
