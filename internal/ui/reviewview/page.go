@@ -142,7 +142,8 @@ func (v *view) body() {
 
 func (v *view) inspector(compact bool) {
 	first := "checks"
-	if compact && len(v.Review.Blockers) == 0 {
+	r := v.Review
+	if compact && len(r.Blockers) == 0 && len(r.Warnings) == 0 && !r.External && !r.Next.Tun && len(r.Next.Dependencies) == 0 {
 		first = "diff"
 	}
 	tab := ui.NewSignal(first)

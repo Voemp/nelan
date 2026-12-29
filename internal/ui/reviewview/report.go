@@ -164,6 +164,9 @@ func (d *report) preflight(r *client.Review, notes []finding) {
 		if r.Diff.BaseVersion != r.File.BaseVersion {
 			detail = "磁盘文件已是候选版本。差异以先前配置为准，确认后才会加载。"
 		}
+		if r.File.InvalidBase {
+			detail += "损坏的原文件不会作为可回退版本列入历史。"
+		}
 		d.checks = append(d.checks, finding{title: "磁盘文件有外部变更", detail: detail, badge: "复核", tone: kit.ToneWarning})
 	}
 	if highlight := d.forecast.highlight; highlight != nil {
@@ -176,7 +179,7 @@ func (d *report) preflight(r *client.Review, notes []finding) {
 	if before != nil {
 		port, tun = portText(before.MixedPort), enabled(before.Tun)
 	}
-	note := "仅使用系统代理的应用可能受混合端口影响，系统开关由应用单独管理。"
+	note := "请核对使用此端口的应用。系统代理开关由应用单独管理。"
 	if next.Tun {
 		note = "可能改变系统路由，并关闭本应用的本机系统代理。覆盖范围需在本机验证。"
 	} else if before != nil && before.Tun {
@@ -191,7 +194,7 @@ func (d *report) preflight(r *client.Review, notes []finding) {
 	d.checks = append(d.checks, notes...)
 	d.checks = append(d.checks, finding{
 		title: "校验、应用与回退", badge: "范围", tone: kit.ToneNeutral,
-		detail: "校验失败保留原配置。应用失败会尝试还原原文件和运行状态。回退只恢复 YAML，不恢复外部资源或设备授权。",
+		detail: "校验失败保留原配置。应用失败会尝试还原原文件和运行状态。版本回退的范围仅限 YAML，外部资源和设备授权保持独立。",
 	}, finding{
 		title: "应用后仍需验证", badge: "验证", tone: kit.ToneNeutral,
 		detail: "用原应用新建连接并检查实际命中与可达性。已有连接不能验证新配置。",

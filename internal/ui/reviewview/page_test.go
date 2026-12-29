@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
@@ -195,5 +196,56 @@ func TestReviewMissingOrStale(t *testing.T) {
 				t.Fatal("invalid review actionable")
 			}
 		})
+	}
+}
+
+func TestRemountRequiresFreshConfirmation(t *testing.T) {
+	const old = "mode: rule\nipv6: false\nlog-level: info\n"
+	const next = "mode: direct\nipv6: true\nlog-level: warning\n"
+	full := review(t, old, next)
+	p, err := full.Diff.Select(1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := review(t, old, string(p.Raw()))
+	selected.Source = "所选变更"
+	current := ui.NewSignal(full)
+	var applied *client.Review
+	tt := tester(t, 980, 625, false, func() {
+		ui.DynamicOn(current.Get, func(r *client.Review) {
+			Page(Options{Review: r, Apply: func() { applied = r }, Partial: func(ids []int) {
+				if !slices.Equal(ids, []int{1, 3}) {
+					t.Fatal("wrong selection", ids)
+				}
+				current.Set(selected)
+			}})
+		})
+	})
+	shown(t, tt, "选择第 3 项")
+	click(t, tt, "选择第 1 项")
+	click(t, tt, "选择第 3 项")
+	click(t, tt, "预览所选")
+	shown(t, tt, "已选 0 / 2")
+	if applied != nil || tt.HasText("ipv6: true") || !tt.HasText("所选变更") || tt.HasText("预览所选") {
+		t.Fatal("partial confirmation did not reset the review", tt.Texts())
+	}
+	click(t, tt, "确认应用全部")
+	if applied != selected {
+		t.Fatal("the original candidate escaped re-review")
+	}
+}
+
+func TestNarrowApprovalAndUnboundedScalar(t *testing.T) {
+	r := review(t, "", "mode: "+strings.Repeat("大", 300000)+"\ntun: {enable: true}\n")
+	r.Warnings = []string{"开启 TUN 可能改变系统路由。"}
+	tt := tester(t, 356, 450, true, func() { Page(Options{Review: r, Cancel: func() {}, Apply: func() {}, Edit: func() {}}) })
+	shown(t, tt, "可能改变系统路由")
+	inside(t, tt, 356, 450, "审阅预检与系统影响", "取消", "确认应用全部", "编辑")
+	click(t, tt, "差异")
+	shown(t, tt, "大大大")
+	for _, text := range tt.Texts() {
+		if len(text) > 850 || !utf8.ValidString(text) {
+			t.Fatalf("unbounded or invalid rendered text, bytes=%d", len(text))
+		}
 	}
 }

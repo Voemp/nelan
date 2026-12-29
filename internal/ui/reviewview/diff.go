@@ -60,7 +60,14 @@ func (v *view) diff() {
 			return v.titles[r.hunk]
 		}
 		l := hunks[r.hunk].Lines[r.offset]
-		return fmt.Sprintf("旧行 %s，新行 %s，%s %s", number(l.OldLine), number(l.NewLine), l.Kind, clipped(l.Text, 768))
+		text := clipped(l.Text, 768)
+		switch l.Kind {
+		case "+":
+			return fmt.Sprintf("新增，新第 %d 行，%s", l.NewLine, text)
+		case "-":
+			return fmt.Sprintf("删除，旧第 %d 行，%s", l.OldLine, text)
+		}
+		return fmt.Sprintf("上下文，旧第 %d 行，新第 %d 行，%s", l.OldLine, l.NewLine, text)
 	}).OnActivate(func(r diffRow) {
 		if r.offset >= 0 {
 			v.locate(hunks[r.hunk].Lines[r.offset].NewLine)
