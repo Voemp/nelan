@@ -3,7 +3,6 @@ package proxies
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -109,24 +108,6 @@ func (p *page) member(id item) {
 	})
 }
 
-func (p *page) latency(name string) time.Duration {
-	return time.Duration(p.data.Get().live[name].Delay) * time.Millisecond
-}
-
-func (p *page) delayText(name string) string {
-	if d := p.latency(name); d > 0 {
-		return fmt.Sprintf("%d ms", d.Milliseconds())
-	}
-	return "未测"
-}
-
-func (p *page) basis(name string) string {
-	if d := p.latency(name); d > 0 {
-		return fmt.Sprintf("内核最近记录 %d ms · 测试目标和时间未知", d.Milliseconds())
-	}
-	return "暂无成功的延迟记录"
-}
-
 func small(text string, fn func()) ui.Element {
 	return kit.Button(text, kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost), kit.WithStyle(s.PaddingX(7)), kit.WithOnClick(fn))
 }
@@ -206,6 +187,11 @@ func (p *page) details() {
 				ui.Show(func() bool { return id.name != "" && c().groups[id.name] != nil }, func() {
 					small("进入策略组", func() { p.Reveal(id.name, "") })
 				})
+				if p.Delay != nil {
+					kit.Button("测试延迟", kit.WithIcon(gauge), kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost),
+						kit.WithDisabled(func() bool { _, ok := c().live[name]; return p.Busy() || !ok }),
+						kit.WithOnClick(func() { p.begin(name, false) }))
+				}
 				if p.Select != nil {
 					ui.Show(func() bool { return c().selectable(id) }, func() {
 						kit.Button("选择此线路", kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonSoftAccent),

@@ -44,6 +44,7 @@ type Model struct {
 	byDelay, jump *ui.Signal[bool]
 	folded        *ui.Set[string]
 	inspected     *ui.Signal[*item]
+	samples       *ui.Signal[map[string]sample]
 	scroll        *ui.ScrollState
 	search        ui.Element
 }
@@ -68,6 +69,7 @@ func New(o Options) *Model {
 		Options: o, query: ui.NewSignal(""), view: ui.NewSignal("分组"),
 		byDelay: ui.NewSignal(false), jump: ui.NewSignal(false),
 		folded: ui.NewSet[string](), inspected: ui.NewSignal[*item](nil), scroll: ui.NewScrollState(),
+		samples: ui.NewSignalFunc(map[string]sample{}, nil),
 	}
 	m.data = ui.NewMemo(func() *catalog {
 		var live map[string]mihomo.Proxy
@@ -75,6 +77,11 @@ func New(o Options) *Model {
 			live = o.Live()
 		}
 		return indexDocument(o.Document(), live)
+	})
+	ui.Watch(m.data.Get, func(c, prev *catalog) {
+		if prev != nil && (c.document == nil || c.document.Version != prev.version() || len(c.live) == 0) && len(m.samples.Peek()) != 0 {
+			m.samples.Set(map[string]sample{})
+		}
 	})
 	return m
 }
@@ -111,6 +118,7 @@ type page struct {
 	counts  *ui.Memo[map[string]int]
 	compact *ui.Memo[bool]
 	chosen  *ui.Memo[item]
+	probe   *ui.Signal[*probePlan]
 }
 
 var (
@@ -123,7 +131,7 @@ var (
 // Page fills the bounded flex area supplied by the workspace.
 func (m *Model) Page() {
 	root := ui.Column().Key("proxies-page").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MinWidth(0))
-	p := &page{Model: m, size: root.Size()}
+	p := &page{Model: m, size: root.Size(), probe: ui.NewSignal[*probePlan](nil)}
 	p.compact = ui.NewMemo(func() bool { return m.view.Get() == "列表" })
 	p.counts = ui.NewMemoFunc(func() map[string]int {
 		if !m.Running() {
@@ -148,6 +156,9 @@ func (m *Model) Page() {
 		ui.Divider()
 		p.list()
 		ui.Show(func() bool { return m.inspected.Get() != nil }, p.details)
+		if m.Delay != nil {
+			kit.ModalFor(p.probe, 500, p.probeDialog, kit.WithModalTitle("延迟测试"))
+		}
 	})
 }
 
@@ -172,7 +183,7 @@ func (p *page) toolbar() {
 		kit.Button(label, kit.WithVariant(kit.ButtonGhost), kit.WithSize(kit.SizeSM), kit.WithKey("proxies-order"),
 			kit.WithOnClick(func() { p.byDelay.Set(!p.byDelay.Peek()) }),
 			kit.WithStyle(s.PaddingX(7), s.When(p.byDelay, s.TextColor(kit.Tokens.AccentFg)))).Checked(p.byDelay).
-			Tooltip("切换组内延迟排序，仅改变这里的显示顺序")
+			Tooltip("临时按组内延迟排序，优先显示手动测试。目标可能不同，排序不改变策略。")
 		kit.Tabs(p.view, func() []kit.TabItem {
 			return []kit.TabItem{{ID: "分组", Label: "分组"}, {ID: "列表", Label: "列表"}}
 		}, kit.WithTabSize(kit.SizeSM))
@@ -299,6 +310,10 @@ func (p *page) header(name string, handle ui.ListRow) {
 				}).Style(kit.TextCaption, clip, s.Grow(1), s.When(func() bool { return current() != "" }, s.TextColor(kit.Tokens.AccentFg))).Tooltip(current)
 			})
 			p.connections(name)
+			if p.Delay != nil {
+				icon(gauge, "测试"+name+"整组延迟", func() { p.begin(name, true) },
+					kit.WithDisabled(func() bool { return p.Busy() || len(p.data.Get().live[name].All) == 0 }))
+			}
 			if p.Locate != nil {
 				icon(kit.IconLogs, "定位"+name+"组定义", func() { p.locate(p.data.Peek().definition(name)) })
 			}
