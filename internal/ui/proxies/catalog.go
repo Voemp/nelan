@@ -273,13 +273,6 @@ func matches(q string, fields ...string) bool {
 	return false
 }
 
-func (g *section) title() string {
-	if g.Name == "" {
-		return "其他节点"
-	}
-	return g.Name
-}
-
 func (g *section) candidates(except string) string {
 	var names []string
 	count := 0

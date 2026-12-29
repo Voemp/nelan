@@ -1,0 +1,323 @@
+package proxies
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"nelan/internal/mihomo"
+	"nelan/internal/profile"
+	"nelan/internal/traffic"
+	"nelan/internal/ui/kit"
+)
+
+// Options supplies immutable snapshots through reactive getters. All callbacks
+// run on the UI thread except Delay, which must accept cancellation. Select
+// requests a runtime change. Only a subsequent Live snapshot can confirm it.
+type Options struct {
+	Document    func() *profile.Document
+	Live        func() map[string]mihomo.Proxy
+	Records     func() []traffic.Record
+	Busy        func() bool
+	Running     func() bool
+	Select      func(group, node string)
+	Delay       func(ctx context.Context, name, target string, group bool) (map[string]time.Duration, error)
+	Locate      func(profile.Location)
+	Connections func(name string)
+	Import      func()
+	Preview     func(source string, raw []byte)
+}
+
+// Model is owned by the workspace. Reuse it across Page mounts to retain the
+// query, folds, sort, inspected item and scroll position.
+type Model struct {
+	Options
+	data          *ui.Memo[*catalog]
+	query, view   *ui.Signal[string]
+	byDelay, jump *ui.Signal[bool]
+	folded        *ui.Set[string]
+	inspected     *ui.Signal[*item]
+	scroll        *ui.ScrollState
+	search        ui.Element
+}
+
+func New(o Options) *Model {
+	if o.Document == nil {
+		o.Document = func() *profile.Document { return nil }
+	}
+	if o.Live == nil {
+		o.Live = func() map[string]mihomo.Proxy { return nil }
+	}
+	if o.Records == nil {
+		o.Records = func() []traffic.Record { return nil }
+	}
+	if o.Running == nil {
+		o.Running = func() bool { return len(o.Live()) > 0 }
+	}
+	if o.Busy == nil {
+		o.Busy = func() bool { return false }
+	}
+	m := &Model{
+		Options: o, query: ui.NewSignal(""), view: ui.NewSignal("分组"),
+		byDelay: ui.NewSignal(false), jump: ui.NewSignal(false),
+		folded: ui.NewSet[string](), inspected: ui.NewSignal[*item](nil), scroll: ui.NewScrollState(),
+	}
+	m.data = ui.NewMemo(func() *catalog {
+		var live map[string]mihomo.Proxy
+		if o.Running() {
+			live = o.Live()
+		}
+		return indexDocument(o.Document(), live)
+	})
+	return m
+}
+
+// Focus focuses the mounted page's search field.
+func (m *Model) Focus() {
+	if m.search.Valid() {
+		m.search.Focus()
+	}
+}
+
+// Reveal may precede Page, for example when navigating from a connection.
+// It reveals a matching row without switching proxies or moving the editor.
+func (m *Model) Reveal(group, node string) {
+	m.query.Set("")
+	if group == "" && node == "" {
+		m.inspected.Set(nil)
+		m.jump.Set(false)
+		m.scroll.ScrollTo(0, 0)
+		return
+	}
+	id, ok := m.data.Peek().resolve(group, node)
+	if !ok {
+		id = item{group: group, name: node, index: -1}
+	}
+	m.folded.Delete(id.group)
+	m.inspected.Set(&id)
+	m.jump.Set(true)
+}
+
+type page struct {
+	*Model
+	size    ui.Reader[ui.Size]
+	counts  *ui.Memo[map[string]int]
+	compact *ui.Memo[bool]
+	chosen  *ui.Memo[item]
+}
+
+var (
+	line   = s.Of(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8), s.PaddingX(20))
+	clip   = s.Of(s.MinWidth(0), s.SingleLine(true), s.Overflow(s.Clip))
+	flex   = s.Of(s.MinWidth(0), s.Width(0), s.Grow(1))
+	action = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Gap(6), s.Radius(7), s.Focused(s.Background(kit.Tokens.AccentSoft)))
+)
+
+// Page fills the bounded flex area supplied by the workspace.
+func (m *Model) Page() {
+	root := ui.Column().Key("proxies-page").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MinWidth(0))
+	p := &page{Model: m, size: root.Size()}
+	p.compact = ui.NewMemo(func() bool { return m.view.Get() == "列表" })
+	p.counts = ui.NewMemoFunc(func() map[string]int {
+		if !m.Running() {
+			return nil
+		}
+		return activeCounts(m.Records())
+	}, maps.Equal)
+	p.chosen = ui.NewMemo(func() item {
+		id := m.inspected.Get()
+		if id == nil {
+			return item{}
+		}
+		c := m.data.Get()
+		if c.reference(*id).Path != "" {
+			return *id // preserve the particular occurrence that was clicked
+		}
+		resolved, _ := c.resolve(id.group, id.name)
+		return resolved
+	})
+	root.Children(func() {
+		p.toolbar()
+		ui.Divider()
+		p.list()
+		ui.Show(func() bool { return m.inspected.Get() != nil }, p.details)
+	})
+}
+
+func (p *page) toolbar() {
+	ui.Row().Style(line, s.PaddingY(16), s.Wrap(true)).Children(func() {
+		ui.Text("代理").Style(kit.TextHeading, s.Grow(1), s.MinWidth(48))
+		editing := func() bool { return p.query.Get() != "" }
+		ui.Box().Style(s.Width(func() float32 { return max(130, min(300, p.size.Get().Width-305)) })).Children(func() {
+			kit.TextField(p.query, kit.WithKey("proxies-search"), kit.WithInputRef(&p.search),
+				kit.WithAriaLabel("搜索代理"), kit.WithPlaceholder("搜索策略组或节点"), kit.WithLeadingIcon(kit.IconSearch),
+				kit.WithInputSize(kit.SizeSM), kit.WithFullWidth(), kit.WithStyle(s.When(editing, s.PaddingRight(kit.ControlHeightSM))))
+			ui.Show(editing, func() {
+				icon(kit.IconClose, "清空搜索", func() { p.query.Set(""); p.Focus() }, kit.WithStyle(s.Position(s.Absolute), s.Right(0), s.Top(0)))
+			})
+		})
+		label := func() string {
+			if p.byDelay.Get() {
+				return "延迟 ↑"
+			}
+			return "文件顺序"
+		}
+		kit.Button(label, kit.WithVariant(kit.ButtonGhost), kit.WithSize(kit.SizeSM), kit.WithKey("proxies-order"),
+			kit.WithOnClick(func() { p.byDelay.Set(!p.byDelay.Peek()) }),
+			kit.WithStyle(s.PaddingX(7), s.When(p.byDelay, s.TextColor(kit.Tokens.AccentFg)))).Checked(p.byDelay).
+			Tooltip("切换组内延迟排序，仅改变这里的显示顺序")
+		kit.Tabs(p.view, func() []kit.TabItem {
+			return []kit.TabItem{{ID: "分组", Label: "分组"}, {ID: "列表", Label: "列表"}}
+		}, kit.WithTabSize(kit.SizeSM))
+	})
+}
+
+func (p *page) list() {
+	columns := ui.NewMemo(func() int {
+		if p.compact.Get() {
+			return 1
+		}
+		return max(1, min(3, int((p.size.Get().Width-30)/290)))
+	})
+	rows := ui.NewMemoFunc(func() []row {
+		f := filter{query: p.query.Get(), columns: columns.Get(), folded: p.folded.Has}
+		if p.byDelay.Get() {
+			f.delay = p.latency
+		}
+		return p.data.Get().rows(f)
+	}, slices.Equal)
+	first := true
+	ui.Watch(p.query.Get, func(q, prev string) {
+		if !first && q != prev && !p.jump.Peek() {
+			p.scroll.ScrollTo(0, 0)
+		}
+		first = false
+	})
+	ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		ui.Show(func() bool { return len(rows.Get()) > 0 }, func() {
+			list := ui.List(rows, row.key, func(r row, handle ui.ListRow) {
+				if r.header() {
+					p.header(r.key().group, handle)
+				} else {
+					p.strip(r)
+				}
+			}).Header(row.header).RowStyle(s.Of(s.Padding(0), s.Radius(0))).
+				Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0)).Label("代理节点")
+			list.Element.Key("proxies-list").TrackScroll(p.scroll)
+			// The width resolves after mounting, and only then is the number of
+			// columns known. A normal refresh must not steal the user's scroll.
+			ui.Watch(func() int {
+				if !p.jump.Get() || p.size.Get().Width <= 0 {
+					return -1
+				}
+				id := p.chosen.Get()
+				if id == (item{}) {
+					return -1
+				}
+				return slices.IndexFunc(rows.Get(), func(r row) bool { return r.contains(id) })
+			}, func(i, _ int) {
+				if i >= 0 {
+					list.ScrollTo(i, s.Center)
+					p.jump.Set(false)
+				}
+			})
+		}, p.empty)
+	})
+}
+
+func (p *page) empty() {
+	ui.Show(func() bool { return len(p.data.Get().order) == 0 }, func() {
+		kit.EmptyState(kit.IconGlobe, "暂无代理组或节点", "导入配置后可在这里查看策略组和节点。", func() {
+			if p.Import != nil {
+				kit.Button("导入配置", kit.WithOnClick(p.Import), kit.WithDisabled(p.Busy), kit.WithVariant(kit.ButtonPrimary))
+			}
+		})
+	}, func() {
+		kit.EmptyState(kit.IconSearch, "没有匹配的代理", "请更换关键词或清空搜索。", nil)
+	})
+}
+
+func icon(svg *ui.SVG, label string, fn func(), opts ...kit.ButtonOption) ui.Element {
+	opts = append(opts, kit.WithSize(kit.SizeSM), kit.WithOnClick(fn))
+	return kit.IconButton(svg, label, opts...).Tooltip(label)
+}
+
+func (p *page) group(name string) *section {
+	if g := p.data.Get().groups[name]; g != nil {
+		return g
+	}
+	return &section{} // a virtual row about to be removed
+}
+
+func (p *page) header(name string, handle ui.ListRow) {
+	title := cmp.Or(name, "其他节点")
+	searching := func() bool { return strings.TrimSpace(p.query.Get()) != "" }
+	expanded := func() bool { return searching() || !p.folded.Has(name) }
+	ui.Column().Style(s.Width(s.Fill), s.Background(kit.Tokens.CardBg)).Children(func() {
+		ui.Show(func() bool { return handle.Index() > 0 }, func() { ui.Divider() })
+		ui.Row().Style(line, s.PaddingY(11), s.Gap(4)).Children(func() {
+			ui.ButtonBase().Label("展开或收起"+title).Expanded(expanded).Disabled(searching).
+				Style(action, s.MinWidth(0), s.Height(32), s.MaxWidth(func() float32 { return max(80, min(260, p.size.Get().Width*0.31)) })).
+				OnClick(func() { p.folded.Toggle(name) }).Children(func() {
+				kit.Icon(kit.IconChevronDown, 15, kit.Tokens.TextMuted).Style(s.When(func() bool { return !expanded() }, s.Rotate(-90)))
+				ui.Text(title).Style(kit.TextSection, clip).Tooltip(title)
+				ui.Text(func() string { return fmt.Sprint(len(p.group(name).items)) }).Style(kit.TextCaption)
+			})
+			if name == "" {
+				return
+			}
+			id := item{group: name}
+			ui.ButtonBase().Style(action, s.Height(32), s.PaddingX(5), s.MinWidth(0)).
+				Label("查看" + name + "策略").OnClick(func() { p.inspect(id) }).Children(func() {
+				ui.Text(func() string { return p.group(name).Type }).Style(kit.TextCaption, clip)
+			})
+			current := func() string { return p.data.Get().live[name].Now }
+			ui.ButtonBase().Style(action, flex, s.Height(32)).Label("定位" + name + "当前节点").
+				Disabled(func() bool { return current() == "" }).OnClick(func() {
+				if n := p.data.Peek().live[name].Now; n != "" {
+					p.Reveal(name, n)
+				}
+			}).Children(func() {
+				ui.Text(func() string {
+					if n := current(); n != "" {
+						return "当前 · " + n
+					}
+					if !p.Running() {
+						return "内核未运行"
+					}
+					if len(p.group(name).items) == 0 {
+						return "等待内核成员"
+					}
+					return "未报告选择"
+				}).Style(kit.TextCaption, clip, s.Grow(1), s.When(func() bool { return current() != "" }, s.TextColor(kit.Tokens.AccentFg))).Tooltip(current)
+			})
+			p.connections(name)
+			if p.Locate != nil {
+				icon(kit.IconLogs, "定位"+name+"组定义", func() { p.locate(p.data.Peek().definition(name)) })
+			}
+		})
+	})
+}
+
+func (p *page) connections(name string) {
+	label := func() string { return fmt.Sprintf("%d 条活跃连接", p.counts.Get()[name]) }
+	if p.Connections == nil {
+		ui.Text(label).Style(kit.TextCaption)
+		return
+	}
+	kit.Button(label, kit.WithAriaLabel("查看"+name+"活跃连接"), kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost),
+		kit.WithStyle(s.PaddingX(6)), kit.WithOnClick(func() { p.Connections(name) }))
+}
+
+func (p *page) locate(loc profile.Location) {
+	if p.Locate != nil && loc.Path != "" {
+		p.Locate(loc)
+	}
+}

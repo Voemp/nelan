@@ -1,0 +1,255 @@
+package proxies
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"nelan/internal/ui/kit"
+)
+
+func (p *page) strip(r row) {
+	ui.Row().Style(line, s.Gap(10), s.PaddingBottom(10), s.When(p.compact, s.PaddingBottom(1))).Children(func() {
+		for _, id := range r.cells[:r.cols] {
+			if id.name == "" {
+				ui.Box().Style(flex)
+				continue
+			}
+			p.member(id)
+		}
+	})
+}
+
+func (p *page) inspect(id item) {
+	p.jump.Set(false)
+	p.inspected.Set(&id)
+}
+
+func (p *page) activate(id item) {
+	c := p.data.Peek()
+	if p.Select == nil || !c.selectable(id) {
+		p.inspect(id)
+		return
+	}
+	if !ui.Untrack(p.Busy) {
+		p.locate(c.reference(id))
+		p.Select(id.group, id.name)
+	}
+}
+
+func (p *page) member(id item) {
+	current := func() bool { return p.data.Get().current(id) }
+	inspect := func() { p.inspect(id) }
+	manual := func() bool { return p.Select != nil && p.data.Get().selectable(id) }
+	label := id.name
+	if id.group != "" {
+		label = id.group + " · " + id.name
+	}
+	ui.Row().Style(flex, s.Align(s.Center), s.Height(80), s.Padding(0, 8, 0, 14), s.Radius(10),
+		s.BorderWidth(1), s.BorderColor(kit.Tokens.Border), s.Hover(s.Background(kit.Tokens.SubCardHover)),
+		s.When(p.compact, s.Height(54), s.Radius(5), s.BorderColor(s.Transparent)),
+		s.When(current, s.Background(kit.Tokens.AccentSoft), s.BorderColor(kit.Tokens.AccentBorder)),
+		s.When(func() bool { return p.chosen.Get() == id }, s.BorderColor(kit.Tokens.Accent))).Children(func() {
+		ui.ButtonBase().Label(label).Key(id).Checked(current).AccessSelected(current).
+			Style(action, flex, s.Height(s.Fill), s.Gap(10)).
+			Disabled(func() bool { return manual() && p.Busy() }).
+			Tooltip(func() string {
+				if manual() {
+					return "切换 " + id.group + " 到 " + id.name + "，仅影响新连接"
+				}
+				return "查看 " + id.name + " 的选路依据"
+			}).OnClick(func() { p.activate(id) }).Children(func() {
+			if id.group != "" {
+				ui.Box().Style(s.NoShrink(true), s.Size(17), s.Radius(9), s.BorderWidth(1), s.BorderColor(kit.Tokens.BorderStrong),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.When(current, s.Background(kit.Tokens.Accent), s.BorderColor(kit.Tokens.Accent))).Children(func() {
+					ui.Show(current, func() { kit.Icon(kit.IconCheck, 13, kit.Tokens.AccentText) })
+				})
+			}
+			ui.Column().Style(flex, s.Gap(4)).Children(func() {
+				ui.Text(id.name).Style(kit.TextSection, clip, s.Width(s.Fill),
+					s.When(current, s.TextColor(kit.Tokens.AccentFg))).Tooltip(id.name)
+				meta := func() string {
+					c := p.data.Get()
+					text := c.kind(id.name)
+					switch {
+					case id.group != "" && id.index < 0:
+						text += " · 运行时"
+					case id.group != "" && c.live[id.group].All != nil && !p.group(id.group).active[id.name]:
+						text += " · 未加载"
+					case c.nodes[id.name].DialerProxy != "":
+						text += " · 经 " + c.nodes[id.name].DialerProxy
+					}
+					return text
+				}
+				ui.Text(meta).Style(kit.TextCaption, clip, s.Width(s.Fill)).Tooltip(meta)
+			})
+		})
+		ui.Show(func() bool { return p.compact.Get() && p.size.Get().Width >= 560 }, func() {
+			p.connections(id.name)
+			if p.Locate != nil {
+				ui.Show(func() bool { return p.data.Get().reference(id).Path != "" }, func() {
+					small("组内引用", func() { p.locate(p.data.Peek().reference(id)) }).Label("定位" + label + "引用")
+				})
+			}
+		})
+		ui.ButtonBase().Style(action, s.Height(32), s.PaddingX(6), s.NoShrink(true)).Label("查看" + label + "详情").
+			Tooltip(func() string { return p.basis(id.name) }).OnClick(inspect).Children(func() {
+			ui.Text(func() string { return p.delayText(id.name) }).Style(kit.TextCaption,
+				s.When(func() bool { return p.latency(id.name) > 0 }, s.TextColor(kit.Tokens.Success)))
+		})
+		ui.Show(func() bool { return p.Locate != nil && p.data.Get().definition(id.name).Path != "" }, func() {
+			icon(kit.IconCode, "定位"+label+"定义", func() { p.locate(p.data.Peek().definition(id.name)) })
+		}, func() {
+			icon(kit.IconInfo, "查看"+label+"来源", inspect)
+		})
+	})
+}
+
+func (p *page) latency(name string) time.Duration {
+	return time.Duration(p.data.Get().live[name].Delay) * time.Millisecond
+}
+
+func (p *page) delayText(name string) string {
+	if d := p.latency(name); d > 0 {
+		return fmt.Sprintf("%d ms", d.Milliseconds())
+	}
+	return "未测"
+}
+
+func (p *page) basis(name string) string {
+	if d := p.latency(name); d > 0 {
+		return fmt.Sprintf("内核最近记录 %d ms · 测试目标和时间未知", d.Milliseconds())
+	}
+	return "暂无成功的延迟记录"
+}
+
+func small(text string, fn func()) ui.Element {
+	return kit.Button(text, kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost), kit.WithStyle(s.PaddingX(7)), kit.WithOnClick(fn))
+}
+
+func note(value func() string) {
+	ui.Text(value).Style(kit.TextCaption, clip, s.Width(s.Fill)).Tooltip(value)
+}
+
+func (p *page) details() {
+	ui.Divider()
+	ui.Column().Key("proxies-details").Style(s.NoShrink(true), s.Width(s.Fill), s.Padding(10, 20, 14), s.Gap(5),
+		s.Background(kit.Tokens.SubCardBg)).Children(func() {
+		ui.DynamicOn(p.chosen.Get, func(id item) {
+			name := id.name
+			if name == "" {
+				name = id.group
+			}
+			ui.Row().Style(line, s.PaddingX(0)).Children(func() {
+				title := name
+				if id.name != "" && id.group != "" {
+					title = id.group + "  /  " + id.name
+				}
+				if name == "" {
+					title = "当前配置或内核中找不到此项"
+				}
+				ui.Text(title).Style(kit.TextSection, flex, clip).Tooltip(title)
+				if name != "" {
+					p.connections(name)
+				}
+				icon(kit.IconClose, "关闭代理详情", func() { p.inspected.Set(nil); p.jump.Set(false) })
+			})
+			if name == "" {
+				return
+			}
+			c := p.data.Get
+			if id.group != "" {
+				note(func() string {
+					g := p.group(id.group)
+					return fmt.Sprintf("%s · %s    当前选择链  %s", g.Type, policy(g.Type), c().path(id.group))
+				})
+				note(func() string {
+					g := p.group(id.group)
+					return "其他候选  " + g.candidates(c().live[id.group].Now) + source(g)
+				})
+			}
+			if id.name != "" {
+				note(func() string {
+					return "线路  " + c().path(id.name) + "    地区、运营商未知    " + p.basis(id.name)
+				})
+			}
+			ui.Row().Style(line, s.PaddingX(0), s.Gap(4), s.Wrap(true)).Children(func() {
+				if p.Locate != nil {
+					if id.group != "" {
+						small("组定义", func() { p.locate(p.data.Peek().definition(id.group)) })
+					}
+					ui.Show(func() bool { return c().reference(id).Path != "" }, func() {
+						small("成员引用", func() { p.locate(p.data.Peek().reference(id)) }).
+							Tooltip(func() string { return fieldHint(c().reference(id).Path, c().reference(id).Line) })
+					})
+					if id.name != "" {
+						ui.Show(func() bool { return c().definition(id.name).Path != "" }, func() {
+							small("成员定义", func() { p.locate(p.data.Peek().definition(id.name)) }).
+								Tooltip(func() string { return fieldHint(c().definition(id.name).Path, c().definition(id.name).Line) })
+						}, func() {
+							ui.Text("本文件无节点定义").Style(kit.TextCaption)
+						})
+					}
+					ui.Show(func() bool { return len(p.group(id.group).Use) != 0 }, func() {
+						small("提供方引用", func() {
+							if d := p.data.Peek(); d.document != nil && d.groups[id.group] != nil {
+								loc, _ := d.document.Locate(d.groups[id.group].Path + ".use")
+								p.locate(loc)
+							}
+						})
+					})
+				}
+				ui.Show(func() bool { return id.name != "" && c().groups[id.name] != nil }, func() {
+					small("进入策略组", func() { p.Reveal(id.name, "") })
+				})
+				if p.Select != nil {
+					ui.Show(func() bool { return c().selectable(id) }, func() {
+						kit.Button("选择此线路", kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonSoftAccent),
+							kit.WithDisabled(p.Busy), kit.WithOnClick(func() { p.activate(id) }))
+					})
+				}
+			})
+		})
+	})
+}
+
+func fieldHint(path string, line int) string {
+	return fmt.Sprintf("%s · 第 %d 行", path, line)
+}
+
+func policy(kind string) string {
+	switch strings.ToLower(kind) {
+	case "select":
+		return "手动选择，仅影响新连接"
+	case "url-test":
+		return "内核按原组测速策略自动选择"
+	case "fallback":
+		return "内核按候选顺序故障转移"
+	case "load-balance":
+		return "由内核分配，实际出口见连接"
+	case "relay":
+		return "按原配置中继"
+	}
+	return "由内核按原配置处理"
+}
+
+func source(g *section) string {
+	var sources []string
+	for _, u := range g.Use {
+		sources = append(sources, u.Name)
+	}
+	if g.IncludeAll || g.IncludeAllProviders {
+		sources = append(sources, "全部提供方")
+	}
+	if g.IncludeAll || g.IncludeAllProxies {
+		sources = append(sources, "全部节点")
+	}
+	if len(sources) == 0 {
+		return ""
+	}
+	return "    组来源  " + strings.Join(sources, "、")
+}
