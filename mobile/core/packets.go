@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -53,6 +54,18 @@ func newPacketLink(device io.ReadWriteCloser) (*packetLink, error) {
 	}
 	if err == nil {
 		err = p.ip.SetPromiscuousMode(1, true)
+	}
+	// Bound per-flow buffers for the packet tunnel extension. The TCP
+	// defaults on a general-purpose netstack can grow to several MiB each.
+	if err == nil {
+		err = p.ip.SetTransportProtocolOption(tcp.ProtocolNumber, &tcpip.TCPReceiveBufferSizeRangeOption{
+			Min: 1, Default: 20 << 10, Max: 64 << 10,
+		})
+	}
+	if err == nil {
+		err = p.ip.SetTransportProtocolOption(tcp.ProtocolNumber, &tcpip.TCPSendBufferSizeRangeOption{
+			Min: 1, Default: 20 << 10, Max: 64 << 10,
+		})
 	}
 	if err != nil {
 		p.close()
@@ -202,12 +215,13 @@ func (p *packetLink) udp(r *udp.ForwarderRequest) bool {
 	if err != nil {
 		return false
 	}
+	ep.SocketOptions().SetReceiveBufferSize(64<<10, false)
 	c := gonet.NewUDPConn(q, ep)
 	if !g.enter(c) {
 		_ = c.Close()
 		return false
 	}
-	go g.serveUDP(c, m)
+	go g.serveUDP(c, m, ep, q)
 	return true
 }
 
@@ -225,14 +239,22 @@ type udpPacket struct {
 	data []byte
 	conn net.Conn
 	key  udpKey
+	peer netip.AddrPort
 }
 
-func (p *udpPacket) Data() []byte                                { return p.data }
-func (p *udpPacket) Drop()                                       { p.data = nil }
-func (p *udpPacket) LocalAddr() net.Addr                         { return p.key }
-func (p *udpPacket) WriteBack(b []byte, _ net.Addr) (int, error) { return p.conn.Write(b) }
+func (p *udpPacket) Data() []byte        { return p.data }
+func (p *udpPacket) Drop()               { p.data = nil }
+func (p *udpPacket) LocalAddr() net.Addr { return p.key }
+func (p *udpPacket) WriteBack(b []byte, addr net.Addr) (int, error) {
+	// An endpoint here represents exactly one remote tuple. Do not label an
+	// unrelated UDP reply as arriving from the selected peer.
+	if a, ok := addr.(*net.UDPAddr); !ok || a == nil || a.AddrPort() != p.peer {
+		return len(b), nil
+	}
+	return p.conn.Write(b)
+}
 
-func (g *ingress) serveUDP(c net.Conn, m *C.Metadata) {
+func (g *ingress) serveUDP(c net.Conn, m *C.Metadata, ep tcpip.Endpoint, q *waiter.Queue) {
 	defer g.leave(c)
 	key := udpKey("mobile/" + strconv.FormatUint(nextUDP.Add(1), 10))
 	isDNS := m.AddrPort() == dnsEndpoint
@@ -240,23 +262,40 @@ func (g *ingress) serveUDP(c net.Conn, m *C.Metadata) {
 	if isDNS {
 		idle = resolver.DefaultDnsReadTimeout
 	}
-	buf := make([]byte, 65535)
-	for {
-		_ = c.SetReadDeadline(time.Now().Add(idle))
-		n, err := c.Read(buf)
-		if err != nil {
+	// Read into a new buffer of the actual packet size. This avoids keeping
+	// 64 KiB per idle UDP flow and preserves reassembled packets above MTU.
+	event, ready := waiter.NewChannelEntry(waiter.ReadableEvents)
+	q.EventRegister(&event)
+	defer q.EventUnregister(&event)
+	timer := time.NewTimer(idle)
+	defer timer.Stop()
+	for g.ctx.Err() == nil {
+		var buf bytes.Buffer
+		result, err := ep.Read(&buf, tcpip.ReadOptions{})
+		if _, wait := err.(*tcpip.ErrWouldBlock); wait {
+			select {
+			case <-g.ctx.Done():
+				return
+			case <-timer.C:
+				return
+			case <-ready:
+				continue
+			}
+		}
+		if err != nil || result.Count != result.Total {
 			return
 		}
+		timer.Reset(idle)
 		if isDNS {
 			ctx, cancel := context.WithTimeout(g.ctx, resolver.DefaultDnsRelayTimeout)
-			msg, err := resolver.RelayDnsPacket(ctx, buf[:n], make([]byte, resolver.SafeDnsPacketSize))
+			msg, err := resolver.RelayDnsPacket(ctx, buf.Bytes(), make([]byte, resolver.SafeDnsPacketSize))
 			cancel()
 			if err == nil {
 				_, _ = c.Write(msg)
 			}
 			continue
 		}
-		packet := &udpPacket{data: append([]byte(nil), buf[:n]...), conn: c, key: key}
+		packet := &udpPacket{data: buf.Bytes(), conn: c, key: key, peer: m.AddrPort()}
 		g.HandleUDPPacket(packet, m.Clone())
 	}
 }

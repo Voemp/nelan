@@ -30,6 +30,8 @@ type ingress struct {
 	mu       sync.Mutex
 	closed   bool
 	streams  map[net.Conn]struct{}
+	queued   int
+	payload  int
 	inflight sync.WaitGroup
 }
 
@@ -40,7 +42,7 @@ func newIngress() *ingress {
 func (g *ingress) enter(c net.Conn) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.closed || len(g.streams) >= 512 {
+	if g.closed || c != nil && len(g.streams) >= 256 {
 		return false
 	}
 	if c != nil {
@@ -72,15 +74,34 @@ func (g *ingress) HandleTCPConn(c net.Conn, m *C.Metadata) {
 type trackedPacket struct {
 	C.UDPPacket
 	gate *ingress
+	size int
 }
 
-func (p *trackedPacket) Drop() { p.UDPPacket.Drop(); p.gate.leave(nil) }
+func (p *trackedPacket) Drop() {
+	p.UDPPacket.Drop()
+	g := p.gate
+	g.mu.Lock()
+	g.queued--
+	g.payload -= p.size
+	g.mu.Unlock()
+	g.inflight.Done()
+}
+
 func (g *ingress) HandleUDPPacket(p C.UDPPacket, m *C.Metadata) {
-	if !g.enter(nil) {
+	// Each upstream NAT sender has its own queue. Bound the aggregate across
+	// destinations, including large, reassembled datagrams.
+	size := len(p.Data())
+	g.mu.Lock()
+	if g.closed || g.queued >= 1024 || g.payload+size > 4<<20 {
+		g.mu.Unlock()
 		p.Drop()
 		return
 	}
-	g.Tunnel.HandleUDPPacket(&trackedPacket{p, g}, m)
+	g.queued++
+	g.payload += size
+	g.inflight.Add(1)
+	g.mu.Unlock()
+	g.Tunnel.HandleUDPPacket(&trackedPacket{p, g, size}, m)
 }
 
 func closeTrackers() {

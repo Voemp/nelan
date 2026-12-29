@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
 	"github.com/metacubex/gvisor/pkg/tcpip/transport/tcp"
 	"github.com/metacubex/gvisor/pkg/tcpip/transport/udp"
+	C "github.com/metacubex/mihomo/constant"
 	"github.com/miekg/dns"
 )
 
@@ -212,6 +215,9 @@ func TestPacketFlowAndDevicePump(t *testing.T) {
 	for _, deviceMode := range []bool{false, true} {
 		t.Run(fmt.Sprintf("device=%t", deviceMode), func(t *testing.T) {
 			tcpPort, udpPort := echoServer(t), udpEcho(t)
+			var protected atomic.Int32
+			SetProtect(func(int) bool { protected.Add(1); return true })
+			t.Cleanup(func() { SetProtect(nil) })
 			startPackets(t)
 			var client net.Conn
 			if deviceMode {
@@ -240,6 +246,14 @@ func TestPacketFlowAndDevicePump(t *testing.T) {
 			uc := mobileDial(t, ip, "udp", netip.AddrPortFrom(dest, uint16(udpPort)))
 			mustEcho(t, uc)
 			mustEcho(t, uc)
+			large := bytes.Repeat([]byte("multi-fragment"), 250)
+			if n, err := uc.Write(large); err != nil || n != len(large) {
+				t.Fatalf("fragmented UDP write %d: %v", n, err)
+			}
+			reply := make([]byte, len(large)+1)
+			if n, err := uc.Read(reply); err != nil || !bytes.Equal(reply[:n], large) {
+				t.Fatalf("fragmented UDP reply %d: %v", n, err)
+			}
 			out := awaitSnapshot(t, func(out Response) bool {
 				if len(out.Connections) != 2 {
 					return false
@@ -253,6 +267,9 @@ func TestPacketFlowAndDevicePump(t *testing.T) {
 			})
 			if out.Rules[0].Hits != 2 || out.Rules[1].Hits != 0 {
 				t.Fatalf("unexpected live rules %+v", out.Rules)
+			}
+			if protected.Load() < 2 {
+				t.Fatal("TCP or UDP did not use the platform socket hook")
 			}
 			for _, c := range out.Connections {
 				if c.Type != "Tun" && c.Type != "TUN" || c.RulePayload != "echo.test" || c.Host != "echo.test" || !slices.Equal(c.Chains, []string{"DIRECT", "route"}) {
@@ -338,5 +355,43 @@ func TestDeviceEOFRevokesSessionAndAllowsRecovery(t *testing.T) {
 	s.deviceFailed() // A stale error must never stop the new session.
 	if !control(t, Request{Op: "snapshot"}).Running {
 		t.Fatal("stale EOF revoked the new session")
+	}
+}
+
+type holdingTunnel struct {
+	C.Tunnel
+	pending []C.UDPPacket
+}
+
+func (h *holdingTunnel) HandleUDPPacket(p C.UDPPacket, _ *C.Metadata) {
+	h.pending = append(h.pending, p)
+}
+
+func TestBoundedPendingUDPAndPeerFilter(t *testing.T) {
+	for _, size := range []int{1, 64000} {
+		g := newIngress()
+		h := new(holdingTunnel)
+		g.Tunnel = h
+		limit := min(1024, (4<<20)/size)
+		for range limit {
+			g.HandleUDPPacket(&udpPacket{data: make([]byte, size)}, nil)
+		}
+		extra := &udpPacket{data: make([]byte, size)}
+		g.HandleUDPPacket(extra, nil)
+		if extra.Data() != nil || len(h.pending) != limit {
+			t.Fatal("did not drop a packet beyond the mobile queue budget")
+		}
+		for _, p := range h.pending {
+			p.Drop()
+		}
+		g.drain()
+		if g.queued != 0 || g.payload != 0 {
+			t.Fatal("packet budget leak")
+		}
+	}
+	// A wrong source must never be written to the connected endpoint.
+	packet := &udpPacket{peer: dnsEndpoint}
+	if n, err := packet.WriteBack([]byte("bad"), net.UDPAddrFromAddrPort(netip.MustParseAddrPort("198.18.0.2:54"))); n != 3 || err != nil {
+		t.Fatal("unexpected datagram from another peer disrupted the flow")
 	}
 }
