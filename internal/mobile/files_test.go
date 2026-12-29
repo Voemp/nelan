@@ -17,8 +17,8 @@ func TestSystemPickerBoundedCopy(t *testing.T) {
 	other := filepath.Join(t.TempDir(), "original.yaml")
 	path := mine
 	d := documents{temp: tmp, open: func(o mygo.OpenDialogOptions) ([]string, error) {
-		if o.Directory || o.Multiple {
-			t.Fatal("expected a single local file")
+		if o.Directory || o.Multiple || len(o.Filters) != 0 {
+			t.Fatal("expected one file, including files with unknown MIME type")
 		}
 		return []string{path}, nil
 	}}

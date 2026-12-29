@@ -36,7 +36,11 @@ func (d documents) importFile(ctx context.Context) ([]byte, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	paths, err := d.open(mygo.OpenDialogOptions{Title: "导入 YAML", Filters: []mygo.FileFilter{{Name: "YAML", Extensions: []string{"yaml", "yml", "txt"}, MIMETypes: []string{"application/yaml", "application/x-yaml", "text/plain"}}}})
+	// Mobile providers often classify .yaml as unknown binary data. In
+	// particular, MimeTypeMap can recognize only .txt in a list of these
+	// extensions, silently disabling the YAML files in Downloads. Validate
+	// the actual copy instead of filtering on a provider's guessed type.
+	paths, err := d.open(mygo.OpenDialogOptions{Title: "导入 YAML"})
 	if err != nil || len(paths) > 1 {
 		return nil, errOpen
 	}
