@@ -248,9 +248,26 @@ func (p *page) submit(v screen) {
 		p.problem.Set("配置已变化，请重新计算候选")
 		return
 	}
-	run(p, "正在登记候选来源", func(context.Context) (*sub.Catalog, error) {
-		return p.lib.Stage(v.catalog.Revision, d.batch, d.proposal)
-	}, func(c *sub.Catalog) {
+	type staged struct {
+		catalog *sub.Catalog
+		stop    func() bool
+	}
+	run(p, "正在登记候选来源", func(ctx context.Context) (staged, error) {
+		if err := ctx.Err(); err != nil {
+			return staged{}, err
+		}
+		c, err := p.lib.Stage(v.catalog.Revision, d.batch, d.proposal)
+		if err != nil {
+			return staged{}, err
+		}
+		// A vault write can outlive the page. Until the UI receives it,
+		// nobody else has the source token needed to withdraw this stage.
+		source := c.Pending.Source
+		stop := context.AfterFunc(ctx, func() { _ = p.lib.Complete(source, nil) })
+		return staged{c, stop}, nil
+	}, func(result staged) {
+		result.stop()
+		c := result.catalog
 		if !bytes.Equal(p.current(), d.base) {
 			// The host may change the current document during a vault write.
 			run(p, "正在撤回过期候选", func(context.Context) (*sub.Catalog, error) {

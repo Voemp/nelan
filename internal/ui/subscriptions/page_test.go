@@ -2,10 +2,9 @@ package subscriptions
 
 import (
 	"bytes"
-	"fmt"
 	"image/png"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,8 +21,9 @@ import (
 )
 
 type credentials struct {
-	mu     sync.Mutex
-	values map[string][]byte
+	mu        sync.Mutex
+	values    map[string][]byte
+	beforeSet func()
 }
 
 func (c *credentials) Get(key string) ([]byte, error) {
@@ -34,6 +34,10 @@ func (c *credentials) Get(key string) ([]byte, error) {
 func (c *credentials) Set(key string, value []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.beforeSet != nil {
+		c.beforeSet()
+		c.beforeSet = nil
+	}
 	if c.values == nil {
 		c.values = map[string][]byte{}
 	}
@@ -45,6 +49,33 @@ func (c *credentials) Delete(key string) error {
 	defer c.mu.Unlock()
 	delete(c.values, key)
 	return nil
+}
+
+func (c *credentials) holdNextWrite(t *testing.T) (<-chan struct{}, func()) {
+	t.Helper()
+	started, proceed := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(release)
+	c.mu.Lock()
+	c.beforeSet = func() {
+		close(started)
+		<-proceed
+	}
+	c.mu.Unlock()
+	return started, release
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (rt transport) RoundTrip(r *http.Request) (*http.Response, error) { return rt(r) }
+
+// The subscription reader copies http.DefaultClient. Tests in this package
+// run serially, and restore the default after closing the fixture.
+func mockHTTP(t *testing.T, rt transport) {
+	t.Helper()
+	original := http.DefaultClient
+	http.DefaultClient = &http.Client{Transport: rt}
+	t.Cleanup(func() { http.DefaultClient = original })
 }
 
 func assertCleanUI(t *testing.T, tt *ui.Tester) {
@@ -233,18 +264,18 @@ func TestOnboardingAndApproval(t *testing.T) {
 	f.wait("保存并预览")
 }
 
-func TestLoopbackAndStaleReview(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestRemoteAndStaleReview(t *testing.T) {
+	mockHTTP(t, func(r *http.Request) (*http.Response, error) {
 		if r.URL.Query().Get("key") != "private" {
 			t.Error("missing request parameter")
 		}
-		w.Header().Set("Subscription-Userinfo", "upload=1; download=50; total=100")
-		fmt.Fprint(w, pasted)
-	}))
-	defer server.Close()
+		header := http.Header{}
+		header.Set("Subscription-Userinfo", "upload=1; download=50; total=100")
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(pasted))}, nil
+	})
 	f := mount(t, "proxies: []\nrules: [\"MATCH,DIRECT\"]\n")
 	f.wait("订阅链接")
-	f.typeText("订阅链接", server.URL+"/?key=private")
+	f.typeText("订阅链接", "https://source.invalid/?key=private")
 	f.click("保存并预览")
 	f.wait("送至工作区审阅")
 	f.c.Post(func() { f.current.Set("proxies: []\n# external change\n") })
@@ -294,36 +325,53 @@ func TestMultiSourceAndConflictFlow(t *testing.T) {
 
 func TestUnmountCancelsFetchAndDiscardsLateResult(t *testing.T) {
 	started, cancelled := make(chan struct{}), make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mockHTTP(t, func(r *http.Request) (*http.Response, error) {
 		close(started)
 		<-r.Context().Done()
 		close(cancelled)
-	}))
-	t.Cleanup(server.Close)
-	f := mount(t, "", sub.Source{Name: "待取消", URL: server.URL})
+		return nil, r.Context().Err()
+	})
+	f := mount(t, "", sub.Source{Name: "待取消", URL: "https://source.invalid/"})
 	f.wait("预览更新")
 	f.click("预览更新")
-	f.waitFor("请求已启动", func() bool {
-		select {
-		case <-started:
-			return true
-		default:
-			return false
-		}
-	})
+	f.waitFor("请求已启动", func() bool { return channelClosed(started) })
 	f.c.Post(func() { f.visible.Set(false) })
-	f.waitFor("取消请求", func() bool {
-		select {
-		case <-cancelled:
-			return true
-		default:
-			return false
-		}
-	})
+	f.waitFor("取消请求", func() bool { return channelClosed(cancelled) })
 	f.c.Post(func() { f.visible.Set(true) })
 	f.wait("预览更新")
 	if f.source != "" || f.tt.HasText("送至工作区审阅") {
 		t.Error("stale fetch escaped page lifetime")
+	}
+}
+
+func TestUnmountDuringStageWithdrawsUndeliveredCandidate(t *testing.T) {
+	f := mount(t, "", sub.Source{Name: "离线来源", Text: pasted})
+	f.wait("预览更新")
+	f.click("预览更新")
+	f.wait("送至工作区审阅")
+	started, release := f.lib.Secrets.(*credentials).holdNextWrite(t)
+	f.click("送至工作区审阅")
+	f.waitFor("登记候选", func() bool { return channelClosed(started) })
+	f.c.Post(func() { f.visible.Set(false) })
+	f.waitFor("离开订阅页", func() bool { return !f.tt.HasText("送至工作区审阅") })
+	release()
+	f.waitFor("撤回未交付的候选", func() bool {
+		c, err := f.lib.Load()
+		return err == nil && c.Pending == nil && len(c.History) == 1 && c.History[0].Status == sub.Rejected
+	})
+	f.c.Post(func() { f.visible.Set(true) })
+	f.wait("预览更新")
+	if f.source != "" || f.tt.HasText("刷新批准记录") || f.current.Peek() != "" {
+		t.Fatal("abandoned proposal leaked into a new page")
+	}
+}
+
+func channelClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 
