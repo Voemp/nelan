@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -225,4 +226,64 @@ func TestCheckCancellationAndStaleResponse(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Raster rendering uses shared workers. Keep these captures outside the
+// isolated clocks used by the asynchronous cancellation tests.
+func TestNarrowDarkReviewAndApplicationLayout(t *testing.T) {
+	r := exampleRecord()
+	r.App = "ExampleApplication"
+	r.Host = "docs.very-long-subdomain.technical-department.test"
+	r.ID = "run-46ffb1f/c/eb9304f8-94ca-41aa-a5e6-a90c5a59a86c/1510321730000000000"
+	tt := testPage(t, 430, 760, func() Options {
+		ui.Current().SetTheme(kit.DarkTheme())
+		return Options{
+			Selected: ui.NewSignal(r.ID), Records: func() []traffic.Record { return []traffic.Record{r} },
+			Status: func() string { return "系统代理已启用 · TUN 未开启" }, Version: func() string { return "v42" },
+			Applications: fakeApps, Expected: func(traffic.Record) string { return "开发" },
+			OnRules: func(traffic.Record, string) {}, OnPreview: func(traffic.Record, string) {},
+			OnFavorite: func(traffic.Record, string) {}, OnConnection: func(traffic.Record) {},
+			Check: func(context.Context, traffic.Record) (diagnosis.CheckResult, error) {
+				t.Error("layout review must not start a check")
+				return diagnosis.CheckResult{}, nil
+			},
+		}
+	})
+	fits := func(labels ...string) {
+		t.Helper()
+		for _, label := range labels {
+			box, ok := tt.Find(label)
+			if !ok || box.X < 0 || box.W < 1 || box.X+box.W > 430.5 {
+				t.Errorf("off screen: %q %v", label, box)
+			}
+		}
+	}
+	fits("另选连接", "查看原连接", "临时预期", "查看规则", "收藏预期", "预览修正", "复测目标")
+	click(t, tt, "复测目标")
+	fits("确认复测一次", "取消")
+	capture(t, tt, "confirm-narrow-dark")
+	click(t, tt, "应用连不上")
+	capture(t, tt, "manual-narrow-dark")
+	click(t, tt, "读取应用列表")
+	deadline := time.Now().Add(3 * time.Second)
+	for !tt.HasText("PID 12") {
+		if time.Now().After(deadline) {
+			t.Fatal("application picker did not load")
+		}
+		runtime.Gosched()
+		if tt.FrameRequested() {
+			tt.Frame()
+		}
+	}
+	click(t, tt, "选择")
+	click(t, tt, "短时增强观察")
+	click(t, tt, "TCP 目标 IP 和端口")
+	tt.Type("[::1]:7890")
+	tt.Advance(64 * time.Millisecond)
+	fits("暂不授权", "授权并开始", "观察时长")
+	requireText(t, tt, "TCP [::1]:7890")
+	capture(t, tt, "grant-narrow-dark")
+	tt.Resize(980, 720)
+	capture(t, tt, "grant-dark")
+	click(t, tt, "暂不授权")
 }
