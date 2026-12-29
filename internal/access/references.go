@@ -14,6 +14,9 @@ func References(raw []byte) ([]Reference, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !mentionsAccess(doc.Content[0]) {
+		return nil, nil
+	}
 	refs, err := scanReferences(doc.Content[0])
 	if err != nil {
 		return nil, err

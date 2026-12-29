@@ -82,6 +82,17 @@ func decode(raw []byte) (*yaml.Node, error) {
 	return doc, nil
 }
 
+// Inspect decoded values so aliases or escaped scalar text cannot hide a
+// reference. Plain configurations are not subject to the editor's restrictions
+// on anchors, merges or complex keys. Their validation belongs to the core.
+func mentionsAccess(n *yaml.Node) bool {
+	if strings.HasPrefix(n.LineComment, "# nelan-access/") ||
+		(n.Kind == yaml.ScalarNode && strings.Contains(n.Value, ProxyName)) {
+		return true
+	}
+	return slices.ContainsFunc(n.Content, mentionsAccess)
+}
+
 func readDocument(raw []byte) (*document, error) {
 	doc, err := decode(raw)
 	if err != nil {
@@ -89,6 +100,9 @@ func readDocument(raw []byte) (*document, error) {
 	}
 	root := doc.Content[0]
 	d := &document{doc: doc, root: root, proxies: field(root, "proxies"), rules: field(root, "rules"), managed: make(map[*yaml.Node]bool)}
+	if !mentionsAccess(root) {
+		return d, nil
+	}
 	refs, err := scanReferences(root)
 	if err != nil {
 		return nil, err

@@ -516,3 +516,122 @@ func TestBridgePreflightRejectsEditsAndPreservesRunningPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBridgeCheckpointRestoresStaleBaselineAndRevokesNewFlows(t *testing.T) {
+	g := &testGateway{id: "a", rules: []routing.Resource{resource("one", "one.test")}}
+	s := openGateway(t, g)
+	b := enabledBridge(t, s, nil)
+	old := approve(t, b, []byte(baseConfig))
+	// A gateway refresh added another app. Normal preflight can no longer
+	// remove its guard after Applied has succeeded, even on a file error.
+	if err := s.Disconnect("a", false); err != nil {
+		t.Fatal(err)
+	}
+	g.rules = append(g.rules, resource("two", "two.test"))
+	connect(t, s, "a")
+	rollback := b.Checkpoint()
+	next := approve(t, b, old)
+	if bytes.Equal(old, next) || !errors.Is(b.Preflight(old), ErrStale) {
+		t.Fatal("old file should be stale at this point")
+	}
+	kept, err := b.DialContext(t.Context(), "tcp", "one.test:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyGateway(t, kept, "a tcp one.test:443")
+	revoked, err := b.DialContext(t.Context(), "tcp", "two.test:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyGateway(t, revoked, "a tcp two.test:443")
+	if err := rollback(); err != nil {
+		t.Fatal(err)
+	}
+	verifyClosed(t, revoked)
+	if err := b.Preflight(old); err != nil {
+		t.Fatalf("rollback did not restore baseline: %v", err)
+	}
+	if d := b.Guard("tcp", "two.test:443"); !d.Protected || d.Allowed {
+		t.Fatalf("new app survived rollback: %+v", d)
+	}
+	if _, err := kept.Write([]byte{1}); err != nil {
+		t.Fatalf("unrelated stream closed: %v", err)
+	}
+	if err := b.Applied(next); err != nil {
+		t.Fatal(err)
+	}
+	if err := rollback(); err != nil || !b.Guard("tcp", "two.test:443").Allowed {
+		t.Fatal("duplicate rollback clobbered a later transaction")
+	}
+}
+
+func TestBridgeCheckpointAfterUninstallAndPortConflict(t *testing.T) {
+	for _, occupied := range []bool{false, true} {
+		g := &testGateway{id: "a", rules: []routing.Resource{resource("site", "app.test")}}
+		s := openGateway(t, g)
+		b := enabledBridge(t, s, nil)
+		old := approve(t, b, []byte(baseConfig))
+		address := b.Status().Address
+		undo := b.Checkpoint()
+		draft, err := b.Uninstall(old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.SetEnabled(false); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Applied(draft.YAML); err != nil {
+			t.Fatal(err)
+		}
+		if occupied {
+			reserved, err := net.Listen("tcp", address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reserved.Close() })
+			if err := undo(); !errors.Is(err, ErrPort) {
+				t.Fatalf("lost conflict signal: %v", err)
+			}
+		} else {
+			if err := undo(); err != nil {
+				t.Fatal(err)
+			}
+			if status := b.Status(); !status.Guarding || status.Address != address {
+				t.Fatalf("reservation not restored: %+v", status)
+			}
+		}
+		if b.Status().Enabled || !b.Protected("tcp", "app.test:443") || b.Guard("tcp", "app.test:443").Allowed {
+			t.Fatal("restored a revoked permission or lost a guard")
+		}
+	}
+}
+
+func TestBridgePlainYAMLWithAnchorsAndMerges(t *testing.T) {
+	ordinary := []byte("defaults: &defaults\n  mode: rule\n  rules: &normal ['MATCH,DIRECT']\n<<: *defaults\nproxies: &nodes []\nproxy-groups: []\nrules: *normal\n")
+	s := openGateway(t)
+	b := New(s)
+	t.Cleanup(func() { _ = b.Close() })
+	if refs, err := References(ordinary); err != nil || len(refs) != 0 {
+		t.Fatalf("foreign config has plugin refs: %+v, %v", refs, err)
+	}
+	if err := b.Restore(ordinary); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true} {
+		if err := b.SetEnabled(enabled); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Preflight(ordinary); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Applied(ordinary); err != nil {
+			t.Fatal(err)
+		}
+		if draft, err := b.Uninstall(ordinary); err != nil || draft.Changed || !bytes.Equal(draft.YAML, ordinary) {
+			t.Fatalf("ordinary YAML mutated: %+v, %v", draft, err)
+		}
+	}
+	if err := b.Preflight([]byte("rules: [\"MATCH,NELAN-\\x41CCESS\"]\n")); err == nil {
+		t.Fatal("escaped unmanaged reference went undetected")
+	}
+}

@@ -35,7 +35,7 @@ type Bridge struct {
 }
 
 // Status reports configured rules, not a count of currently online apps.
-// Guarding means the old YAML still references a deny-only listener.
+// Guarding means the listener is currently denying all requests.
 type Status struct {
 	Enabled, Guarding          bool
 	Address                    string
@@ -52,6 +52,10 @@ func (b *Bridge) portLocked() int {
 		return 0
 	}
 	return b.listener.Addr().(*net.TCPAddr).Port
+}
+
+func (b *Bridge) listen(port int) (*network.SOCKS, error) {
+	return network.ListenSOCKS(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), b.DialContext)
 }
 
 func (b *Bridge) Status() Status {
@@ -112,14 +116,11 @@ func (b *Bridge) SetEnabled(enabled bool) error {
 			return ErrUnavailable
 		}
 		if b.listener == nil {
-			listen := func(port int) (*network.SOCKS, error) {
-				return network.ListenSOCKS(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), b.DialContext)
-			}
-			listener, err := listen(b.approvedPort)
+			listener, err := b.listen(b.approvedPort)
 			if err != nil && b.approvedPort != 0 {
 				// Never use a different process's socket. A replacement
 				// port needs a new draft and approval before any forwarding.
-				listener, err = listen(0)
+				listener, err = b.listen(0)
 			}
 			if err != nil {
 				b.mu.Unlock()
@@ -154,6 +155,10 @@ func (b *Bridge) SetEnabled(enabled bool) error {
 	var revoked []*accessConn
 	if !enabled {
 		revoked = b.connectionsLocked()
+		if b.stop != nil {
+			close(b.stop)
+			b.stop = nil
+		}
 	}
 	b.mu.Unlock()
 	for _, c := range revoked {
@@ -267,6 +272,49 @@ func (b *Bridge) Applied(active []byte) error {
 	return b.check(active, true)
 }
 
+// Checkpoint captures the trusted baseline before a serialized apply
+// transaction. Invoke the returned function only to roll back that same
+// transaction, e.g. if persistence fails after Applied. It is idempotent.
+// Never restore device grants, login state or the plugin's enable switch.
+func (b *Bridge) Checkpoint() func() error {
+	b.mu.Lock()
+	approved, port, restored := b.approved, b.approvedPort, b.restored
+	b.mu.Unlock()
+	return sync.OnceValue(func() error {
+		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			return net.ErrClosed
+		}
+		var old *network.SOCKS
+		var err error
+		if port != 0 && b.portLocked() != port {
+			// An uninstall may have released the old reservation. Do not
+			// start the previous core until its exact port is ours again.
+			listener, listenErr := b.listen(port)
+			if listenErr == nil {
+				old, b.listener = b.listener, listener
+			} else {
+				// Revoke the failed transaction's grants even on a bind
+				// failure. A mismatched port denies every new access dial.
+				err = ErrPort
+			}
+		}
+		b.approved, b.approvedPort, b.restored = approved, port, restored
+		b.revision++
+		unused := b.detachUnusedLocked()
+		b.mu.Unlock()
+		b.Refresh()
+		if old != nil {
+			err = errors.Join(err, old.Close())
+		}
+		if unused != nil {
+			err = errors.Join(err, unused.Close())
+		}
+		return err
+	})
+}
+
 func (b *Bridge) check(raw []byte, commit bool) error {
 	d, err := readDocument(raw)
 	if err != nil {
@@ -276,7 +324,28 @@ func (b *Bridge) check(raw []byte, commit bool) error {
 		return err
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	err = b.checkLocked(d)
+	if err != nil || !commit {
+		b.mu.Unlock()
+		return err
+	}
+	b.restored = true
+	if d.port == b.approvedPort && slices.Equal(d.policy, b.approved) {
+		b.mu.Unlock()
+		return nil
+	}
+	b.approved, b.approvedPort = d.policy, d.port
+	b.revision++
+	listener := b.detachUnusedLocked()
+	b.mu.Unlock()
+	b.Refresh()
+	if listener != nil {
+		return listener.Close()
+	}
+	return nil
+}
+
+func (b *Bridge) checkLocked(d *document) error {
 	if b.closed {
 		return net.ErrClosed
 	}
@@ -289,9 +358,6 @@ func (b *Bridge) check(raw []byte, commit bool) error {
 		}
 	}
 	if d.port == b.approvedPort && slices.Equal(d.policy, b.approved) {
-		if commit {
-			b.restored = true
-		}
 		return nil
 	}
 	if b.service == nil {
@@ -312,17 +378,5 @@ func (b *Bridge) check(raw []byte, commit bool) error {
 	if !slices.Equal(expected, d.policy) {
 		return ErrStale
 	}
-	if !commit {
-		return nil
-	}
-	b.approved, b.approvedPort, b.restored = d.policy, d.port, true
-	b.revision++
-	listener := b.detachUnusedLocked()
-	b.mu.Unlock()
-	b.Refresh()
-	if listener != nil {
-		err = listener.Close()
-	}
-	b.mu.Lock()
-	return err
+	return nil
 }
