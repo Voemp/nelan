@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"time"
 )
 
@@ -103,8 +104,25 @@ func (c *controller) verify(ctx context.Context, want inbounds) error {
 		return err
 	}
 	// The core can return 204 even when a listener failed to bind.
+	if (!want.AllowLAN || want.BindAddress == "") && got.BindAddress == "*" {
+		got.BindAddress = want.BindAddress
+	}
 	if got != want {
 		return ErrListener
+	}
+	// If the UDP bind fails after the TCP bind, Mihomo v1.19.36 closes
+	// the mixed listener but /configs can still report its old TCP port.
+	// Confirm it actually accepts a connection, without sending any data.
+	if host := want.loopback(); host != "" && want.Mixed != 0 {
+		dialer := net.Dialer{Timeout: 300 * time.Millisecond}
+		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(want.Mixed)))
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return ErrListener
+		}
+		conn.Close()
 	}
 	return nil
 }

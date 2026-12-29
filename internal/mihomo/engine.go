@@ -54,8 +54,8 @@ type session struct {
 	observers sync.WaitGroup
 	logsReady chan struct{}
 
-	// Only touched by the single in-flight Apply. Kept in memory so an
-	// unsuccessful live reload can restore the last accepted configuration.
+	// Kept in memory so an unsuccessful live reload can restore the last
+	// accepted configuration. Check also reads want under the engine lock.
 	raw  []byte
 	want inbounds
 }
@@ -154,7 +154,9 @@ func (e *Engine) Apply(ctx context.Context, raw []byte) error {
 	if s.ctx.Err() != nil {
 		return ErrNotRunning
 	}
+	e.mu.Lock()
 	s.raw, s.want = bytes.Clone(raw), want
+	e.mu.Unlock()
 	return nil
 }
 

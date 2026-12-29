@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os/exec"
+	"strconv"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
@@ -20,13 +22,14 @@ var (
 // Only decode fields required for isolation and verification. Never marshal this
 // projection back to YAML: the supplied bytes are the entire configuration.
 type inbounds struct {
-	Port     int  `yaml:"port" json:"port"`
-	Socks    int  `yaml:"socks-port" json:"socks-port"`
-	Mixed    int  `yaml:"mixed-port" json:"mixed-port"`
-	Redir    int  `yaml:"redir-port" json:"redir-port"`
-	TProxy   int  `yaml:"tproxy-port" json:"tproxy-port"`
-	AllowLAN bool `yaml:"allow-lan" json:"allow-lan"`
-	Tun      struct {
+	Port        int    `yaml:"port" json:"port"`
+	Socks       int    `yaml:"socks-port" json:"socks-port"`
+	Mixed       int    `yaml:"mixed-port" json:"mixed-port"`
+	Redir       int    `yaml:"redir-port" json:"redir-port"`
+	TProxy      int    `yaml:"tproxy-port" json:"tproxy-port"`
+	AllowLAN    bool   `yaml:"allow-lan" json:"allow-lan"`
+	BindAddress string `yaml:"bind-address" json:"bind-address"`
+	Tun         struct {
 		Enable bool `yaml:"enable" json:"enable"`
 	} `yaml:"tun" json:"tun"`
 }
@@ -52,8 +55,9 @@ func inspect(raw []byte) (inbounds, error) {
 	return config.Inbounds, nil
 }
 
-// Check runs the same core as Apply in test mode. It does not open listeners or
-// upload YAML to an existing controller. Referenced resources must be approved
+// Check runs the same core as Apply in test mode, then probes the availability
+// of new loopback ports without accepting any connections or changing the
+// running core's configuration. Referenced resources must be approved
 // by the caller before passing the configuration to Mihomo, even for -t.
 func (e *Engine) Check(ctx context.Context, raw []byte) error {
 	_, err := e.check(ctx, raw)
@@ -85,5 +89,67 @@ func (e *Engine) check(ctx context.Context, raw []byte) (inbounds, error) {
 		}
 		return inbounds{}, ErrExecutable
 	}
-	return want, nil
+	e.mu.Lock()
+	var previous inbounds
+	if e.current != nil && e.status.Running {
+		previous = e.current.want
+	}
+	e.mu.Unlock()
+	return want, want.checkPorts(ctx, previous)
+}
+
+// Only probe loopback, never a user's network interface. The core uses IPv4
+// loopback regardless of bind-address when allow-lan is off.
+func (b inbounds) loopback() string {
+	if !b.AllowLAN {
+		return "127.0.0.1"
+	}
+	switch b.BindAddress {
+	case "", "*", "0.0.0.0", "localhost":
+		return "127.0.0.1"
+	case "[::]", "[::1]":
+		return "::1"
+	}
+	if ip := net.ParseIP(b.BindAddress); ip.IsLoopback() {
+		return ip.String()
+	}
+	return ""
+}
+
+func (b inbounds) checkPorts(ctx context.Context, old inbounds) error {
+	host := b.loopback()
+	if host == "" {
+		return nil
+	}
+	if host != old.loopback() {
+		old = inbounds{}
+	}
+	var lc net.ListenConfig
+	seen := make(map[int]bool)
+	for _, port := range []int{b.Port, b.Socks, b.Mixed, b.Redir, b.TProxy} {
+		if port == 0 {
+			continue
+		}
+		if port < 0 || port > 65535 || seen[port] {
+			return ErrListener
+		}
+		seen[port] = true
+		addr := net.JoinHostPort(host, strconv.Itoa(port))
+		ownedUDP := port == old.Socks || port == old.Mixed || port == old.Redir || port == old.TProxy
+		if !ownedUDP && port != old.Port {
+			listener, err := lc.Listen(ctx, "tcp", addr)
+			if err != nil {
+				return ErrListener
+			}
+			listener.Close()
+		}
+		if !ownedUDP && port != b.Port {
+			packet, err := lc.ListenPacket(ctx, "udp", addr)
+			if err != nil {
+				return ErrListener
+			}
+			packet.Close()
+		}
+	}
+	return ctx.Err()
 }
