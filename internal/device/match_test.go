@@ -107,6 +107,11 @@ func TestMatchSOCKSRequiresUniqueSocketAndOriginalTarget(t *testing.T) {
 // All other destinations are rejected. No DNS, TUN or system proxy is used.
 func localCore(t *testing.T) (Options, string) {
 	t.Helper()
+	return coreWithExit(t, false)
+}
+
+func coreWithExit(t *testing.T, useProxy bool) (Options, string) {
+	t.Helper()
 	bin := os.Getenv("NELAN_MIHOMO_TEST_BINARY")
 	if bin == "" {
 		t.Skip("set NELAN_MIHOMO_TEST_BINARY to the verified local sidecar")
@@ -130,6 +135,22 @@ func localCore(t *testing.T) (Options, string) {
 		}
 	}()
 	in := testutil.MixedLoopback(t)
+	exit, outbound := "DIRECT", ""
+	if useProxy {
+		// A second SOCKS server simulates a proxy node. Its dialer is fixed
+		// to the same temporary echo, regardless of the requested address.
+		node, err := network.ListenSOCKS("127.0.0.1:0", func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "tcp4", echo.Addr().String())
+		})
+		must(t, err)
+		t.Cleanup(func() { _ = node.Close() })
+		exit = "private-group"
+		outbound = fmt.Sprintf(`proxies:
+  - {name: private-node, type: socks5, server: 127.0.0.1, port: %d}
+proxy-groups:
+  - {name: private-group, type: select, proxies: [private-node, DIRECT]}
+`, node.Addr().(*net.TCPAddr).Port)
+	}
 	engine := mihomo.New(t.TempDir(), bin)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -147,10 +168,10 @@ log-level: silent
 dns: {enable: false}
 tun: {enable: false}
 hosts: {device-flow.test: 127.0.0.1}
-rules:
-  - DOMAIN,device-flow.test,DIRECT
+%srules:
+  - DOMAIN,device-flow.test,%s
   - MATCH,REJECT
-`, in.Port)))
+`, in.Port, outbound, exit)))
 	return Options{
 		DialContext: socksDialer(t, in.String()), MihomoSnapshot: engine.Snapshot,
 		Ready:       func(context.Context) bool { return engine.Status().Running },

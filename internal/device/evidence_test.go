@@ -501,3 +501,23 @@ func TestRealMihomoShortSessionKeepsIndependentBytes(t *testing.T) {
 		t.Fatalf("claimed a route with no tracker: %+v", got)
 	}
 }
+
+func TestRealMihomoReturnsOnlyTheProxyOutcomeAndAlias(t *testing.T) {
+	opts, target := coreWithExit(t, true)
+	_, b := startPair(t, opts, Permissions{Exit: true, Diagnostics: true})
+	conn, err := b.DialContext(t.Context(), "tcp", target)
+	must(t, err)
+	defer conn.Close()
+	transferred(t, conn)
+	got := waitEvidence(t, b, func(st Snapshot) bool {
+		return len(st.Forwarded) == 1 && st.Forwarded[0].Matched
+	}).Forwarded[0]
+	if !got.Verified() || got.Outcome != HostProxy || !exitRef.MatchString(got.Details.ExitRef) || got.Details.Rule != "Domain" {
+		t.Fatalf("did not identify the actual SOCKS5 proxy exit: %+v", got)
+	}
+	res, err := b.exchange(t.Context(), "A", opInspect, "", got.SessionID)
+	must(t, err)
+	if !bytes.Contains(res.data, []byte(got.Details.ExitRef)) || bytes.Contains(res.data, []byte("private-")) {
+		t.Fatalf("leaked a raw chain name or lost the scoped alias: %s", res.data)
+	}
+}
