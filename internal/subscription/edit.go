@@ -249,28 +249,52 @@ func (e editor) diff(a, b *yaml.Node) ([]edit, error) {
 	if equal(a, b) {
 		return nil, nil
 	}
-	if a.Anchor != "" || a.Kind == yaml.AliasNode || a.Kind != b.Kind {
+	if a.Anchor != "" || a.Kind == yaml.AliasNode {
 		return nil, errLayout
+	}
+	if a.Kind != b.Kind {
+		from, err := e.offset(a)
+		if err != nil {
+			return nil, err
+		}
+		to, err := e.tokenEnd(a)
+		if err != nil {
+			return nil, err
+		}
+		text, err := encode(b, true)
+		if err != nil {
+			return nil, err
+		}
+		return []edit{{from, to, text}}, nil
 	}
 	switch a.Kind {
 	case yaml.MappingNode:
-		if len(b.Content) < len(a.Content) {
-			return nil, errLayout
-		}
 		var edits []edit
-		for i := 0; i < len(a.Content); i += 2 {
-			if !equal(a.Content[i], b.Content[i]) {
-				return nil, errLayout
+		next := 0
+		for i := 0; i < len(a.Content); {
+			if next >= len(b.Content) || !equal(a.Content[i], b.Content[next]) {
+				start := i
+				for i < len(a.Content) && (next >= len(b.Content) || !equal(a.Content[i], b.Content[next])) {
+					i += 2
+				}
+				cuts, err := e.removeFields(a, start, i)
+				if err != nil {
+					return nil, err
+				}
+				edits = append(edits, cuts...)
+				continue
 			}
-			nested, err := e.diff(a.Content[i+1], b.Content[i+1])
+			nested, err := e.diff(a.Content[i+1], b.Content[next+1])
 			if err != nil {
 				return nil, err
 			}
 			edits = append(edits, nested...)
+			i += 2
+			next += 2
 		}
-		if len(b.Content) > len(a.Content) {
+		if next < len(b.Content) {
 			add := mapping()
-			add.Content = b.Content[len(a.Content):]
+			add.Content = b.Content[next:]
 			flow := a.Style&yaml.FlowStyle != 0
 			text, err := encode(add, flow)
 			if err != nil {
@@ -317,6 +341,60 @@ func (e editor) diff(a, b *yaml.Node) ([]edit, error) {
 		return []edit{{start, end, text}}, nil
 	}
 	return nil, errLayout
+}
+
+// removeFields removes complete key/value pairs, preserving the neighbouring
+// fields' tokens and comments. In flow style exactly one adjacent comma is
+// consumed. In block style a leading sequence dash stays on its own line.
+func (e editor) removeFields(a *yaml.Node, start, end int) ([]edit, error) {
+	if start == 0 && end == len(a.Content) {
+		return nil, errLayout
+	}
+	if a.Style&yaml.FlowStyle != 0 {
+		var from, to int
+		var err error
+		if end < len(a.Content) {
+			from, err = e.offset(a.Content[start])
+			if err != nil {
+				return nil, err
+			}
+			to, err = e.offset(a.Content[end])
+		} else {
+			from, err = e.tokenEnd(a.Content[start-1])
+			if err != nil {
+				return nil, err
+			}
+			to, err = e.tokenEnd(a.Content[end-1])
+		}
+		if err != nil {
+			return nil, err
+		}
+		return []edit{{start: from, end: to}}, nil
+	}
+	var cuts []edit
+	for i := start; i < end; i += 2 {
+		key := a.Content[i]
+		at, err := e.offset(key)
+		if err != nil {
+			return nil, err
+		}
+		from := e.lines[key.Line-1]
+		switch string(bytes.TrimSpace(e.raw[from:at])) {
+		case "-":
+			from = at
+		case "":
+			if from > 0 && e.raw[from-1] == '\n' {
+				from--
+				if from > 0 && e.raw[from-1] == '\r' {
+					from--
+				}
+			}
+		default:
+			return nil, errLayout
+		}
+		cuts = append(cuts, edit{start: from, end: e.blockEnd(key.Line-1, key.Column-1)})
+	}
+	return cuts, nil
 }
 
 func (e editor) sequence(a, b *yaml.Node) ([]edit, error) {
@@ -402,19 +480,15 @@ func (e editor) sequence(a, b *yaml.Node) ([]edit, error) {
 		if s, ok := old[pos{child.Line, child.Column}]; ok {
 			orig := a.Content[s.index]
 			nested, err := e.diff(orig, child)
-			if err == nil {
-				piece, err := e.apply(s.from, s.to, nested)
-				if err != nil {
-					return nil, err
-				}
-				text.WriteString(piece)
-				continue
-			}
-			// Only a replaced proxy may need reconstruction (changed
-			// protocol/field set). Never rewrite a whole group or rule.
-			if child.Kind != yaml.MappingNode || value(child, "proxies") != nil || anchored(orig) {
+			if err != nil {
 				return nil, err
 			}
+			piece, err := e.apply(s.from, s.to, nested)
+			if err != nil {
+				return nil, err
+			}
+			text.WriteString(piece)
+			continue
 		}
 		piece, err := encode(child, flow)
 		if err != nil {
