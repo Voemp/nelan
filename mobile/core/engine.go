@@ -2,8 +2,10 @@ package core
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 
@@ -17,6 +19,7 @@ var (
 		sync.Mutex
 		active  *session
 		protect func(int) bool
+		failure error
 	}
 	stopped = errors.New("移动内核未启动")
 )
@@ -35,6 +38,7 @@ type session struct {
 	mode    string
 	config  *configuration
 	mixed   *mixedListener
+	packets *packetLink
 	gate    *ingress
 	guard   *socketGuard
 	blocked atomic.Uint64
@@ -60,6 +64,9 @@ func Call(req Request) Response {
 			break
 		}
 		service.active, err = start(req)
+		if err == nil {
+			service.failure = nil
+		}
 	case "reload":
 		if service.active == nil {
 			err = stopped
@@ -87,7 +94,9 @@ func Call(req Request) Response {
 			s.stop()
 			service.active = nil
 		}
+		service.failure = nil
 	case "snapshot":
+		err = service.failure
 	default:
 		err = errors.New("未知的移动内核操作")
 	}
@@ -138,8 +147,17 @@ func privateHome(path string) error {
 }
 
 func start(req Request) (*session, error) {
-	if req.Mode != "loopback" || req.FD != 0 {
-		return nil, errors.New("当前平台不支持该接入模式")
+	switch req.Mode {
+	case "packet", "loopback":
+		if req.FD != 0 || runtime.GOOS == "android" {
+			return nil, errors.New("Android 必须使用授权描述符模式，其余平台不得传入描述符")
+		}
+	case "android":
+		if req.FD < 3 || service.protect == nil {
+			return nil, errors.New("Android 需要授权 TUN 和 VpnService.protect 回调")
+		}
+	default:
+		return nil, errors.New("未知的移动接入模式")
 	}
 	r, err := approved(req, req.Mode)
 	if err != nil {
@@ -158,10 +176,40 @@ func start(req Request) (*session, error) {
 		return nil, err
 	}
 	s := &session{mode: req.Mode, config: cfg, mixed: mixed}
+	if req.Mode != "loopback" {
+		var device io.ReadWriteCloser
+		if req.Mode == "android" {
+			device, err = borrowTUN(req.FD)
+		}
+		if err == nil {
+			s.packets, err = newPacketLink(device)
+		}
+		if err != nil {
+			mixed.close()
+			cfg.close()
+			return nil, err
+		}
+	}
 	statistic.DefaultManager.ResetStatistic()
 	s.resume()
+	if s.mode == "packet" {
+		packetFlow.Store(s.packets)
+	}
+	if s.mode == "android" {
+		s.packets.pump(s.deviceFailed)
+	}
 	cfg.startChecks()
 	return s, nil
+}
+
+func (s *session) deviceFailed() {
+	service.Lock()
+	defer service.Unlock()
+	if service.active == s {
+		s.stop()
+		service.active = nil
+		service.failure = errors.New("系统 VPN 数据通道已关闭，请重新获取授权")
+	}
 }
 
 func (s *session) resume() {
@@ -169,12 +217,18 @@ func (s *session) resume() {
 	s.gate = newIngress()
 	s.config.activate()
 	egress.Store(s.guard)
+	if s.packets != nil {
+		s.packets.gate.Store(s.gate)
+	}
 	if s.mixed != nil {
 		s.mixed.gate.Store(s.gate)
 	}
 }
 
 func (s *session) pause() {
+	if s.packets != nil {
+		s.packets.gate.Store(nil)
+	}
 	egress.Store(nil)
 	tunnel.OnSuspend()
 	if s.mixed != nil {
@@ -185,7 +239,9 @@ func (s *session) pause() {
 }
 
 func (s *session) stop() {
+	packetFlow.Store(nil)
 	s.pause()
+	s.packets.close()
 	s.mixed.close()
 	s.config.close()
 }

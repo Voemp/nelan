@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"net"
 	"strconv"
@@ -24,6 +25,8 @@ import (
 // sockets too, including HTTP's secondary pipes and queued UDP datagrams.
 type ingress struct {
 	C.Tunnel
+	ctx      context.Context
+	cancel   context.CancelFunc
 	mu       sync.Mutex
 	closed   bool
 	streams  map[net.Conn]struct{}
@@ -31,7 +34,8 @@ type ingress struct {
 }
 
 func newIngress() *ingress {
-	return &ingress{Tunnel: tunnel.Tunnel, streams: make(map[net.Conn]struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &ingress{Tunnel: tunnel.Tunnel, ctx: ctx, cancel: cancel, streams: make(map[net.Conn]struct{})}
 }
 func (g *ingress) enter(c net.Conn) bool {
 	g.mu.Lock()
@@ -84,6 +88,7 @@ func closeTrackers() {
 }
 
 func (g *ingress) drain() {
+	g.cancel()
 	g.mu.Lock()
 	g.closed = true
 	for c := range g.streams {
