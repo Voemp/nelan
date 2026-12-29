@@ -4,9 +4,15 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync/atomic"
 
 	"nelan/internal/access"
 	"nelan/internal/network"
+)
+
+var (
+	errTerminalRecovery = errors.New("设备出口未启用，系统代理未能恢复。请在设备页重试解除接管。")
+	errTerminalChanged  = errors.New("系统代理入口已变化，请重新检查设备状态")
 )
 
 // Takeover is called after the remote host and its authorization have been
@@ -24,22 +30,15 @@ func (m *Manager) Takeover(ctx context.Context, remote bool, dial network.Dial) 
 		return errors.New("系统代理不可用，请先检查权限和恢复日志")
 	}
 	if !remote {
-		if m.entry == nil {
-			return nil
-		}
-		if m.proxy.Target() != m.entry.Address() {
-			return errors.New("系统代理入口已变化，请检查恢复状态")
-		}
-		if err := m.proxy.Set(ctx, false); err != nil {
-			return err
-		}
-		entry := m.entry
-		m.entry, m.terminal = nil, ""
-		_ = entry.Close()
-		m.remember()
-		return nil
+		return m.releaseTerminal(ctx)
 	}
-	if m.entry != nil && m.proxy.Target() == m.terminal {
+	if m.terminalRecovery != 0 {
+		return errTerminalRecovery
+	}
+	if m.entry != nil {
+		if m.proxy.Target() != m.entry.Address() {
+			return errTerminalChanged
+		}
 		return nil
 	}
 	if m.journal || m.live != nil && m.live.Tun || m.legacy != nil && m.legacy.Active() {
@@ -48,7 +47,18 @@ func (m *Manager) Takeover(ctx context.Context, remote bool, dial network.Dial) 
 	if m.proxy.Active() && m.proxy.Target() == "" {
 		return ErrAccessProxy
 	}
-	entry, err := network.ListenHTTPProxy(dial)
+	if dial == nil {
+		return errors.New("设备出口不可用")
+	}
+	// The OS can start sending requests during Enable, even if it later
+	// fails. Only a successful PointAt can open this particular listener.
+	var installed atomic.Bool
+	entry, err := network.ListenHTTPProxy(func(ctx context.Context, network, address string) (net.Conn, error) {
+		if !installed.Load() {
+			return nil, errTerminalRecovery
+		}
+		return dial(ctx, network, address)
+	})
 	if err != nil {
 		return err
 	}
@@ -60,15 +70,17 @@ func (m *Manager) Takeover(ctx context.Context, remote bool, dial network.Dial) 
 		}
 	}
 	if err := m.proxy.PointAt(ctx, entry.Address()); err != nil {
-		if m.proxy.Active() {
+		if m.proxy.Target() == entry.Address() {
 			// The backend could not compensate. Keep a deny-only endpoint
 			// so the OS can never end up pointing at a reused local port.
 			m.terminal, m.entry = entry.Address(), entry
-			m.problem = "系统代理未能恢复。请在设备页重试解除接管。"
-			return err
+			m.revision++
+			m.terminalRecovery = m.revision
+			m.undo = nil
+			return errors.Join(err, errTerminalRecovery)
 		}
 		_ = entry.Close()
-		if old != "" {
+		if old != "" && !m.proxy.Active() {
 			recoverCtx, cancel := recoveryContext(ctx)
 			defer cancel()
 			err = errors.Join(err, m.proxy.PointAt(recoverCtx, old))
@@ -77,7 +89,41 @@ func (m *Manager) Takeover(ctx context.Context, remote bool, dial network.Dial) 
 	}
 	m.entry, m.terminal = entry, entry.Address()
 	m.undo = nil
-	m.problem = ""
+	installed.Store(true)
+	return nil
+}
+
+// RetryTerminalRelease handles an explicitly confirmed failed installation.
+// A stale dialog must never release a later entry or an active remote exit.
+func (m *Manager) RetryTerminalRelease(ctx context.Context, recovery uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return net.ErrClosed
+	}
+	if recovery == 0 || recovery != m.terminalRecovery {
+		return errTerminalChanged
+	}
+	defer m.publish()
+	return m.releaseTerminal(ctx)
+}
+
+func (m *Manager) releaseTerminal(ctx context.Context) error {
+	if m.entry == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if m.proxy.Target() != m.entry.Address() {
+		return errTerminalChanged
+	}
+	if err := m.proxy.Set(ctx, false); err != nil {
+		return err
+	}
+	_ = m.entry.Close()
+	m.entry, m.terminal, m.terminalRecovery = nil, "", 0
+	m.remember()
 	return nil
 }
 

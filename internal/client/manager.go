@@ -80,6 +80,10 @@ type State struct {
 	Proxies                                    map[string]mihomo.Proxy
 	Selections                                 []Selection
 	Change                                     Change
+
+	// Nonzero only when a failed takeover left a deny-only entry. A release
+	// confirmation is valid for this particular attempt, even across polls.
+	TerminalRecovery uint64
 }
 
 type Manager struct {
@@ -97,6 +101,7 @@ type Manager struct {
 	journal          bool
 	terminal         string
 	entry            *network.HTTPProxy
+	terminalRecovery uint64
 	history          traffic.History
 	proxies          map[string]mihomo.Proxy
 	selections       []Selection
@@ -149,6 +154,13 @@ func (m *Manager) publish() {
 	st := m.core.Status()
 	s := &State{Document: m.doc, Index: m.index, Running: st.Running && m.live != nil, Process: st, Terminal: m.terminal != "", Problem: m.problem,
 		Traffic: m.history.Snapshot(), Proxies: m.proxies, Selections: slices.Clone(m.selections), DiskChanged: m.external}
+	if m.terminalRecovery != 0 {
+		s.TerminalRecovery = m.terminalRecovery
+		s.Problem = errTerminalRecovery.Error()
+		if m.problem != "" {
+			s.Problem += "\n" + m.problem
+		}
+	}
 	s.Tun = s.Running && m.live.Tun
 	if m.proxy != nil {
 		s.Proxy = m.proxy.Active()
@@ -271,7 +283,7 @@ func (m *Manager) Close(ctx context.Context) error {
 	errs = append(errs, m.halt(ctx))
 	if m.entry != nil {
 		errs = append(errs, m.entry.Close())
-		m.terminal, m.entry = "", nil
+		m.terminal, m.entry, m.terminalRecovery = "", nil, 0
 	}
 	if m.access != nil {
 		errs = append(errs, m.access.Close())
