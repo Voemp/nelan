@@ -152,6 +152,8 @@ func (p *page) details() {
 					g := p.group(id.group)
 					return "其他候选  " + g.candidates(c().live[id.group].Now) + source(g)
 				})
+				change := func() string { return p.latest.Get()[id.group] }
+				ui.Show(func() bool { return change() != "" }, func() { note(change) })
 			}
 			if id.name != "" {
 				note(func() string {

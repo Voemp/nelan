@@ -169,8 +169,13 @@ func TestSingleProbeRedactsErrorAndRetainsCoreBasis(t *testing.T) {
 	}
 	w.doc.Set(document(t, fixture+"\n# new revision\n"))
 	w.Advance(time.Second)
-	if len(w.model.samples.Peek()) > 0 || !w.HasText("内核最近记录 43 ms") {
+	if len(w.model.samples.Peek()) > 0 || w.HasText("内核最近记录 43 ms") {
 		t.Fatal("cross-version measurement", w.Texts())
+	}
+	w.live.Set(snapshot())
+	w.Advance(time.Second)
+	if !w.HasText("内核最近记录 43 ms") {
+		t.Fatal("missing refreshed history", w.Texts())
 	}
 }
 

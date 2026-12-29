@@ -304,3 +304,82 @@ func TestNarrowLongNamesKeepActionsReachable(t *testing.T) {
 		t.Fatalf("wrong target: %s %+v %v", w.connections, w.location, w.selected)
 	}
 }
+
+func TestRouteConditionsDoNotRelaxOrSelect(t *testing.T) {
+	w := mount(t, document(t, fixture), snapshot(), nil)
+	w.click("筛选代理线路")
+	if !w.HasText("地区、运营商未知") || !w.HasText("仅筛选当前视图") {
+		t.Fatal(w.Texts())
+	}
+	w.click("中转条件")
+	w.click("本机直连目标")
+	w.box("Work · DIRECT")
+	if _, ok := w.Find("Work · A"); ok {
+		t.Fatal("proxy without a dialer was treated as DIRECT")
+	}
+	w.click("中转条件")
+	w.click("节点未指定中转")
+	w.box("Work · A")
+	if _, ok := w.Find("Work · Cloud 2"); ok {
+		t.Fatal("unknown provider relay accepted")
+	}
+	w.click("中转条件")
+	w.click("经指定中转")
+	w.box("没有匹配的代理")
+	w.click("指定中转")
+	w.Type("A")
+	w.Advance(time.Second)
+	w.box("Work · B")
+	w.click("指定线路")
+	w.Type("b")
+	w.Advance(time.Second)
+	w.box("没有匹配的代理")
+	w.click("重置条件")
+	w.click("筛选代理线路")
+	w.click("中转条件")
+	w.click("中转未知")
+	w.box("Work · Cloud 1")
+	w.model.Reveal("Work", "B")
+	w.Advance(time.Second)
+	w.box("Work  /  B")
+	if len(w.selected) != 0 || string(w.doc.Peek().Raw) != fixture {
+		t.Fatal("conditions altered runtime or file")
+	}
+}
+
+func TestReportOnlyObservedSelectionWithinRevision(t *testing.T) {
+	w := mount(t, document(t, fixture), snapshot(), nil)
+	w.click("Work · A")
+	w.click("查看Work策略")
+	if w.HasText("观察到切换") {
+		t.Fatal("selection action was reported as a result")
+	}
+	w.mounted.Set(false)
+	w.Advance(time.Second)
+	live := maps.Clone(w.live.Peek())
+	g := live["Auto"]
+	g.Now = "A"
+	live["Auto"] = g
+	w.live.Set(live)
+	w.Advance(time.Second)
+	w.mounted.Set(true)
+	w.model.Reveal("Auto", "")
+	w.Advance(time.Second)
+	if !w.HasText("B → A · 原因未报告") || !w.HasText("当时候选  A、B") {
+		t.Fatal(w.Texts())
+	}
+	w.doc.Set(document(t, fixture+"\n# new\n"))
+	w.live.Set(snapshot())
+	w.Advance(time.Second)
+	if w.HasText("观察到切换") {
+		t.Fatal("cross-revision switch", w.Texts())
+	}
+	w.running.Set(false)
+	w.Advance(time.Second)
+	w.live.Set(live)
+	w.running.Set(true)
+	w.Advance(time.Second)
+	if w.HasText("观察到切换") {
+		t.Fatal("cross-run switch", w.Texts())
+	}
+}

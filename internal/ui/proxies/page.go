@@ -39,14 +39,17 @@ type Options struct {
 // query, folds, sort, inspected item and scroll position.
 type Model struct {
 	Options
-	data          *ui.Memo[*catalog]
-	query, view   *ui.Signal[string]
-	byDelay, jump *ui.Signal[bool]
-	folded        *ui.Set[string]
-	inspected     *ui.Signal[*item]
-	samples       *ui.Signal[map[string]sample]
-	scroll        *ui.ScrollState
-	search        ui.Element
+	lineName, route, relay *ui.Signal[string]
+	filtering              *ui.Signal[bool]
+	data                   *ui.Memo[*catalog]
+	query, view            *ui.Signal[string]
+	byDelay, jump          *ui.Signal[bool]
+	folded                 *ui.Set[string]
+	inspected              *ui.Signal[*item]
+	samples                *ui.Signal[map[string]sample]
+	latest                 *ui.Signal[map[string]string]
+	scroll                 *ui.ScrollState
+	search                 ui.Element
 }
 
 func New(o Options) *Model {
@@ -66,24 +69,75 @@ func New(o Options) *Model {
 		o.Busy = func() bool { return false }
 	}
 	m := &Model{
+		lineName: ui.NewSignal(""), route: ui.NewSignal(""), relay: ui.NewSignal(""), filtering: ui.NewSignal(false),
 		Options: o, query: ui.NewSignal(""), view: ui.NewSignal("分组"),
 		byDelay: ui.NewSignal(false), jump: ui.NewSignal(false),
 		folded: ui.NewSet[string](), inspected: ui.NewSignal[*item](nil), scroll: ui.NewScrollState(),
-		samples: ui.NewSignalFunc(map[string]sample{}, nil),
+		samples: ui.NewSignalFunc(map[string]sample{}, nil), latest: ui.NewSignalFunc(map[string]string{}, maps.Equal),
 	}
-	m.data = ui.NewMemo(func() *catalog {
-		var live map[string]mihomo.Proxy
-		if o.Running() {
-			live = o.Live()
+	// A document can arrive before its first controller snapshot. Stamp
+	// each live sample once, so a config-only change cannot reassign it.
+	type snapshot struct {
+		version string
+		proxies map[string]mihomo.Proxy
+	}
+	live := ui.NewMemo(func() *snapshot {
+		if !o.Running() {
+			return nil
 		}
-		return indexDocument(o.Document(), live)
+		proxies := o.Live()
+		if d := ui.Untrack(o.Document); d != nil {
+			return &snapshot{d.Version, proxies}
+		}
+		return nil
 	})
-	ui.Watch(m.data.Get, func(c, prev *catalog) {
-		if prev != nil && (c.document == nil || c.document.Version != prev.version() || len(c.live) == 0) && len(m.samples.Peek()) != 0 {
+	m.data = ui.NewMemo(func() *catalog {
+		d := o.Document()
+		if snap := live.Get(); snap != nil && d != nil && snap.version == d.Version {
+			return indexDocument(d, snap.proxies)
+		}
+		return indexDocument(d, nil)
+	})
+	ui.Watch(m.data.Get, m.observe)
+	return m
+}
+
+// Retain one observation per group in this revision. A click, a missing
+// snapshot or the start of a new core is not evidence of a switch.
+func (m *Model) observe(c, prev *catalog) {
+	if prev == nil {
+		return
+	}
+	if c.document == nil || c.version() != prev.version() || len(c.live) == 0 {
+		if len(m.samples.Peek()) != 0 {
 			m.samples.Set(map[string]sample{})
 		}
-	})
-	return m
+		if len(m.latest.Peek()) != 0 {
+			m.latest.Set(map[string]string{})
+		}
+		return
+	}
+	var next map[string]string
+	for _, g := range c.document.Groups {
+		before, now := prev.live[g.Name], c.live[g.Name]
+		if before.Now == "" || now.Now == "" || before.Now == now.Now || before.Type != now.Type ||
+			strings.EqualFold(g.Type, "load-balance") {
+			continue
+		}
+		if next == nil {
+			next = maps.Clone(m.latest.Peek())
+		}
+		when := ui.Current().Now().Local().Format("15:04:05")
+		candidates := strings.Join(now.All[:min(len(now.All), 6)], "、")
+		if len(now.All) > 6 {
+			candidates += fmt.Sprintf(" 等 %d 项", len(now.All))
+		}
+		next[g.Name] = fmt.Sprintf("最近观察到切换  %s  %s → %s · 原因未报告 · 当时候选  %s",
+			when, before.Now, now.Now, cmp.Or(candidates, "未知"))
+	}
+	if next != nil {
+		m.latest.Set(next)
+	}
 }
 
 // Focus focuses the mounted page's search field.
@@ -97,6 +151,7 @@ func (m *Model) Focus() {
 // It reveals a matching row without switching proxies or moving the editor.
 func (m *Model) Reveal(group, node string) {
 	m.query.Set("")
+	m.resetConditions()
 	if group == "" && node == "" {
 		m.inspected.Set(nil)
 		m.jump.Set(false)
@@ -153,6 +208,7 @@ func (m *Model) Page() {
 	})
 	root.Children(func() {
 		p.toolbar()
+		ui.Show(p.filtering.Get, p.filters)
 		ui.Divider()
 		p.list()
 		ui.Show(func() bool { return m.inspected.Get() != nil }, p.details)
@@ -166,7 +222,7 @@ func (p *page) toolbar() {
 	ui.Row().Style(line, s.PaddingY(16), s.Wrap(true)).Children(func() {
 		ui.Text("代理").Style(kit.TextHeading, s.Grow(1), s.MinWidth(48))
 		editing := func() bool { return p.query.Get() != "" }
-		ui.Box().Style(s.Width(func() float32 { return max(130, min(300, p.size.Get().Width-305)) })).Children(func() {
+		ui.Box().Style(s.Width(func() float32 { return max(122, min(300, p.size.Get().Width-338)) })).Children(func() {
 			kit.TextField(p.query, kit.WithKey("proxies-search"), kit.WithInputRef(&p.search),
 				kit.WithAriaLabel("搜索代理"), kit.WithPlaceholder("搜索策略组或节点"), kit.WithLeadingIcon(kit.IconSearch),
 				kit.WithInputSize(kit.SizeSM), kit.WithFullWidth(), kit.WithStyle(s.When(editing, s.PaddingRight(kit.ControlHeightSM))))
@@ -174,6 +230,13 @@ func (p *page) toolbar() {
 				icon(kit.IconClose, "清空搜索", func() { p.query.Set(""); p.Focus() }, kit.WithStyle(s.Position(s.Absolute), s.Right(0), s.Top(0)))
 			})
 		})
+		icon(funnel, "筛选代理线路", func() {
+			if p.filtering.Peek() {
+				p.resetConditions()
+			} else {
+				p.filtering.Set(true)
+			}
+		}, kit.WithStyle(s.When(p.filtering, s.Background(kit.Tokens.AccentSoft), s.TextColor(kit.Tokens.AccentFg)))).Expanded(p.filtering)
 		label := func() string {
 			if p.byDelay.Get() {
 				return "延迟 ↑"
@@ -198,14 +261,18 @@ func (p *page) list() {
 		return max(1, min(3, int((p.size.Get().Width-30)/290)))
 	})
 	rows := ui.NewMemoFunc(func() []row {
-		f := filter{query: p.query.Get(), columns: columns.Get(), folded: p.folded.Has}
+		f := filter{conditions: p.conditions(), query: p.query.Get(), columns: columns.Get(), folded: p.folded.Has}
 		if p.byDelay.Get() {
 			f.delay = p.latency
 		}
 		return p.data.Get().rows(f)
 	}, slices.Equal)
 	first := true
-	ui.Watch(p.query.Get, func(q, prev string) {
+	type search struct {
+		conditions
+		query string
+	}
+	ui.Watch(func() search { return search{p.conditions(), p.query.Get()} }, func(q, prev search) {
 		if !first && q != prev && !p.jump.Peek() {
 			p.scroll.ScrollTo(0, 0)
 		}
@@ -269,7 +336,7 @@ func (p *page) group(name string) *section {
 
 func (p *page) header(name string, handle ui.ListRow) {
 	title := cmp.Or(name, "其他节点")
-	searching := func() bool { return strings.TrimSpace(p.query.Get()) != "" }
+	searching := func() bool { return strings.TrimSpace(p.query.Get()) != "" || p.conditions() != (conditions{}) }
 	expanded := func() bool { return searching() || !p.folded.Has(name) }
 	ui.Column().Style(s.Width(s.Fill), s.Background(kit.Tokens.CardBg)).Children(func() {
 		ui.Show(func() bool { return handle.Index() > 0 }, func() { ui.Divider() })

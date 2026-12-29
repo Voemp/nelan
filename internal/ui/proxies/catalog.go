@@ -146,8 +146,7 @@ func (c *catalog) kind(name string) string {
 	if n, ok := c.nodes[name]; ok {
 		return n.Type
 	}
-	switch name {
-	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL":
+	if isBuiltin(name) {
 		return "内置策略"
 	}
 	return cmp.Or(c.live[name].Type, "类型未知")
@@ -211,6 +210,7 @@ func (r row) contains(id item) bool {
 }
 
 type filter struct {
+	conditions
 	query   string
 	columns int
 	folded  func(string) bool
@@ -219,21 +219,22 @@ type filter struct {
 
 func (c *catalog) rows(f filter) []row {
 	q := strings.ToLower(strings.TrimSpace(f.query))
+	filtered := f.conditions != (conditions{})
 	var rows []row
 	for _, name := range c.order {
 		g := c.groups[name]
 		whole := q == "" || matches(q, name, g.Type) || slices.ContainsFunc(g.Use, func(m profile.Member) bool { return matches(q, m.Name) })
 		header := row{cells: [3]item{{group: name}}}
-		if q == "" && f.folded != nil && f.folded(name) {
+		if q == "" && !filtered && f.folded != nil && f.folded(name) {
 			rows = append(rows, header)
 			continue
 		}
 		ids := g.items
-		if !whole {
+		if !whole || filtered {
 			ids = nil
 			for _, id := range g.items {
 				n := c.nodes[id.name]
-				if matches(q, id.name, c.kind(id.name), n.Server, n.DialerProxy) {
+				if f.accepts(id.name, n) && (whole || matches(q, id.name, c.kind(id.name), n.Server, n.DialerProxy)) {
 					ids = append(ids, id)
 				}
 			}
@@ -242,7 +243,7 @@ func (c *catalog) rows(f filter) []row {
 			}
 		}
 		if f.delay != nil {
-			if whole {
+			if whole && !filtered {
 				ids = slices.Clone(ids)
 			}
 			slices.SortStableFunc(ids, func(a, b item) int {
