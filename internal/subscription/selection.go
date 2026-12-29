@@ -23,7 +23,7 @@ type Facts struct {
 
 func (p Policy) excluded(name, protocol, relay string, facts Facts) string {
 	switch strings.ToLower(protocol) {
-	case "direct", "reject", "reject-drop", "dns", "pass":
+	case "direct", "reject", "reject-drop", "rejectdrop", "dns", "pass", "pass-rule", "passrule", "compatible":
 		return "不是代理节点"
 	}
 	switch {
@@ -49,7 +49,7 @@ func (p Policy) excluded(name, protocol, relay string, facts Facts) string {
 
 func builtin(name string) bool {
 	switch name {
-	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL":
+	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL":
 		return true
 	}
 	return false
@@ -59,10 +59,20 @@ func builtin(name string) bool {
 // runtime switch is initiated by this package.
 type Observation struct {
 	Name, Type, Relay string
+	RelayUnknown      bool // e.g. a provider member without a local definition
 	Facts             Facts
 	Available         bool
 	Latency, Jitter   time.Duration
 	Samples, Failures int
+}
+
+// Exclusion checks hard constraints before a caller sends any probes. Choose
+// repeats this check so an unavailable fact can never relax a constraint.
+func (p Policy) Exclusion(o Observation) string {
+	if o.RelayUnknown && (p.NoRelay || p.Via != "") {
+		return "中转未知"
+	}
+	return p.excluded(o.Name, o.Type, o.Relay, o.Facts)
 }
 
 type Assessment struct {
@@ -87,7 +97,7 @@ func Choose(now time.Time, policy Policy, observations []Observation, previous S
 			return result, errors.New("候选名称重复，无法确定选路身份")
 		}
 		seen[o.Name] = true
-		a := Assessment{Name: o.Name, Excluded: policy.excluded(o.Name, o.Type, o.Relay, o.Facts)}
+		a := Assessment{Name: o.Name, Excluded: policy.Exclusion(o)}
 		if a.Excluded == "" {
 			switch {
 			case !o.Available:

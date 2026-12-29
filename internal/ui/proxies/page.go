@@ -40,6 +40,8 @@ type Options struct {
 type Model struct {
 	Options
 	lineName, route, relay *ui.Signal[string]
+	region, carrier        *ui.Signal[string]
+	facts                  *ui.Signal[localFacts]
 	filtering              *ui.Signal[bool]
 	order, data            *ui.Memo[*catalog]
 	query, view            *ui.Signal[string]
@@ -71,6 +73,7 @@ func New(o Options) *Model {
 	}
 	m := &Model{
 		lineName: ui.NewSignal(""), route: ui.NewSignal(""), relay: ui.NewSignal(""), filtering: ui.NewSignal(false),
+		region: ui.NewSignal(""), carrier: ui.NewSignal(""), facts: ui.NewSignalFunc(localFacts{}, maps.Equal),
 		Options: o, query: ui.NewSignal(""), view: ui.NewSignal("分组"),
 		byDelay: ui.NewSignal(false), jump: ui.NewSignal(false),
 		folded: ui.NewSet[string](), inspected: ui.NewSignal[*item](nil), scroll: ui.NewScrollState(),
@@ -130,6 +133,9 @@ func New(o Options) *Model {
 func (m *Model) observe(c, prev *catalog) {
 	if prev == nil {
 		return
+	}
+	if c.version() != prev.version() && len(m.facts.Peek()) > 0 {
+		m.facts.Set(localFacts{})
 	}
 	if c.document == nil || c.version() != prev.version() || len(c.live) == 0 {
 		if len(m.samples.Peek()) != 0 {
@@ -200,6 +206,7 @@ type page struct {
 	chosen  *ui.Memo[item]
 	probe   *ui.Signal[*probePlan]
 	tuning  *ui.Signal[*toleranceRequest]
+	editing *ui.Signal[*profile.Proxy]
 }
 
 var (
@@ -212,7 +219,8 @@ var (
 // Page fills the bounded flex area supplied by the workspace.
 func (m *Model) Page() {
 	root := ui.Column().Key("proxies-page").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MinWidth(0))
-	p := &page{Model: m, size: root.Size(), probe: ui.NewSignal[*probePlan](nil), tuning: ui.NewSignal[*toleranceRequest](nil)}
+	p := &page{Model: m, size: root.Size(), probe: ui.NewSignal[*probePlan](nil), tuning: ui.NewSignal[*toleranceRequest](nil),
+		editing: ui.NewSignal[*profile.Proxy](nil)}
 	p.compact = ui.NewMemo(func() bool { return m.view.Get() == "列表" })
 	p.counts = ui.NewMemoFunc(func() map[string]int {
 		if !m.Running() {
@@ -241,6 +249,7 @@ func (m *Model) Page() {
 		ui.Divider()
 		p.list()
 		ui.Show(func() bool { return m.inspected.Get() != nil }, p.details)
+		kit.ModalFor(p.editing, 480, p.factsDialog, kit.WithModalTitle("核实节点属性"))
 		if m.Delay != nil {
 			kit.ModalFor(p.probe, 500, p.probeDialog, kit.WithModalTitle("延迟测试"))
 		}
@@ -307,6 +316,9 @@ func (p *page) list() {
 	})
 	rows := ui.NewMemoFunc(func() []row {
 		f := filter{conditions: p.conditions(), query: p.query.Get(), columns: columns.Get(), folded: p.folded.Has}
+		if f.region != "" || f.carrier != "" {
+			f.facts = p.facts.Get()
+		}
 		if p.byDelay.Get() {
 			f.delay = p.latency
 		}

@@ -229,6 +229,7 @@ func (r row) contains(id item) bool {
 
 type filter struct {
 	conditions
+	facts   localFacts
 	query   string
 	columns int
 	folded  func(string) bool
@@ -252,7 +253,7 @@ func (c *catalog) rows(f filter) []row {
 			ids = nil
 			for _, id := range g.items {
 				n := c.nodes[id.name]
-				if f.accepts(id.name, n) && (whole || matches(q, id.name, c.kind(id.name), n.Server, n.DialerProxy)) {
+				if f.accepts(id.name, n, f.facts[n.Location]) && (whole || matches(q, id.name, c.kind(id.name), n.Server, n.DialerProxy)) {
 					ids = append(ids, id)
 				}
 			}

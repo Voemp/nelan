@@ -168,7 +168,8 @@ func (p *page) details() {
 							status = "内核报告可用"
 						}
 					}
-					return "线路  " + c().path(id.name) + "    地区、运营商未知    " + status + "    " + p.basis(id.name)
+					facts := p.facts.Get()[c().nodes[id.name].Location]
+					return "线路  " + c().path(id.name) + "    " + attributes(facts) + "    " + status + "    " + p.basis(id.name)
 				})
 			} else {
 				note(func() string { return p.basis(name) })
@@ -197,6 +198,13 @@ func (p *page) details() {
 				}
 				ui.Show(func() bool { return id.name != "" && c().groups[id.name] != nil }, func() {
 					small("进入策略组", func() { p.Reveal(id.name, "") })
+				})
+				ui.Show(func() bool { return concrete(p.order.Get().nodes[id.name]) }, func() {
+					small("核实节点属性", func() {
+						if n := p.order.Peek().nodes[id.name]; concrete(n) {
+							p.editing.Set(&n)
+						}
+					})
 				})
 				if p.Preview != nil && id.group != "" {
 					ui.Show(func() bool { return strings.EqualFold(p.group(id.group).Type, "url-test") }, func() {

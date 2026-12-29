@@ -5,6 +5,34 @@ import (
 	"time"
 )
 
+func TestExclusionBeforeProbingMatchesChoose(t *testing.T) {
+	o := Observation{Name: "JP ISP", Type: "VMess", RelayUnknown: true,
+		Available: true, Samples: 3, Latency: time.Millisecond}
+	for _, tc := range []struct {
+		policy Policy
+		reason string
+	}{
+		{Policy{}, ""},
+		{Policy{Region: "JP"}, "地区未知"},
+		{Policy{Carrier: "ISP"}, "运营商未知"},
+		{Policy{NoRelay: true}, "中转未知"},
+		{Policy{Via: "hub"}, "中转未知"},
+		{Policy{Fixed: "other"}, "已固定其他线路"},
+	} {
+		pre := tc.policy.Exclusion(o)
+		result, err := Choose(time.Unix(1, 0), tc.policy, []Observation{o}, Selection{})
+		if pre != tc.reason || result.Candidates[0].Excluded != pre || (err != nil) != (pre != "") {
+			t.Errorf("policy %+v: before %q, after %+v (%v)", tc.policy, pre, result, err)
+		}
+	}
+	for _, proto := range []string{"Direct", "PassRule", "RejectDrop", "Compatible"} {
+		o.Type = proto
+		if reason := (Policy{}).Exclusion(o); reason != "不是代理节点" {
+			t.Errorf("policy admitted %q: %q", proto, reason)
+		}
+	}
+}
+
 func TestChooseNeverRelaxesPolicy(t *testing.T) {
 	now := time.Unix(200, 0)
 	valid := Observation{Name: "A", Facts: Facts{"JP", "ISP", true}, Available: true, Latency: time.Second, Samples: 10, Relay: "hub"}
