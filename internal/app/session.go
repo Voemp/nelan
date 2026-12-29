@@ -69,6 +69,9 @@ func (s *Service) connectWithStatus(id, passphrase string, startup bool) (bool, 
 	if s.closed || index < 0 {
 		return false, errors.New("接入点已删除或客户端已关闭")
 	}
+	if !s.config.AccessEnabled() {
+		return false, errors.New("请先在设置中启用安全接入")
+	}
 	previous := s.connections[id]
 	if previous != nil && previous.status != Offline {
 		return false, nil
@@ -96,7 +99,7 @@ func (s *Service) connectWithStatus(id, passphrase string, startup bool) (bool, 
 
 func (s *Service) ConnectAll() int {
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || !s.config.AccessEnabled() {
 		s.mu.Unlock()
 		return 0
 	}

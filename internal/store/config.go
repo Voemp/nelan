@@ -179,6 +179,10 @@ const (
 )
 
 type Config struct {
+	// Nil preserves the pre-plugin behavior of installations with profiles.
+	SecurityAccess *bool       `json:"security_access,omitempty"`
+	Appearance     Appearance  `json:"appearance,omitzero"`
+	CorePaused     bool        `json:"core_paused,omitempty"`
 	MonochromeTray bool        `json:"monochrome_tray,omitempty"`
 	SilentStartup  bool        `json:"silent_startup,omitempty"`
 	LastMode       NetworkMode `json:"last_network_mode,omitempty"`
@@ -186,6 +190,20 @@ type Config struct {
 	Profiles       []Profile   `json:"profiles"`
 	Choices        []Choice    `json:"choices,omitempty"`
 	Settings       Settings    `json:"settings,omitempty"`
+}
+
+// Appearance never contains proxy settings, inline secrets or editor contents.
+type Appearance struct {
+	Theme     string `json:"theme,omitempty"`
+	Sidebar   int    `json:"sidebar,omitempty"`
+	Collapsed bool   `json:"collapsed,omitempty"`
+}
+
+func (c Config) AccessEnabled() bool {
+	if c.SecurityAccess != nil {
+		return *c.SecurityAccess
+	}
+	return len(c.Profiles) > 0
 }
 
 // ValidateProfileID checks the key used for sessions, listeners and credentials.

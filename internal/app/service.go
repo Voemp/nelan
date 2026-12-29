@@ -738,7 +738,7 @@ func (s *Service) ReadSavedSPA(id string) (string, error) {
 
 func (s *Service) StartAutoLogin() {
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || !s.config.AccessEnabled() {
 		s.mu.Unlock()
 		return
 	}
