@@ -51,6 +51,9 @@ func (s *Service) UseRemote(ctx context.Context, id string, apply Takeover) erro
 	if err := exit.usable(); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	installed := s.state.Mode == Remote
 	s.mu.Unlock()
@@ -85,6 +88,9 @@ func (s *Service) ConfirmDirect(ctx context.Context, apply Takeover) error {
 	s.mu.Unlock()
 	if !installed || apply == nil {
 		return ErrTakeover
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := apply(ctx, false); err != nil {
 		return err
@@ -137,6 +143,9 @@ func (s *Service) resumeLocked(exit Exit) {
 // ConfirmDirect it never dials a destination locally. Local networking is
 // restored by the caller releasing capture, not by a dialer fallback.
 func (s *Service) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if network != "tcp" && network != "tcp4" && network != "tcp6" {
 		return nil, ErrTarget
 	}
@@ -154,9 +163,12 @@ func (s *Service) DialContext(ctx context.Context, network, address string) (net
 	defer cancel()
 	res, err := s.exchange(dialCtx, id, opConnect, addr)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		// A refusal by the destination or a missing secure grant is not
 		// evidence of an outage of the ordinary Internet exit.
-		if ctx.Err() == nil && !errors.Is(err, ErrTarget) && !errors.Is(err, ErrProtected) {
+		if !errors.Is(err, ErrTarget) && !errors.Is(err, ErrProtected) {
 			s.mu.Lock()
 			if lifetime == s.forward {
 				s.pauseLocked(Exit{Node: s.state.Exit.Node}, err)

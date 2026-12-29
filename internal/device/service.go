@@ -296,7 +296,7 @@ func (s *Service) secureReady() bool {
 
 // Check refreshes the local network and, when already in terminal mode,
 // verifies the selected host's service and current grant.
-func (s *Service) Check(ctx context.Context) error {
+func (s *Service) Check(caller context.Context) error {
 	s.mu.Lock()
 	live := s.live
 	s.mu.Unlock()
@@ -305,7 +305,12 @@ func (s *Service) Check(ctx context.Context) error {
 	}
 	live.check.Lock()
 	defer live.check.Unlock()
-	ctx, cancel := bounded(ctx, live.ctx, 5*time.Second)
+	// A manual check belongs to its page. Unmounting the page is not
+	// evidence of an outage. The independent service timeout still blocks.
+	if err := caller.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := bounded(caller, live.ctx, 5*time.Second)
 	defer cancel()
 	state, err := live.status(ctx)
 	if err != nil {
@@ -313,6 +318,9 @@ func (s *Service) Check(ctx context.Context) error {
 	}
 	ready := state.self.Online && s.hostReady(ctx)
 	secure := ready && s.secureReady()
+	if err := caller.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	if s.live != live {
 		s.mu.Unlock()
@@ -341,6 +349,9 @@ func (s *Service) Check(ctx context.Context) error {
 		return nil
 	}
 	exit, err := s.Probe(ctx, peer.ID)
+	if err := caller.Err(); err != nil {
+		return err
+	}
 	if exit.ID == "" {
 		peer.Online = false
 		exit.Node = peer

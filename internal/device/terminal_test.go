@@ -167,6 +167,31 @@ func TestTargetErrorsAndCallerCancellationDoNotMarkHostDown(t *testing.T) {
 	}
 }
 
+func TestCanceledManualCheckLeavesHealthyStreamsAlone(t *testing.T) {
+	n, h := newLoopNet(), newEcho(t)
+	h.Ready = func(ctx context.Context) bool { return ctx.Err() == nil }
+	a := n.start(t, "A", h.Options)
+	b := n.start(t, "B", Options{})
+	must(t, a.SetPermissions("B", Permissions{Exit: true}))
+	must(t, a.SetSharing(true))
+	must(t, b.UseRemote(t.Context(), "A", acceptSwitch))
+	conn, err := b.DialContext(t.Context(), "tcp", "live.test:443")
+	must(t, err)
+	defer conn.Close()
+	transferred(t, conn)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // page was unmounted while its refresh was queued
+	for _, svc := range []*Service{a, b} {
+		if err := svc.Check(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("canceled check returned %v", err)
+		}
+	}
+	if !a.Snapshot().HostReady || b.Snapshot().Blocked {
+		t.Fatal("a canceled check reported a false outage")
+	}
+	transferred(t, conn)
+}
+
 func TestConcurrentLossOnlyOneIncidentAndCloseUnsubscribes(t *testing.T) {
 	n := newLoopNet()
 	a := n.start(t, "A", newEcho(t).Options)
