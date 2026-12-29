@@ -92,6 +92,17 @@ func TestSelectionSurvivesRefreshAndNavigation(t *testing.T) {
 	if exported != 1 {
 		t.Fatal("search", exported)
 	}
+	model.Related("规则第 9 行", "", func(r traffic.Record) bool { return r.ID == "1" || r.ID == "3" })
+	tt.Advance(time.Second)
+	click("导出筛选结果")
+	if exported != 2 {
+		t.Fatal("cross-reference export", exported)
+	}
+	click("重置")
+	click("导出筛选结果")
+	if exported != len(input) {
+		t.Fatal("stale reference", exported)
+	}
 	assertCleanUI(t, tt)
 }
 

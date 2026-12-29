@@ -30,12 +30,18 @@ type Model struct {
 	search, state, network, device, entry, tab, order *ui.Signal[string]
 	ascending, more                                   *ui.Signal[bool]
 	reference                                         *ui.Signal[traffic.Filter]
+	related                                           *ui.Signal[*relation]
 	scroll                                            *ui.ScrollState
 	searchEl                                          ui.Element
 }
 
+type relation struct {
+	title string
+	match func(traffic.Record) bool
+}
+
 func New(o Options) *Model {
-	return &Model{Options: o, search: ui.NewSignal(""), state: ui.NewSignal("全部"), network: ui.NewSignal(""), entry: ui.NewSignal(""), device: ui.NewSignal(""), tab: ui.NewSignal("分流"), order: ui.NewSignal("time"), ascending: ui.NewSignal(false), more: ui.NewSignal(false), reference: ui.NewSignal(traffic.Filter{}), scroll: ui.NewScrollState()}
+	return &Model{Options: o, search: ui.NewSignal(""), state: ui.NewSignal("全部"), network: ui.NewSignal(""), entry: ui.NewSignal(""), device: ui.NewSignal(""), tab: ui.NewSignal("分流"), order: ui.NewSignal("time"), ascending: ui.NewSignal(false), more: ui.NewSignal(false), reference: ui.NewSignal(traffic.Filter{}), related: ui.NewSignal[*relation](nil), scroll: ui.NewScrollState()}
 }
 
 func (m *Model) Focus() {
@@ -44,6 +50,7 @@ func (m *Model) Focus() {
 	}
 }
 func (m *Model) Show(f traffic.Filter, id string) {
+	m.related.Set(nil)
 	m.search.Set(f.Search)
 	m.state.Set(cmp.Or(string(f.State), "全部"))
 	m.network.Set(f.Network)
@@ -53,6 +60,12 @@ func (m *Model) Show(f traffic.Filter, id string) {
 	m.more.Set(f.Network != "" || f.Entry != "" || f.Device != "")
 	m.Selected.Set(id)
 	m.scroll.ScrollTo(0, 0)
+}
+
+// Related pins the predicate to the configuration version the user selected.
+func (m *Model) Related(title, version string, match func(traffic.Record) bool) {
+	m.Show(traffic.Filter{Version: version}, "")
+	m.related.Set(&relation{title, match})
 }
 func (m *Model) filter() traffic.Filter {
 	f := m.reference.Get()
@@ -99,7 +112,13 @@ func button(label, key string, run func()) ui.Element {
 	return kit.Button(label, kit.WithKey(key), kit.WithVariant(kit.ButtonGhost), kit.WithSize(kit.SizeSM), kit.WithOnClick(run))
 }
 func (m *Model) Page() {
-	filtered := ui.NewMemoFunc(func() []traffic.Record { return m.filter().Records(m.Records()) }, nil)
+	filtered := ui.NewMemoFunc(func() []traffic.Record {
+		all := m.filter().Records(m.Records())
+		if r := m.related.Get(); r != nil {
+			all = slices.DeleteFunc(all, func(row traffic.Record) bool { return !r.match(row) })
+		}
+		return all
+	}, nil)
 	index := ui.NewMemoFunc(func() map[string]traffic.Record {
 		list := filtered.Get()
 		byID := make(map[string]traffic.Record, len(list))
@@ -146,13 +165,19 @@ func (m *Model) Page() {
 		button("筛选", "connections-filter", func() { m.more.Set(!m.more.Peek()) })
 	})
 	ui.Show(func() bool {
-		return m.more.Get() || m.reference.Get() != (traffic.Filter{}) || m.network.Get() != "" || m.entry.Get() != "" || m.device.Get() != ""
+		return m.more.Get() || m.related.Get() != nil || m.reference.Get() != (traffic.Filter{}) || m.network.Get() != "" || m.entry.Get() != "" || m.device.Get() != ""
 	}, func() {
 		ui.Row().Style(line, s.PaddingBottom(8), s.Wrap(true)).Children(func() {
 			m.selector("协议", m.network, func(r traffic.Record) string { return r.Network })
 			m.selector("设备", m.device, func(r traffic.Record) string { return r.Device })
 			m.selector("入口", m.entry, func(r traffic.Record) string { return r.Entry })
-			ui.Text(func() string { f := m.reference.Get(); return cmp.Or(f.Route, f.Rule, f.Version) }).Style(kit.TextCaption, single, s.Grow(1))
+			ui.Text(func() string {
+				if r := m.related.Get(); r != nil {
+					return r.title
+				}
+				f := m.reference.Get()
+				return cmp.Or(f.Route, f.Rule, f.Version)
+			}).Style(kit.TextCaption, single, s.Grow(1))
 			button("重置", "connections-reset", func() { m.Show(traffic.Filter{}, "") })
 		})
 	})
