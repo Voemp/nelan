@@ -32,6 +32,7 @@ type autoReport struct {
 	round, total                     int
 	request                          *switchRequest
 	confirmed                        bool
+	previous                         *autoReport // only earlier rounds of this authorization
 }
 
 func (m *Model) saveReport(group string, report *autoReport) {
@@ -44,7 +45,8 @@ func (m *Model) recordRound(group string, report *autoReport) {
 	next := maps.Clone(m.samples.Peek())
 	for _, row := range report.rows {
 		if row.Samples > 0 {
-			next[row.Name] = sample{delay: row.Latency, at: report.at, target: report.target, reported: true, summary: row.summary()}
+			next[row.Name] = sample{delay: row.Latency, at: report.at, target: report.target, reported: true,
+				summary: row.summary(), insufficient: !row.Available}
 		}
 	}
 	m.samples.Set(next)
@@ -83,6 +85,7 @@ type autoSession struct {
 	dialog          *autoRequest
 	stage           *ui.Signal[autoStage]
 	progress        *ui.Signal[int]
+	older           *ui.Signal[int]
 	scope           *selectionScope
 	target, current string
 	round, total    int
@@ -176,7 +179,10 @@ func (a *autoSession) start() {
 	a.stage.Set(measuring)
 	ctx, cancel := context.WithTimeout(context.Background(), roundTimeout)
 	timer := a.window.After(roundTimeout, func() { a.finish(windowExpired) })
-	a.cancel = func() { timer(); cancel() }
+	a.cancel = func() {
+		timer()
+		cancel()
+	}
 	window, plan, target, delay := a.window, a.scope, a.target, a.Delay
 	go func() {
 		rows := plan.measure(ctx, target, delay, func(n int) {
@@ -214,6 +220,9 @@ func (a *autoSession) decide(rows []candidate) {
 	choice := a.scope.choose(now, previous, rows)
 	report := &autoReport{at: now, before: a.current, selected: choice.Name, reason: choice.Reason,
 		target: targetOrigin(a.target), policy: a.scope.policy, rows: rows, round: a.round, total: a.total}
+	if a.hasReport {
+		report.previous = a.reports.Peek()[group]
+	}
 	if choice.Name != "" && choice.Name != a.current {
 		if id, ok := a.data.Peek().find(group, choice.Name); ok {
 			report.request = a.requestSwitch(id, "自动选择 · "+choice.Reason)

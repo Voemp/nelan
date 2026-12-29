@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"nelan/internal/traffic"
 )
 
 // Scripted probes never contact a controller, resolver or remote service.
@@ -206,10 +208,51 @@ func TestAutoRepeatUsesActualSwitchTimeAndEndsAtApprovedCount(t *testing.T) {
 		w.HasText("停止自动选择") {
 		t.Fatal(w.selected, w.Texts())
 	}
+	w.click("上一轮")
+	w.box("保持当前线路 A")
+	if w.HasText("撤销切换") || !w.HasText("切换未满一分钟") {
+		t.Fatal("old result offered an unrelated undo", w.Texts())
+	}
+	w.click("上一轮")
+	w.box("内核已确认 Auto → A")
+	if w.HasText("撤销切换") || !w.HasText("第 1/3 轮") {
+		t.Fatal("old confirmed result offered an unrelated undo", w.Texts())
+	}
+	w.click("下一轮")
+	w.click("下一轮")
 	w.click("撤销切换")
 	w.report("Work", "A")
 	if !slices.Equal(w.selected, []string{"Work/A", "Work/B", "Work/A"}) {
 		t.Fatal(w.selected)
+	}
+}
+
+func TestAutoInsufficientSuccessIsNotRankedAsFast(t *testing.T) {
+	var count int
+	w := mount(t, document(t, fixture), snapshot(), func(o *Options) {
+		o.Delay = func(_ context.Context, name, _ string, _ bool) (map[string]time.Duration, error) {
+			count++
+			if count == 1 {
+				return map[string]time.Duration{name: time.Millisecond}, nil
+			}
+			return nil, errors.New("private details")
+		}
+	})
+	w.click("自动选择Work线路")
+	w.fill("自动选择测试目标", testTarget)
+	w.fill("固定节点", "B")
+	w.click("核对候选")
+	w.click("确认并自动选择")
+	w.awaitText("没有可用候选，未切换")
+	w.click("关闭")
+	w.click("查看Work · B详情")
+	w.box("样本不足")
+	if !w.HasText("失败 2/3 · 抖动 未知") || w.HasText("1 ms · 选路") || len(w.selected) != 0 {
+		t.Fatal(w.Texts())
+	}
+	w.click("文件顺序")
+	if w.box("Work · A").Y > w.box("Work · B").Y || w.box("Work · A").X >= w.box("Work · B").X {
+		t.Fatal("a single success ranked above measured nodes", w.Texts())
 	}
 }
 
@@ -341,4 +384,58 @@ func TestAutoRecheckOnApprovalAndNoFallbackOnProbeFailure(t *testing.T) {
 	if len(w.selected) != 0 || w.HasText("private controller") || w.HasText("/check") || !w.HasText("未放宽限制") {
 		t.Fatal(w.selected, w.Texts())
 	}
+}
+
+func TestAutoSynchronousControllerSnapshotAndRevisionReset(t *testing.T) {
+	probes := &measured{ms: map[string]int{"A": 12}}
+	var w *workspace
+	w = mount(t, document(t, fixture), snapshot(), func(o *Options) {
+		o.Delay = probes.delay
+		o.Select = func(group, node string) {
+			next := maps.Clone(w.live.Peek())
+			g := next[group]
+			g.Now = node
+			next[group] = g
+			w.live.Set(next)
+			w.selected = append(w.selected, group+"/"+node)
+		}
+	})
+	w.reviewSelection(false)
+	w.click("确认并自动选择")
+	w.awaitText("内核已确认 Auto → A")
+	if !slices.Equal(w.selected, []string{"Work/A"}) || w.model.pending.Peek() != nil {
+		t.Fatal(w.selected, w.Texts())
+	}
+	w.doc.Set(document(t, fixture+"# next\n"))
+	w.Advance(time.Second)
+	if !w.HasText("暂无选路记录") || w.HasText("内核已确认") || w.HasText("撤销切换") ||
+		len(w.model.reports.Peek()) != 0 || len(w.model.samples.Peek()) != 0 {
+		t.Fatal("evidence crossed revisions", w.Texts())
+	}
+}
+
+func TestAutoMissingAndEmptyControllerEvidence(t *testing.T) {
+	w, probes := mountMeasured(t)
+	w.records.Set(nil)
+	w.live.Set(nil)
+	w.Advance(time.Second)
+	w.box("活跃连接未知")
+	w.box("等待内核成员")
+	w.ClickAt(w.box("自动选择Work线路").Center())
+	w.records.Set([]traffic.Record{})
+	next := snapshot()
+	g := next["Work"]
+	g.Now, g.All = "", []string{}
+	next["Work"] = g
+	w.live.Set(next)
+	w.Advance(time.Second)
+	w.box("0 条活跃连接")
+	w.box("暂无运行时成员")
+	w.click("查看Work策略")
+	w.ClickAt(w.box("自动选择").Center())
+	w.Advance(time.Second)
+	if !w.HasText("内核暂无运行时成员") || w.HasText("核对候选") || w.HasText("活跃连接未知") || len(w.selected) != 0 {
+		t.Fatal(w.Texts())
+	}
+	probes.check(t, nil)
 }

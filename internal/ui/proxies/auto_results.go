@@ -119,6 +119,17 @@ func (r *autoReport) outcome(pending *switchRequest) string {
 	return "未确认切换到 " + r.selected
 }
 
+func (a *autoSession) report() *autoReport {
+	r := a.reports.Get()[a.dialog.group]
+	if !a.dialog.history && !a.hasReport {
+		return nil
+	}
+	for i := a.older.Get(); r != nil && i > 0; i-- {
+		r = r.previous
+	}
+	return r
+}
+
 func (a *autoSession) results(stage autoStage) {
 	if a.message != "" {
 		ui.Text(a.message).Style(kit.TextBody, s.Width(s.Fill), s.TextColor(kit.Tokens.Warning))
@@ -127,13 +138,7 @@ func (a *autoSession) results(stage autoStage) {
 		ui.Text(fmt.Sprintf("%d 秒后开始下一轮，离开前台即停止。", repeatInterval/time.Second)).
 			Style(kit.TextBody, s.Width(s.Fill))
 	}
-	ui.DynamicOn(func() *autoReport {
-		r := a.reports.Get()[a.dialog.group]
-		if !a.dialog.history && !a.hasReport {
-			return nil
-		}
-		return r
-	}, func(r *autoReport) {
+	ui.DynamicOn(a.report, func(r *autoReport) {
 		if r == nil {
 			if a.message == "" {
 				ui.Text("本次配置暂无选路记录。").Style(kit.TextMuted)
@@ -155,7 +160,17 @@ func (a *autoSession) results(stage autoStage) {
 func (a *autoSession) actions(stage autoStage) {
 	ui.Row().Style(autoBar).Children(func() {
 		if stage == complete {
-			a.undoAction(a.dialog.group, false)
+			ui.Show(func() bool { r := a.report(); return r != nil && (r.previous != nil || a.older.Get() > 0) }, func() {
+				small("上一轮", func() { a.older.Set(a.older.Peek() + 1) }).
+					Disabled(func() bool { r := a.report(); return r == nil || r.previous == nil })
+				small("下一轮", func() { a.older.Set(a.older.Peek() - 1) }).
+					Disabled(func() bool { return a.older.Get() == 0 })
+				ui.Box().Style(flex)
+			})
+			ui.Show(func() bool {
+				r := a.report()
+				return r != nil && r.confirmed && r.request != nil && r.request == a.latest.Get()[a.dialog.group].request
+			}, func() { a.undoAction(a.dialog.group, false) })
 			kit.Button("关闭", kit.WithOnClick(a.close))
 			return
 		}

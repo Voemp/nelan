@@ -258,8 +258,14 @@ func (m *Model) Page() {
 		if !m.Running() {
 			return nil
 		}
-		return activeCounts(m.Records())
-	}, maps.Equal)
+		records := m.Records()
+		if records == nil {
+			return nil
+		}
+		return activeCounts(records)
+	}, func(a, b map[string]int) bool {
+		return (a == nil) == (b == nil) && maps.Equal(a, b)
+	})
 	p.chosen = ui.NewMemo(func() item {
 		id := m.inspected.Get()
 		if id == nil {
@@ -470,8 +476,10 @@ func (p *page) header(name string, handle ui.ListRow) {
 					if !p.Running() {
 						return "内核未运行"
 					}
-					if len(p.group(name).items) == 0 {
+					if members := p.data.Get().live[name].All; members == nil {
 						return "等待内核成员"
+					} else if len(members) == 0 {
+						return "暂无运行时成员"
 					}
 					return "未报告选择"
 				}).Style(kit.TextCaption, clip, s.Grow(1), s.When(func() bool { return current() != "" }, s.TextColor(kit.Tokens.AccentFg))).Tooltip(current)
@@ -497,7 +505,12 @@ func (p *page) header(name string, handle ui.ListRow) {
 }
 
 func (p *page) connections(name string) {
-	label := func() string { return fmt.Sprintf("%d 条活跃连接", p.counts.Get()[name]) }
+	label := func() string {
+		if p.counts.Get() == nil {
+			return "活跃连接未知"
+		}
+		return fmt.Sprintf("%d 条活跃连接", p.counts.Get()[name])
+	}
 	if p.Connections == nil {
 		ui.Text(label).Style(kit.TextCaption)
 		return

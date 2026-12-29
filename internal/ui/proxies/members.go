@@ -154,6 +154,9 @@ func (p *page) details() {
 					if group.All == nil {
 						return "文件成员 · 内核未确认  " + g.candidates("", false) + source(g)
 					}
+					if len(group.All) == 0 {
+						return "内核暂无运行时成员" + source(g)
+					}
 					return "内核其他候选  " + g.candidates(group.Now, true) + source(g)
 				})
 				change := func() string {

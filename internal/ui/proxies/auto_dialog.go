@@ -63,7 +63,7 @@ func (p *page) autoDialog(req *autoRequest, panel ui.Element) {
 		initial = complete
 	}
 	a := &autoSession{page: p, window: ui.Current(), dialog: req,
-		stage: ui.NewSignal(initial), progress: ui.NewSignal(0)}
+		stage: ui.NewSignal(initial), progress: ui.NewSignal(0), older: ui.NewSignal(0)}
 	f := ui.Untrack(p.conditions)
 	draft := autoDraft{
 		address: ui.NewSignal(""), region: ui.NewSignal(f.region), carrier: ui.NewSignal(f.carrier),
@@ -175,7 +175,7 @@ func (a *autoSession) form(d autoDraft) {
 			})
 			ui.Text("中转依据文件中的 dialer-proxy 声明。节点未指定中转与本机直连目标不同。").
 				Style(kit.TextCaption, s.Width(s.Fill))
-			kit.Checkbox(d.repeat, "连续 3 轮，每轮结束后间隔 30 秒", "proxies-repeat")
+			kit.Checkbox(d.repeat, fmt.Sprintf("连续 %d 轮，每轮结束后间隔 %.0f 秒", repeatRounds, repeatInterval.Seconds()), "proxies-repeat")
 		})
 	})
 	ui.Text(func() string {

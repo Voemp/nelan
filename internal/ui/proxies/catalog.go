@@ -334,6 +334,9 @@ func (g *section) candidates(except string, running bool) string {
 		}
 	}
 	if count == 0 {
+		if except == "" {
+			return "暂无成员"
+		}
 		return "无其他成员"
 	}
 	if count > len(names) {

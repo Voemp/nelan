@@ -20,15 +20,19 @@ import (
 var gauge = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 19a10 10 0 1 1 18 0M12 14l5-6"/><circle cx="12" cy="14" r="1.5"/></svg>`))
 
 type sample struct {
-	delay    time.Duration
-	at       time.Time
-	target   string
-	reported bool
-	summary  string // non-empty for a multi-sample selection window
+	delay        time.Duration
+	at           time.Time
+	target       string
+	reported     bool
+	summary      string // non-empty for a multi-sample selection window
+	insufficient bool
 }
 
 func (p *page) latency(name string) time.Duration {
 	if v, ok := p.samples.Get()[name]; ok {
+		if v.insufficient {
+			return 0
+		}
 		return v.delay
 	}
 	return time.Duration(p.data.Get().live[name].Delay) * time.Millisecond
@@ -41,6 +45,8 @@ func (p *page) delayText(name string) string {
 			return "未返回"
 		case v.delay <= 0:
 			return "未成功"
+		case v.insufficient:
+			return "样本不足"
 		case v.summary != "":
 			return fmt.Sprintf("%d ms · 选路", v.delay.Round(time.Millisecond).Milliseconds())
 		default:
