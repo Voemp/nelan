@@ -134,6 +134,23 @@ func TestSeparateReadOnlyExportsAndPersistentScope(t *testing.T) {
 	}
 }
 
+func TestUnavailableExportsAreNotAdvertisedOrServed(t *testing.T) {
+	n := newLoopNet()
+	a := n.start(t, "A", Options{})
+	b := n.start(t, "B", Options{})
+	must(t, a.SetPermissions("B", Permissions{Config: true, Diagnostics: true}))
+	exit, err := b.Probe(t.Context(), "A")
+	must(t, err)
+	if exit.Permissions.Config || exit.Permissions.Diagnostics {
+		t.Fatal("advertised a missing export provider")
+	}
+	for _, fetch := range []func(context.Context, string) ([]byte, error){b.DownloadConfig, b.Diagnostics} {
+		if data, err := fetch(t.Context(), "A"); len(data) != 0 || !errors.Is(err, ErrDenied) {
+			t.Fatal("missing provider was not denied", err)
+		}
+	}
+}
+
 func TestRevocationCancelsPendingRequests(t *testing.T) {
 	n, h := newLoopNet(), newEcho(t)
 	started := make(chan struct{})

@@ -92,6 +92,8 @@ func (s *Service) handle(live *session, client net.Conn) {
 	case opStatus:
 		s.mu.Lock()
 		result.Permissions = s.grants.forPeer(f.owner, id)
+		result.Permissions.Config = result.Permissions.Config && s.opts.Config != nil
+		result.Permissions.Diagnostics = result.Permissions.Diagnostics && s.opts.Diagnostics != nil
 		if result.Permissions.Exit {
 			result.Sharing = s.state.Sharing
 			result.Ready = result.Sharing && s.state.HostReady

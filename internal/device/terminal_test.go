@@ -141,6 +141,41 @@ func TestExplicitDirectSurvivesReconnectAndFailedChangesRollBack(t *testing.T) {
 	}
 }
 
+func TestChangingHostsPreservesTakeoverAndRetiresOldStreams(t *testing.T) {
+	n, first, second := newLoopNet(), newEcho(t), newEcho(t)
+	a := n.start(t, "A", first.Options)
+	b := n.start(t, "B", Options{})
+	c := n.start(t, "C", second.Options)
+	must(t, a.SetSharing(true))
+	must(t, c.SetSharing(true))
+	must(t, a.SetPermissions("B", Permissions{Exit: true}))
+	var applied []bool
+	apply := func(_ context.Context, remote bool) error {
+		applied = append(applied, remote)
+		return nil
+	}
+	must(t, b.UseRemote(t.Context(), "A", apply))
+	old, err := b.DialContext(t.Context(), "tcp", "first.test:443")
+	must(t, err)
+	defer old.Close()
+	if err := b.UseRemote(t.Context(), "C", apply); !errors.Is(err, ErrDenied) {
+		t.Fatal("switched to unauthorized host", err)
+	}
+	transferred(t, old)
+	must(t, c.SetPermissions("B", Permissions{Exit: true}))
+	must(t, b.UseRemote(t.Context(), "C", apply))
+	expectClosed(t, old)
+	current, err := b.DialContext(t.Context(), "tcp", "second.test:443")
+	must(t, err)
+	defer current.Close()
+	transferred(t, current)
+	if len(applied) != 1 || !applied[0] || b.Snapshot().Exit.ID != "C" {
+		t.Fatalf("unexpected system changes %v", applied)
+	}
+	first.expect(t, []string{"first.test:443"}, nil)
+	second.expect(t, []string{"second.test:443"}, nil)
+}
+
 func TestTargetErrorsAndCallerCancellationDoNotMarkHostDown(t *testing.T) {
 	n := newLoopNet()
 	a := n.start(t, "A", newEcho(t).Options)
