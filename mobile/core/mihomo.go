@@ -202,13 +202,7 @@ func (c *configuration) snapshot() Response {
 		out.Groups[i].All = slices.Clone(g.All)
 		out.Groups[i].Now = c.Proxies[g.Name].Adapter().(outboundgroup.ProxyGroup).Now()
 	}
-	out.Rules = slices.Clone(out.Rules)
-	for i, r := range c.Rules {
-		out.Rules[i].Hits = r.(C.RuleWrapper).HitCount()
-	}
 	mgr := statistic.DefaultManager
-	out.UploadTotal, out.DownloadTotal = mgr.Total()
-	out.UploadRate, out.DownloadRate = mgr.Now()
 	mgr.Range(func(t statistic.Tracker) bool {
 		info := t.Info()
 		m := info.Metadata
@@ -233,5 +227,13 @@ func (c *configuration) snapshot() Response {
 		out.Connections = append(out.Connections, entry)
 		return true
 	})
+	// Upstream publishes matches and aggregate byte counts before updating
+	// each tracker. Sample the totals last so they include the observed rows.
+	out.Rules = slices.Clone(out.Rules)
+	for i, r := range c.Rules {
+		out.Rules[i].Hits = r.(C.RuleWrapper).HitCount()
+	}
+	out.UploadTotal, out.DownloadTotal = mgr.Total()
+	out.UploadRate, out.DownloadRate = mgr.Now()
 	return out
 }
