@@ -64,6 +64,7 @@ type clientView struct {
 	state                           *ui.Signal[*client.State]
 	doc                             *ui.Signal[*profile.Document]
 	mesh                            *ui.Signal[device.Snapshot]
+	deviceReveal                    *ui.Signal[string]
 	access                          *ui.Signal[access.Status]
 	enabled                         *ui.Signal[bool]
 	working                         *ui.Signal[string]
@@ -115,7 +116,8 @@ func newClientView(w *workspace) *clientView {
 	v := &clientView{
 		ClientOptions: o, w: w, c: c, state: ui.NewSignal(s), doc: ui.NewSignal(s.Document),
 		mesh: ui.NewSignalFunc(mesh, nil), enabled: ui.NewSignal(enabled), access: ui.NewSignal(status),
-		working: ui.NewSignal("正在检查启动状态"), width: ui.NewSignal(float32(cmp.Or(initial.Sidebar, 248))), theme: ui.NewSignal(initial.Theme),
+		deviceReveal: ui.NewSignal(""),
+		working:      ui.NewSignal("正在检查启动状态"), width: ui.NewSignal(float32(cmp.Or(initial.Sidebar, 248))), theme: ui.NewSignal(initial.Theme),
 		applied: ui.NewSignal(false), question: ui.NewSignal[*question](nil), search: ui.NewSignal(false), query: ui.NewSignal(""),
 		chosen: ui.NewSignal(""), diagram: ui.NewSignal(topology.ViewSimple), review: ui.NewSignal[*client.Review](nil),
 		history: make(map[string]*client.Index), favorites: ui.NewSignalFunc[[]policy.Favorite](nil, nil),

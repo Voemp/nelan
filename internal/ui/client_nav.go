@@ -280,6 +280,7 @@ func (v *clientView) showPeer(id string) {
 		kit.ToastInfo(v.c, "设备已不在当前组网中，未切换选择")
 		return
 	}
+	v.deviceReveal.Set(id)
 	v.navigate(PageDevices)
 }
 

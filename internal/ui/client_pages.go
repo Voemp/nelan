@@ -170,7 +170,7 @@ func (v *clientView) devicesPage() {
 		kit.EmptyState(kit.IconDevices, "设备服务不可用", cmp.Or(v.DeviceError, "请检查本机存储与授权状态。"), nil)
 		return
 	}
-	devices.Page(devices.Options{Service: v.Mesh, TerminalRecovery: recovering, Takeover: func(ctx context.Context, on bool) error {
+	devices.Page(devices.Options{Service: v.Mesh, Reveal: v.deviceReveal, TerminalRecovery: recovering, Takeover: func(ctx context.Context, on bool) error {
 		if v.Takeover == nil {
 			return device.ErrTakeover
 		}

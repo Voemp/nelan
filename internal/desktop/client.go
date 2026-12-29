@@ -36,7 +36,7 @@ func clientTrayText(c *workspace.ClientOptions) string {
 	return trayConnection(c.Manager.State(), c.Mesh)
 }
 
-func trayConnection(s *client.State, mesh *device.Service) string {
+func trayConnection(s *client.State, mesh interface{ Snapshot() device.Snapshot }) string {
 	switch {
 	case s.TerminalRecovery != 0:
 		return "nelan · 系统代理待恢复"

@@ -32,7 +32,7 @@ func mountSearch(t *testing.T, raw string) (*clientTester, *clientView) {
 		ws.ctx, ws.sidebarCollapsed = t.Context(), ui.NewSignal(true)
 		v = &clientView{w: ws, c: ui.Current(), query: ui.NewSignal(""), search: ui.NewSignal(false),
 			question: ui.NewSignal[*question](nil), chosen: ui.NewSignal(""), field: ui.NewSignal(0),
-			doc: ui.NewSignal(doc), mesh: ui.NewSignalFunc(device.Snapshot{}, nil),
+			doc: ui.NewSignal(doc), mesh: ui.NewSignalFunc(device.Snapshot{}, nil), deviceReveal: ui.NewSignal(""),
 			state: ui.NewSignal(&client.State{Document: doc, Index: client.NewIndex(doc)})}
 		v.list = connections.New(connections.Options{Records: v.records, Selected: v.chosen})
 		v.editor = editor.New(editor.Options{Current: func() string { return string(v.raw()) }, Expand: v.expandEditor})
@@ -203,8 +203,19 @@ func TestGlobalSearchDistinguishesPeersAndRejectsExpiredID(t *testing.T) {
 	w.Advance(48 * time.Millisecond)
 	w.Key(0, ui.KeyEnter)
 	w.Advance(240 * time.Millisecond)
-	if v.w.activePage.Peek() != PageDevices || v.search.Peek() {
+	if v.w.activePage.Peek() != PageDevices || v.search.Peek() || v.deviceReveal.Peek() != b.ID {
 		t.Fatal("address search did not open the current device result")
+	}
+}
+
+func TestDeviceResultRevealsExactPeerAcrossPageMounts(t *testing.T) {
+	st := terminalPeers(device.Independent)
+	st.Peers = append(st.Peers, device.Peer{Node: device.Node{ID: "different", Name: st.Peers[0].Name, Online: true, IP: netip.MustParseAddr("127.0.0.4")}})
+	w, _ := mountDeviceClient(t, new(workspaceProxy), st)
+	for _, addr := range []string{"127.0.0.4", "127.0.0.1", "127.0.0.4"} {
+		w.searchFor(addr)
+		w.Key(0, ui.KeyEnter)
+		w.await("按地址定位同名设备", func() bool { return w.has("复制组网地址 " + addr) })
 	}
 }
 
