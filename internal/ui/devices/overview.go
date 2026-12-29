@@ -42,7 +42,8 @@ func (p *page) overview() {
 				})
 			}, func() {
 				ui.Show(func() bool { return p.state.Get().Mode == device.Remote && !p.state.Get().Blocked }, func() {
-					kit.Button("切换到本地直连", kit.WithSize(kit.SizeSM), kit.WithDisabled(p.busy), kit.WithOnClick(p.direct))
+					kit.Button("切换到本地直连", kit.WithSize(kit.SizeSM),
+						kit.WithDisabled(func() bool { return p.busy.Get() || p.Takeover == nil }), kit.WithOnClick(p.direct))
 				}, func() {
 					ui.Text("代理终端  ·  无需本机 YAML").Style(kit.TextMuted)
 				})
@@ -114,7 +115,13 @@ func (p *page) diagram() diagram {
 				v.link, v.detail, v.access, v.paused = "出口不可用", "转发已暂停", "未转发", true
 				return v
 			}
-			v.active, v.link, v.detail = true, "组网已连通", "经 A 转发"
+			v.active, v.link, v.detail = true, "组网已连通", "可经 A 转发"
+			for _, e := range st.Forwarded {
+				if e.HostID == st.Exit.ID && e.TerminalID == st.Self.ID && !e.Closed {
+					v.detail = "经 A 转发"
+					break
+				}
+			}
 			if st.Exit.Latency > 0 {
 				v.link = fmt.Sprintf("组网 · %d ms", max(1, st.Exit.Latency.Round(time.Millisecond).Milliseconds()))
 			}

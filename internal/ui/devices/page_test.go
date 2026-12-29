@@ -47,6 +47,8 @@ func (f *fakeController) Snapshot() device.Snapshot {
 	defer f.mu.Unlock()
 	st := f.state
 	st.Peers = slices.Clone(st.Peers)
+	st.Hosted = slices.Clone(st.Hosted)
+	st.Forwarded = slices.Clone(st.Forwarded)
 	return st
 }
 

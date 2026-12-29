@@ -149,9 +149,9 @@ var permissions = []permission{
 		"允许下载完整 YAML，其中可能含节点认证信息和订阅地址。此操作不会共享本机的组网和安全接入凭据。",
 		"将阻止此设备再次下载配置。已下载的副本无法收回。", false,
 		func(g *device.Permissions) *bool { return &g.Config }},
-	{"查看诊断", "诊断查看", "仅共享本机允许的脱敏结果，不授予管理权限。",
-		"此设备可主动获取本机允许共享的诊断结果，无法发起新的测试或读取请求正文。",
-		"此设备将无法再获取诊断结果。", false,
+	{"查看诊断", "诊断查看", "允许查看本设备会话的规则类型、端口、连接标识及获准共享的诊断结果。",
+		"此设备可查看自己会话的规则类型、回环端口、连接标识及本机允许共享的脱敏诊断结果。无法查看其他设备的会话或请求正文。",
+		"此设备将无法再获取诊断详情。已授权的出口和基本回程信息仍可使用。", false,
 		func(g *device.Permissions) *bool { return &g.Diagnostics }},
 }
 
@@ -176,6 +176,7 @@ func (p *page) permissions() {
 				"", "devices-grant-"+g.label, kit.WithAriaLabel("授权"+g.label))
 		})
 	}
+	p.sessionEvidence(true)
 }
 
 func (p *page) selectedExit() device.Exit {
@@ -196,51 +197,51 @@ func (p *page) selectedExit() device.Exit {
 func (p *page) terminalDetails() {
 	ui.Box().Style(hairline)
 	ui.Column().Style(s.Width(s.Fill), s.PaddingY(14), s.Gap(12), s.NoShrink(true)).Children(func() {
-		ui.Text(func() string {
-			st, peer, exit := p.state.Get(), p.chosen.Get(), p.selectedExit()
-			switch {
-			case !peer.Online:
-				return "设备离线。"
-			case st.Mode == device.Remote && peer.ID == st.Exit.ID:
-				if st.Blocked {
-					return "本机仍在接管，等待出口恢复。"
+		ui.Row().Style(row, s.Wrap(true), s.Justify(s.SpaceBetween)).Children(func() {
+			ui.Text(func() string {
+				st, peer, exit := p.state.Get(), p.chosen.Get(), p.selectedExit()
+				switch {
+				case !peer.Online:
+					return "设备离线。"
+				case st.Mode == device.Remote && peer.ID == st.Exit.ID:
+					if st.Blocked {
+						return "本机仍在接管，等待出口恢复。"
+					}
+					return "正在使用此出口。订阅、分流和节点均由主机管理。"
+				case exit.ID == "":
+					return "检查此设备是否允许本机使用出口、下载配置或查看诊断。"
+				case !exit.Permissions.Exit:
+					return "未获出口授权。请在主机上单独授权本机。"
+				case !exit.Sharing || !exit.Ready:
+					return "主机当前未共享出口或代理服务不可用。"
+				default:
+					return "已获出口授权，可以选择这台主机。"
 				}
-				return "正在使用此出口。订阅、分流和节点均由主机管理。"
-			case exit.ID == "":
-				return "检查此设备是否允许本机使用出口、下载配置或查看诊断。"
-			case !exit.Permissions.Exit:
-				return "未获出口授权。请在主机上单独授权本机。"
-			case !exit.Sharing || !exit.Ready:
-				return "主机当前未共享出口或代理服务不可用。"
-			default:
-				return "已获出口授权，可以选择这台主机。"
-			}
-		}).Style(kit.TextBody)
-		ui.Row().Style(row, s.Wrap(true)).Children(func() {
-			ui.Show(func() bool { return p.chosen.Get().ID != p.state.Get().Exit.ID }, func() {
-				kit.Button("检查授权", kit.WithIcon(kit.IconRefresh), kit.WithSize(kit.SizeSM),
-					kit.WithDisabled(func() bool { return p.busy.Get() || !p.chosen.Get().Online }), kit.WithOnClick(p.inspect))
-				kit.Button("使用此出口", kit.WithVariant(kit.ButtonSoftAccent), kit.WithSize(kit.SizeSM),
-					kit.WithDisabled(func() bool { return p.busy.Get() || !p.chosen.Get().Online || p.Takeover == nil }),
-					kit.WithOnClick(p.useRemote))
-			}, func() {
-				ui.Show(func() bool { return !p.state.Get().Blocked }, func() {
-					kit.Button("检查 A 状态", kit.WithSize(kit.SizeSM), kit.WithDisabled(p.busy), kit.WithOnClick(p.check))
+			}).Style(kit.TextBody, s.MaxWidth(s.Fill))
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MaxWidth(s.Fill), s.Wrap(true)).Children(func() {
+				ui.Show(func() bool { return p.chosen.Get().ID != p.state.Get().Exit.ID }, func() {
+					kit.Button("检查授权", kit.WithIcon(kit.IconRefresh), kit.WithSize(kit.SizeSM),
+						kit.WithDisabled(func() bool { return p.busy.Get() || !p.chosen.Get().Online }), kit.WithOnClick(p.inspect))
+					kit.Button("使用此出口", kit.WithVariant(kit.ButtonSoftAccent), kit.WithSize(kit.SizeSM),
+						kit.WithDisabled(func() bool { return p.busy.Get() || !p.chosen.Get().Online || p.Takeover == nil }),
+						kit.WithOnClick(p.useRemote))
+				}, func() {
+					ui.Show(func() bool { return !p.state.Get().Blocked }, func() {
+						kit.Button("检查 A 状态", kit.WithSize(kit.SizeSM), kit.WithDisabled(p.busy), kit.WithOnClick(p.check))
+					})
+				})
+				ui.Show(func() bool { return p.selectedExit().Permissions.Config && p.OnConfig != nil }, func() {
+					kit.Button("下载配置", kit.WithIcon(kit.IconDownload), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.busy),
+						kit.WithOnClick(func() { p.download(true) }))
+				})
+				ui.Show(func() bool { return p.selectedExit().Permissions.Diagnostics && p.OnDiagnostics != nil }, func() {
+					kit.Button("查看诊断", kit.WithIcon(kit.IconLogs), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.busy),
+						kit.WithOnClick(func() { p.download(false) }))
 				})
 			})
-			ui.Show(func() bool { return p.selectedExit().Permissions.Config && p.OnConfig != nil }, func() {
-				kit.Button("下载配置", kit.WithIcon(kit.IconDownload), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.busy),
-					kit.WithOnClick(func() { p.download(true) }))
-			})
-			ui.Show(func() bool { return p.selectedExit().Permissions.Diagnostics && p.OnDiagnostics != nil }, func() {
-				kit.Button("查看诊断", kit.WithIcon(kit.IconLogs), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.busy),
-					kit.WithOnClick(func() { p.download(false) }))
-			})
 		})
+		p.sessionEvidence(false)
 		ui.Text("系统代理仅覆盖遵循代理设置的应用的 TCP 请求。本机无需保存远程 YAML 或节点凭据。").Style(kit.TextCaption)
-		ui.Show(func() bool { return p.state.Get().Mode == device.Remote }, func() {
-			ui.Text("主机规则中的「直连」指由 A 直连，终端切换到本地直连后才会从本机网络访问。").Style(kit.TextCaption)
-		})
 		if p.Takeover == nil {
 			ui.Text("当前环境未提供系统代理接管。").Style(kit.TextCaption, s.TextColor(kit.Tokens.Warning))
 		}
