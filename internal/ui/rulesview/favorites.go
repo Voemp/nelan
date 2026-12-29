@@ -25,7 +25,7 @@ func (v *view) saveFavorite() {
 		v.notice.Set(err.Error())
 		return
 	}
-	v.form.applied.Set(q)
+	v.form.use(q)
 	v.persist(next, "已收藏 "+q.Address()+" → "+f.Expected)
 }
 

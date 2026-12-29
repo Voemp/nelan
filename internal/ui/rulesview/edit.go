@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -158,7 +159,7 @@ func (v *view) work(job func() (func(), error)) {
 }
 
 func (v *view) preview(title string, build func() ([]byte, error)) {
-	if v.opts.Preview == nil || !v.current() {
+	if v.opts.Preview == nil || !v.canPreview() {
 		return
 	}
 	list := v.favs.Peek()
@@ -177,7 +178,7 @@ func (v *view) preview(title string, build func() ([]byte, error)) {
 		}
 		impacts := policy.CompareWith(before, after, list, choices)
 		return func() {
-			if !v.current() {
+			if !v.canPreview() {
 				return
 			}
 			v.edit.Set(editRequest{})
@@ -185,4 +186,15 @@ func (v *view) preview(title string, build func() ([]byte, error)) {
 			v.opts.Preview(title, data)
 		}, nil
 	})
+}
+
+func (v *view) canPreview() bool {
+	if !v.current() {
+		return false
+	}
+	if v.opts.Choices != nil && !maps.Equal(v.choices, v.opts.Choices()) {
+		v.notice.Set("组内选择已变化，请重新读取后再预览")
+		return false
+	}
+	return true
 }

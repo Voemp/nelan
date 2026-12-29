@@ -18,6 +18,7 @@ type form struct {
 	target, network, expected *ui.Signal[string]
 	extra, applied            *ui.Signal[policy.Query]
 	more                      *ui.Signal[bool]
+	dirty                     *ui.Memo[bool]
 }
 
 func newForm(opts Options) *form {
@@ -26,8 +27,21 @@ func newForm(opts Options) *form {
 	if q == (policy.Query{}) {
 		network = "TCP"
 	}
-	return &form{target: ui.NewSignal(q.Address()), network: ui.NewSignal(network), expected: ui.NewSignal(opts.Expected),
+	f := &form{target: ui.NewSignal(q.Address()), network: ui.NewSignal(network), expected: ui.NewSignal(opts.Expected),
 		extra: ui.NewSignal(metadata(q)), applied: ui.NewSignal(q), more: ui.NewSignal(false)}
+	f.dirty = ui.NewMemo(func() bool {
+		applied := f.applied.Get()
+		return applied != (policy.Query{}) && (f.target.Get() != applied.Address() || f.network.Get() != strings.ToUpper(applied.Network) || f.extra.Get() != metadata(applied))
+	})
+	ui.Watch(f.target.Get, func(target, _ string) {
+		// Never silently reuse a historical DNS answer for a different host.
+		old, extra := f.applied.Peek(), f.extra.Peek()
+		if old.Host != "" && old.IP != "" && extra.IP == old.IP && target != old.Address() {
+			extra.IP = ""
+			f.extra.Set(extra)
+		}
+	})
+	return f
 }
 
 func metadata(q policy.Query) policy.Query {
@@ -74,6 +88,9 @@ type prediction struct {
 func (v *view) request() request { return request{v.form.applied.Get(), v.form.expected.Get()} }
 
 func (v *view) diagnosis() *policy.Diagnosis {
+	if v.form.dirty.Get() {
+		return nil
+	}
 	if r := v.analysis.Get(); r != nil && r.request == v.request() {
 		return r.diagnosis
 	}
@@ -87,7 +104,7 @@ func (v *view) run() {
 		return
 	}
 	v.notice.Set("")
-	v.form.applied.Set(q)
+	v.form.use(q)
 	v.search.Set("")
 	v.tab.Set("rules")
 	if pred := v.analysis.Peek(); pred != nil && pred.query == q && pred.diagnosis != nil {
@@ -127,11 +144,19 @@ func (v *view) queryBar() {
 			}))
 		button("收藏目标", "rules-save-favorite", kit.ButtonSecondary, v.saveFavorite, kit.WithDisabled(func() bool { return v.busy.Get() || v.favoriteErr != nil }))
 	})
-	kit.Modal(f.more, 540, v.conditions, kit.WithModalTitle("补充匹配条件"))
+	kit.Modal(f.more, 540, v.conditions, kit.WithModalTitle("补充匹配条件"),
+		kit.WithModalStyle(style.Padding(18), style.Gap(9), style.MaxHeight(style.Fill), style.Overflow(style.Scroll)))
 }
 
 func (v *view) conditions(panel ui.Element) {
 	q := v.form.extra.Peek()
+	var uid, dscp string
+	if q.UID != 0 {
+		uid = strconv.FormatUint(uint64(q.UID), 10)
+	}
+	if q.HasDSCP {
+		dscp = strconv.Itoa(int(q.DSCP))
+	}
 	draft := []struct {
 		label, placeholder string
 		value              *ui.Signal[string]
@@ -144,6 +169,9 @@ func (v *view) conditions(panel ui.Element) {
 		{"入站类型", "如 HTTP 或 TUN", ui.NewSignal(q.InType)},
 		{"入站名称", "与配置中的名称一致", ui.NewSignal(q.InName)},
 		{"入站端口", "1 至 65535", ui.NewSignal(portText(q.InPort))},
+		{"进程 UID", "Linux 或 Android，可选", ui.NewSignal(uid)},
+		{"DSCP", "0 至 63，可选", ui.NewSignal(dscp)},
+		{"入站用户", "入站身份名称，可选", ui.NewSignal(q.InUser)},
 	}
 	warning := ui.NewSignal("")
 	panel.Children(func() {
@@ -151,7 +179,7 @@ func (v *view) conditions(panel ui.Element) {
 		ui.Text("空白项按未知处理。推演只读取已有信息，不发起网络请求。").Style(kit.TextMuted)
 		for i := 0; i < len(draft); i += 2 {
 			ui.Row().Style(row).Children(func() {
-				for _, field := range draft[i : i+2] {
+				for _, field := range draft[i:min(i+2, len(draft))] {
 					ui.Box().Style(flex, style.Width(0)).Children(func() {
 						kit.TextField(field.value, kit.WithLabel(field.label), kit.WithAriaLabel("填写"+field.label), kit.WithKey("rules-extra-"+field.label),
 							kit.WithPlaceholder(field.placeholder), kit.WithFullWidth(), kit.WithInputSize(kit.SizeSM))
@@ -190,6 +218,23 @@ func (v *view) conditions(panel ui.Element) {
 						return
 					}
 					*ptr = uint16(n)
+				}
+				q.UID, q.DSCP, q.HasDSCP, q.InUser = 0, 0, get(9) != "", get(10)
+				if get(8) != "" {
+					n, err := strconv.ParseUint(get(8), 10, 32)
+					if err != nil || n == 0 {
+						warning.Set("请输入大于 0 的进程 UID")
+						return
+					}
+					q.UID = uint32(n)
+				}
+				if q.HasDSCP {
+					n, err := strconv.ParseUint(get(9), 10, 6)
+					if err != nil {
+						warning.Set("DSCP 应为 0 至 63")
+						return
+					}
+					q.DSCP = uint8(n)
 				}
 				v.form.extra.Set(q)
 				v.form.more.Set(false)
@@ -257,7 +302,7 @@ func (v *view) result() {
 		if next == nil || next.diagnosis == nil || (prev != nil && prev.query == next.query) {
 			return
 		}
-		if prev == nil && v.focus != "" {
+		if prev == nil && v.focus != "" || ui.Untrack(v.form.dirty.Get) {
 			return
 		}
 		if v.tab.Peek() == "rules" && v.search.Peek() == "" {
@@ -267,6 +312,9 @@ func (v *view) result() {
 	ui.DynamicOn(v.diagnosis, func(d *policy.Diagnosis) {
 		if d == nil {
 			ui.Text(func() string {
+				if v.form.dirty.Get() {
+					return "推演条件已变化，请重新推演。"
+				}
 				if v.form.applied.Get() != (policy.Query{}) {
 					return "正在推演当前配置…"
 				}

@@ -109,6 +109,12 @@ func TestQueryConditionsAndUncertainTrace(t *testing.T) {
 	click(t, tt, "使用条件")
 	shown(t, tt, "端口应为")
 	input(t, tt, "填写源端口", "4250")
+	input(t, tt, "填写DSCP", "64")
+	click(t, tt, "使用条件")
+	shown(t, tt, "DSCP 应为")
+	input(t, tt, "填写DSCP", "0")
+	input(t, tt, "填写进程 UID", "2001")
+	input(t, tt, "填写入站用户", "example")
 	click(t, tt, "使用条件")
 	shown(t, tt, "第 1 条最先符合，选择 REJECT")
 	click(t, tt, "传输协议")
@@ -125,6 +131,35 @@ func TestQueryConditionsAndUncertainTrace(t *testing.T) {
 	if tt.HasText("第 4 条最先符合") {
 		t.Fatal("unknown provider became a deterministic fallback")
 	}
+}
+
+func TestChangedQueryAndChoiceDiscardOldAdvice(t *testing.T) {
+	q := preset
+	q.IP = "192.0.2.70"
+	choice := "DIRECT"
+	sent := 0
+	tt := tester(t, Options{Current: func() []byte { return []byte(config) }, Query: q, Expected: "开发",
+		Choices: func() map[string]string { return map[string]string{"开发": choice} },
+		Preview: func(string, []byte) { sent++ },
+	}, 780, 606)
+	shown(t, tt, "预览对调")
+	choice = "REJECT"
+	click(t, tt, "预览对调")
+	shown(t, tt, "组内选择已变化")
+	if sent != 0 {
+		t.Fatal("used stale runtime choices")
+	}
+	input(t, tt, "推演目标", "assets.example.org:443")
+	if tt.HasText("预览对调") || tt.HasText("当前推演  ·") || tt.HasText("已加条件") {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, "规则推演")
+	shown(t, tt, "当前推演  ·  assets.example.org:443")
+	click(t, tt, "更多条件")
+	if tt.HasText(q.IP) {
+		t.Fatal("reused DNS answer for another domain")
+	}
+	click(t, tt, "取消")
 }
 
 func TestFavoriteRoundTripAndReview(t *testing.T) {
