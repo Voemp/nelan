@@ -16,7 +16,7 @@ func summary(d *profile.Document) string {
 	if d == nil {
 		return "尚未导入配置"
 	}
-	return fmt.Sprintf("%d 个代理组 · %d 个节点 · %d 条规则", len(d.Groups), len(d.Proxies), len(d.Rules))
+	return fmt.Sprintf("%d 组 · %d 节点 · %d 条规则", len(d.Groups), len(d.Proxies), len(d.Rules))
 }
 
 func bytesText(n int64) string {

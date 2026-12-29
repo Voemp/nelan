@@ -315,3 +315,30 @@ func TestPhoneCommandCancellation(t *testing.T) {
 	p.FingerUp(el.Bounds.Center())
 	p.idle()
 }
+
+func TestPhoneFeedbackKeepsTouchTargetsStationary(t *testing.T) {
+	p := screen(t, "android", 320, 568, false, sampleYAML)
+	p.tap("导入 YAML")
+	p.tap("仅保存")
+	p.at("home")
+	p.v.say("已保存到本机，尚未连接", false)
+	p.capture("saved")
+	button, found := p.AccessByRole(ui.RoleButton, "连接")
+	if !found || button.Offscreen || button.Disabled {
+		t.Fatal("missing connect action")
+	}
+	center := button.Bounds.Center()
+	p.FingerDown(center)
+	p.Advance(300 * time.Millisecond) // Let the button's pressed scale settle.
+	held, found := p.AccessByRole(ui.RoleButton, "连接")
+	if !found || p.v.feedback.Peek().Text == "" {
+		t.Fatal("missing feedback before timeout")
+	}
+	p.Advance(5 * time.Second)
+	after, found := p.AccessByRole(ui.RoleButton, "连接")
+	if !found || held.Bounds != after.Bounds || p.v.feedback.Peek().Text != "" {
+		t.Fatal("touch target moved as the feedback expired", held.Bounds, after.Bounds)
+	}
+	p.FingerUp(center)
+	p.at("authorize")
+}

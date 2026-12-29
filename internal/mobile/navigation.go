@@ -74,19 +74,8 @@ func (v *phoneView) layout() {
 }
 
 func (v *phoneView) banners() {
-	ui.Show(v.working, func() {
-		ui.Row().Style(row, s.Padding(4, 12), s.Background(kit.Tokens.AccentSoft)).Children(func() {
-			ui.Text(v.busy).Role(ui.RoleStatus).Style(kit.TextSection, flex, s.TextColor(kit.Tokens.AccentFg))
-			button("取消", "cancel-task", kit.ButtonGhost, func() {
-				if v.cancel != nil {
-					v.cancel()
-				}
-			})
-		})
-	})
-	ui.Show(func() bool { return v.feedback.Get().Text != "" }, func() {
-		warning := func() bool { return v.feedback.Get().Warning }
-		ui.Row().Style(row, s.Padding(4, 10, 4, 16), s.Background(kit.Tokens.SuccessSoft), s.When(warning, s.Background(kit.Tokens.WarningSoft))).Children(func() {
+	ui.Show(func() bool { return v.feedback.Get().Warning && v.feedback.Get().Text != "" }, func() {
+		ui.Row().Style(row, s.Padding(4, 10, 4, 16), s.Background(kit.Tokens.WarningSoft)).Children(func() {
 			ui.Text(func() string { return v.feedback.Get().Text }).Role(ui.RoleStatus).Style(kit.TextBody, flex, s.MaxLines(4))
 			icon(kit.IconClose, "关闭提示", func() { v.say("", false) })
 		})
@@ -98,6 +87,54 @@ func (v *phoneView) banners() {
 				ui.Text(func() string { return v.notice.Get().Body }).Style(kit.TextBody)
 			})
 			button("检查出口", "peer-recovery", kit.ButtonSecondary, func() { v.notice.Set(device.Notification{}); v.tab("devices") })
+		})
+	})
+}
+
+// Keep the content stationary as an operation starts or its confirmation
+// expires. Persistent warnings keep a separate, explicitly dismissed row.
+func (v *phoneView) header(p, title string, main bool) {
+	ui.Row().Style(row, s.Height(50), s.Padding(5, 10), s.Gap(6)).Children(func() {
+		ui.Show(v.working, func() {
+			ui.Text(v.busy).Role(ui.RoleStatus).Style(kit.TextSection, flex, s.TextColor(kit.Tokens.AccentFg))
+			button("取消", "cancel-task", kit.ButtonGhost, func() {
+				if v.cancel != nil {
+					v.cancel()
+				}
+			})
+		}, func() {
+			ui.Show(v.router.CanGoBack, func() {
+				icon(kit.IconChevronDown, "返回", v.back).Style(s.Rotate(90))
+			})
+			ui.Show(func() bool {
+				msg := v.feedback.Get()
+				return msg.Text != "" && !msg.Warning
+			}, func() {
+				kit.Icon(kit.IconCheckCircle, 18, kit.Tokens.Success)
+				ui.Text(func() string { return v.feedback.Get().Text }).Role(ui.RoleStatus).Style(kit.TextBody, flex, s.MaxLines(2))
+			}, func() {
+				if p == "home" {
+					ui.Image(logo).Style(s.Size(30), s.Radius(8), s.NoShrink(true), s.MarginLeft(6))
+					ui.Icon(wordmark).Label("nelan").Style(s.Width(74), s.Height(25), s.TextColor(kit.Tokens.TextPrimary))
+					ui.Box().Style(flex)
+				} else {
+					ui.Text(title).Style(kit.TextTitle, flex, line, s.PaddingLeft(4))
+				}
+			})
+			switch p {
+			case "editor":
+				icon(kit.IconHistory, "版本历史", func() { v.push("history") })
+				icon(kit.IconDownload, "导出 YAML", v.edit.Export)
+			case "review":
+				button("查看原文", "review-raw", kit.ButtonGhost, v.openProposal)
+			default:
+				if main {
+					icon(kit.IconCode, "编辑配置", func() { v.push("editor") })
+					if p == "home" {
+						icon(kit.IconSettings, "设置", func() { v.push("settings") })
+					}
+				}
+			}
 		})
 	})
 }
@@ -116,32 +153,7 @@ func (v *phoneView) page(r *ui.Route) {
 	r.Title(title)
 	r.PreventPop(v.working)
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
-		ui.Row().Style(row, s.Padding(5, 10), s.Gap(6)).Children(func() {
-			ui.Show(v.router.CanGoBack, func() {
-				icon(kit.IconChevronDown, "返回", v.back).Style(s.Rotate(90))
-			})
-			if p == "home" {
-				ui.Image(logo).Style(s.Size(30), s.Radius(8), s.NoShrink(true), s.MarginLeft(6))
-				ui.Icon(wordmark).Label("nelan").Style(s.Width(74), s.Height(25), s.TextColor(kit.Tokens.TextPrimary))
-				ui.Box().Style(flex)
-			} else {
-				ui.Text(title).Style(kit.TextTitle, flex, line, s.PaddingLeft(4))
-			}
-			switch p {
-			case "editor":
-				icon(kit.IconHistory, "版本历史", func() { v.push("history") })
-				icon(kit.IconDownload, "导出 YAML", v.edit.Export)
-			case "review":
-				button("查看原文", "review-raw", kit.ButtonGhost, v.openProposal)
-			default:
-				if main {
-					icon(kit.IconCode, "编辑配置", func() { v.push("editor") })
-					if p == "home" {
-						icon(kit.IconSettings, "设置", func() { v.push("settings") })
-					}
-				}
-			}
-		})
+		v.header(p, title, main)
 		ui.Column().Style(fill, s.Overflow(s.Clip)).Children(func() {
 			switch p {
 			case "home":
