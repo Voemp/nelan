@@ -127,7 +127,13 @@ func (c *Controller) Foreground() {
 	c.changedLocked()
 	if c.listener != nil {
 		ctx := c.foreground
-		c.checks.Go(func() { _ = c.check(ctx) })
+		c.checks.Go(func() {
+			c.ops.Lock()
+			defer c.ops.Unlock()
+			if c.Remote() && c.service.Snapshot().Enabled {
+				_ = c.checkLocked(ctx)
+			}
+		})
 	}
 }
 
@@ -167,6 +173,10 @@ func (c *Controller) setEnabled(ctx context.Context, on bool) error {
 func (c *Controller) check(ctx context.Context) error {
 	c.ops.Lock()
 	defer c.ops.Unlock()
+	return c.checkLocked(ctx)
+}
+
+func (c *Controller) checkLocked(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -300,7 +310,31 @@ func (c *Controller) resume(ctx context.Context) {
 	defer c.mu.Unlock()
 	if ctx.Err() == nil && c.foreground.Err() == nil && c.listener != nil && c.forward == nil {
 		c.forward, c.stop = context.WithCancel(c.foreground)
+		life := c.forward
+		c.checks.Go(func() { c.guardLocal(life) })
 		c.changedLocked()
+	}
+}
+
+// A long-lived stream might never cause another dial. Observe the service's
+// existing status updates even off-page, without starting a timer or issuing
+// probes. An old observer cannot suspend a newer foreground session.
+func (c *Controller) guardLocal(life context.Context) {
+	events, unsubscribe := c.service.Subscribe()
+	defer unsubscribe()
+	for {
+		select {
+		case <-life.Done():
+			return
+		case _, ok := <-events:
+			if !ok || life.Err() != nil {
+				return
+			}
+			if c.localBusy() {
+				c.pause(life)
+				return
+			}
+		}
 	}
 }
 

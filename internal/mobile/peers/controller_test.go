@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/net/proxy"
+
 	"nelan/internal/device"
 )
 
@@ -155,10 +156,11 @@ func TestRemoteExclusionAndFailedActivation(t *testing.T) {
 	var c *Controller
 	var reads atomic.Int32
 	c = controllerFor(t, f, func() bool {
-		if !c.Remote() {
+		n := reads.Add(1)
+		if n <= 2 && !c.Remote() {
 			t.Error("local state read before remote reservation")
 		}
-		return reads.Add(1) == 2
+		return n == 2
 	})
 	if err := c.useRemote(t.Context(), "B", "A"); !errors.Is(err, errLocal) || c.Remote() {
 		t.Fatal("missed intervening local start", err)
@@ -248,6 +250,33 @@ func TestLocalStatusChangeSuspendsUntilRechecked(t *testing.T) {
 	connect(t, addr, true)
 	f.update(func(st *device.Snapshot) { st.Self.ID = "new-phone" })
 	connect(t, addr, false)
+}
+
+func TestExistingStreamGuardedWithoutMountedPage(t *testing.T) {
+	var busy atomic.Bool
+	f := readyPhone()
+	c := controllerFor(t, f, busy.Load)
+	addr := startRemote(t, c)
+	conn := connect(t, addr, true)
+	busy.Store(true)
+	// The regular status feed should suffice, without a new SOCKS request
+	// or an extra health probe from the phone.
+	f.update(func(st *device.Snapshot) { st.Exit.Latency++ })
+	expectEnded(t, conn)
+	if e, _ := c.entry(); e.active || !c.Remote() || e.address != addr || !slices.Equal(f.history(), []string{"use A", "tcp origin.invalid:443"}) {
+		t.Fatal(e, f.history())
+	}
+	busy.Store(false)
+	if err := c.check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	connect(t, addr, true)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.watches) != 0 {
+		t.Fatal("observer leaked past close")
+	}
 }
 
 func TestCancelPendingDialAndConcurrentShutdown(t *testing.T) {

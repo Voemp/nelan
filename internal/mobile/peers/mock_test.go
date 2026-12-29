@@ -19,7 +19,7 @@ type fakeTerminal struct {
 	mu       sync.Mutex
 	st       device.Snapshot
 	exit     device.Exit
-	events   chan struct{}
+	watches  map[chan struct{}]struct{}
 	calls    []string
 	onCheck  func(context.Context) error
 	onConfig func(context.Context) ([]byte, error)
@@ -30,8 +30,8 @@ func readyPhone() *fakeTerminal {
 	a := device.Node{ID: "A", Name: "家中主机", IP: netip.MustParseAddr("100.72.0.1"), OS: "linux", Online: true}
 	b := device.Node{ID: "B", Name: "随身手机", IP: netip.MustParseAddr("100.72.0.2"), Online: true}
 	return &fakeTerminal{
-		events: make(chan struct{}, 1),
-		st:     device.Snapshot{Enabled: true, Self: b, Peers: []device.Peer{{Node: a}}},
+		watches: make(map[chan struct{}]struct{}),
+		st:      device.Snapshot{Enabled: true, Self: b, Peers: []device.Peer{{Node: a}}},
 		exit: device.Exit{Node: a, Permissions: device.Permissions{Exit: true, Diagnostics: true, Config: true},
 			Sharing: true, Ready: true, Sessions: true, Details: true, Latency: 18 * time.Millisecond},
 	}
@@ -63,9 +63,11 @@ func (f *fakeTerminal) update(edit func(*device.Snapshot)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	edit(&f.st)
-	select {
-	case f.events <- struct{}{}:
-	default:
+	for events := range f.watches {
+		select {
+		case events <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -81,8 +83,20 @@ func (f *fakeTerminal) history() []string {
 	return slices.Clone(f.calls)
 }
 
-func (f *fakeTerminal) Subscribe() (<-chan struct{}, func()) { return f.events, func() {} }
-func (f *fakeTerminal) Close() error                         { f.record("close"); return nil }
+func (f *fakeTerminal) Subscribe() (<-chan struct{}, func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	events := make(chan struct{}, 1)
+	f.watches[events] = struct{}{}
+	events <- struct{}{}
+	return events, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.watches, events)
+		close(events)
+	}
+}
+func (f *fakeTerminal) Close() error { f.record("close"); return nil }
 func (f *fakeTerminal) LoginURL() string {
 	f.record("login")
 	return "https://login.tailscale.com/a/placeholder"
