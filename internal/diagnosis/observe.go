@@ -131,10 +131,24 @@ func (s *Session) collect(ctx context.Context, scope Scope, sample SampleFunc) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	until, _ := ctx.Deadline()
-	for ctx.Err() == nil && time.Now().Before(until) {
+	// On some platforms the monotonic clock pauses while the machine
+	// sleeps. Also enforce the original wall deadline before reading and
+	// before retaining a result, even if the context timer has not fired.
+	wallDeadline := until.Round(0)
+	allowed := func(now time.Time) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		if !now.Before(until) || !now.Before(wallDeadline) {
+			s.finish(Expired)
+			return false
+		}
+		return true
+	}
+	for allowed(time.Now()) {
 		state, err := sample(ctx, scope)
 		at := time.Now()
-		if ctx.Err() != nil || !at.Before(until) {
+		if !allowed(at) {
 			return
 		}
 		if err != nil {
@@ -143,6 +157,13 @@ func (s *Session) collect(ctx context.Context, scope Scope, sample SampleFunc) {
 			} else {
 				s.finish(Unavailable)
 			}
+			return
+		}
+		switch state {
+		case NoSocket, SocketSeen, Connecting, Established, Closing:
+		default:
+			// Never retain arbitrary adapter text as a socket state.
+			s.finish(Unavailable)
 			return
 		}
 		s.mu.Lock()

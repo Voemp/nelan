@@ -139,6 +139,65 @@ func TestStopDeleteAndCancellationDoNotResurrectObservations(t *testing.T) {
 	}
 }
 
+// Simulate a delayed timer without changing the host clock or suspending it.
+type delayedDeadline struct {
+	context.Context
+	until time.Time
+}
+
+func (c delayedDeadline) Deadline() (time.Time, bool) { return c.until, true }
+
+func TestPastDeadlineWithoutTimerDoesNotReadOrRetain(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := &Session{value: Observation{Phase: Running}, cancel: cancel}
+			deadline := time.Now()
+			if late {
+				deadline = deadline.Add(time.Second)
+			}
+			called := false
+			s.collect(delayedDeadline{ctx, deadline}, exampleScope(), func(context.Context, Scope) (SocketState, error) {
+				called = true
+				<-time.After(2 * time.Second)
+				return Established, nil
+			})
+			if got := s.Snapshot(); called != late || got.Phase != Expired || got.Hits != 0 || got.Samples != 0 {
+				t.Fatalf("delayed context timer: called=%v got=%+v", called, got)
+			}
+		})
+	}
+}
+
+func TestAdapterFailureCannotLeakTextOrContinueSampling(t *testing.T) {
+	for _, tc := range []struct {
+		state SocketState
+		err   error
+		want  Phase
+	}{
+		{"unexpected text", nil, Unavailable},
+		{NoSocket, ErrInstance, InstanceChanged},
+		{Established, errors.New("unexpected text"), Unavailable},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			calls := 0
+			s, err := Start(t.Context(), exampleScope(), true, func(context.Context, Scope) (SocketState, error) {
+				calls++
+				return tc.state, tc.err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-time.After(time.Minute)
+			synctest.Wait()
+			if got := s.Snapshot(); calls != 1 || got.Phase != tc.want || got.LastState != NoSocket || got.Hits != 0 {
+				t.Fatalf("calls=%d got=%+v", calls, got)
+			}
+		})
+	}
+}
+
 func TestInstanceCheckedAgainAfterSocketLookup(t *testing.T) {
 	scope := exampleScope()
 	for _, changeAt := range []int{1, 2, 3} {
