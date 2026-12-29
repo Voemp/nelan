@@ -9,7 +9,9 @@ import (
 	"nelan/internal/app"
 	"nelan/internal/client"
 	"nelan/internal/device"
+	"nelan/internal/network/routing"
 	"nelan/internal/profile"
+	"nelan/internal/store"
 	"nelan/internal/traffic"
 	"nelan/internal/ui/connections"
 	"nelan/internal/ui/editor"
@@ -43,6 +45,8 @@ func mountSearch(t *testing.T, raw string) (*clientTester, *clientView) {
 				v.list.Page()
 			case PageProxies:
 				v.proxies.Page()
+			case PageApps:
+				ws.renderAppsPage()
 			}
 		})
 		v.dialogs()
@@ -133,5 +137,69 @@ func TestGlobalSearchRevealsRuleAfterHiddenEditorUpdate(t *testing.T) {
 	w.Advance(240 * time.Millisecond)
 	if line, _ := v.editor.Position(); line != d.Rules[0].Line || v.editor.Text() != uiSample {
 		t.Fatalf("hidden editor selected line %d, want %d in current text", line, d.Rules[0].Line)
+	}
+}
+
+func TestClientFindShortcutTracksMountedSearch(t *testing.T) {
+	w, v := mountSearch(t, uiSample)
+	v.w.state.Set(app.State{Profiles: []app.ProfileState{{
+		Profile:   store.Profile{ID: "access"},
+		Resources: []routing.Resource{{AppID: "mail", AppName: "Mail", Domain: "mail.test"}},
+	}}})
+	v.w.appsTabID.Set("access")
+	for _, tc := range []struct {
+		page  PageID
+		field string
+	}{
+		{PageProxies, "搜索代理"},
+		{PageConnections, "搜索连接"},
+		{PageEditor, "查找文本"},
+		{PageApps, "搜索应用"},
+		{PageConnections, "搜索连接"},
+	} {
+		v.navigate(tc.page)
+		w.Advance(240 * time.Millisecond)
+		w.Key(ui.Cmd, ui.KeyF)
+		w.Advance(64 * time.Millisecond)
+		if !w.Focused(tc.field) || v.search.Peek() {
+			t.Fatalf("%s did not focus %q: %q", tc.page, tc.field, w.Texts())
+		}
+	}
+	v.navigate(PageApps)
+	v.w.state.Set(app.State{})
+	w.Advance(240 * time.Millisecond)
+	w.Key(ui.Cmd, ui.KeyF)
+	w.Advance(240 * time.Millisecond)
+	if !w.Focused("全局搜索") {
+		t.Fatalf("missing local search swallowed find: %q", w.Texts())
+	}
+}
+
+func TestClientFindShortcutInSidebarAndAccessPages(t *testing.T) {
+	w := mountClient(t, 1360, 860)
+	w.importFile()
+	if err := w.Focus("最终配置 YAML，可直接编辑"); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(ui.Cmd, ui.KeyF)
+	w.Advance(240 * time.Millisecond)
+	if !w.Focused("查找文本") || !w.has("返回工作区") {
+		t.Fatalf("sidebar editor did not expand for find: %q", w.Texts())
+	}
+	w.Key(0, ui.KeyEscape)
+	w.Advance(240 * time.Millisecond)
+	w.searchFor("安全接入")
+	w.Key(0, ui.KeyEnter)
+	w.Advance(240 * time.Millisecond)
+	w.press("启用安全接入")
+	w.press("启用")
+	w.await("本地接入页", func() bool { return w.has("覆写") })
+	for _, tc := range []struct{ page, field string }{{"覆写", "路由测试目标"}, {"日志", "筛选日志"}} {
+		w.press(tc.page)
+		w.Key(ui.Cmd, ui.KeyF)
+		w.Advance(64 * time.Millisecond)
+		if !w.Focused(tc.field) {
+			t.Fatalf("%s did not focus %q: %q", tc.page, tc.field, w.Texts())
+		}
 	}
 }

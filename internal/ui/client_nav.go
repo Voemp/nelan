@@ -69,6 +69,10 @@ func (v *clientView) shortcuts() {
 			v.editor.Find()
 		case PageApps, PageOverride, PageLogs:
 			v.w.focusActiveSearch()
+			if !v.c.FocusTakesText() {
+				// Empty access pages may have no filter to focus.
+				v.openSearch()
+			}
 		default:
 			v.openSearch()
 		}
