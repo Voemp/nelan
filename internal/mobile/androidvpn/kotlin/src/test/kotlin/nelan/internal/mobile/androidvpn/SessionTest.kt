@@ -18,6 +18,7 @@ class SessionTest {
         var revision = ""
         var reject = ""
         var failActivate = false
+        var failClose = false
         var revoked = false
         var owner = Any()
         var descriptor = 100
@@ -37,7 +38,10 @@ class SessionTest {
                     events += "activate"
                     if (failActivate) throw Failure("route_conflict", "路由冲突")
                 }
-                override fun close() { events += "close" }
+                override fun close() {
+                    events += "close"
+                    if (failClose) throw Failure("route_conflict", "已有其他规则")
+                }
             }
         }
 
@@ -170,5 +174,41 @@ class SessionTest {
         assertFalse(result.toString().contains("原文"))
         val missing = Session(Core { throw UnsatisfiedLinkError() }, fixture)
         assertEquals("review_unavailable", missing.exchange(op("review").put("yaml", YAML)).getString("code"))
+    }
+
+    @Test fun asynchronousCoreFailureReleasesTheAndroidTunnelEvenWhenNotOK() {
+        val broken = Session(Core { request ->
+            if (request.opt("op") == "snapshot")
+                JSONObject().put("ok", false).put("running", false).put("error", "数据通道关闭")
+            else fixture.call(request)
+        }, fixture)
+        broken.exchange(start())
+        val state = broken.exchange(op("snapshot"))
+        assertFalse(state.getBoolean("running"))
+        assertEquals("数据通道关闭", state.getString("error"))
+        assertEquals("interrupted", state.getString("state"))
+        assertEquals(listOf("stop", "close"), fixture.events.takeLast(2))
+    }
+
+    @Test fun revokedSessionSurfacesFailedCleanupAndAllowsRetry() {
+        session.exchange(start())
+        fixture.failClose = true
+        session.lost(fixture.owner, "revoked")
+        assertEquals("interrupted", session.exchange(op("snapshot")).getString("state"))
+        assertTrue(fixture.marked)
+        assertEquals("cleanup_pending", session.exchange(start()).getString("code"))
+        fixture.failClose = false
+        assertTrue(session.exchange(op("stop")).getBoolean("ok"))
+        assertFalse(fixture.marked)
+    }
+
+    @Test fun selectionAndReloadCannotUseStaleScopeOrRevision() {
+        session.exchange(start())
+        val selection = op("select").put("group", "地区").put("node", "A").put("base", "old")
+        assertEquals("base_mismatch", session.exchange(selection).getString("code"))
+        val update = start("mode: direct", "reload").put("base", digest(YAML)).put("mode", "root")
+        assertEquals("scope_change", session.exchange(update).getString("code"))
+        assertFalse(fixture.events.contains("select"))
+        assertFalse(fixture.events.contains("reload"))
     }
 }

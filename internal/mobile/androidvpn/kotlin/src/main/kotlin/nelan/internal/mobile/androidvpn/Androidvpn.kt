@@ -57,6 +57,9 @@ private object AndroidTransport : Transport {
             if (start) {
                 val scope = Scope.parse(input)
                 checkedRevision(input)
+                // Check before consent can replace another app's VPN. The
+                // service checks again immediately before opening its fd.
+                rejectExistingVpn(Native.context)
                 withContext(Dispatchers.Main.immediate) { authorize(scope) }
             } else if (op == "stop" || op == "snapshot") {
                 val asking = withContext(Dispatchers.Main.immediate) {

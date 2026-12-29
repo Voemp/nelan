@@ -11,9 +11,19 @@ import android.os.Process
 import android.system.Os
 import android.util.AtomicFile
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.FutureTask
+import kotlin.concurrent.thread
+
+@Suppress("DEPRECATION")
+internal fun rejectExistingVpn(context: Context) {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    if (manager.allNetworks.any { manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true })
+        throw Failure("vpn_conflict", "系统已有其他 VPN，请先手动断开")
+}
 
 internal class AndroidPlatform(private val app: Context) : Platform {
     private val marker = File(app.noBackupFilesDir, "tunnel-active")
@@ -29,6 +39,15 @@ internal class AndroidPlatform(private val app: Context) : Platform {
         val crashed = marker.exists() || journal.baseFile.exists()
         if (crashed) runCatching { recoverRoutes() }
         return crashed
+    }
+
+    override fun systemStatus(result: JSONObject) {
+        val notices = app.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+        result.put("notificationsEnabled", notices)
+        if (!notices && result.optBoolean("running"))
+            result.put("status", result.optString("status") + " · 通知已关闭，请在应用内断开")
+        if (!result.optBoolean("running") && journal.baseFile.exists())
+            result.put("state", "interrupted").put("status", "root TUN 规则待安全恢复，请检查权限后重试断开")
     }
 
     private fun recoverRoutes() {
@@ -48,9 +67,7 @@ internal class AndroidPlatform(private val app: Context) : Platform {
 
     @Suppress("DEPRECATION")
     private fun validateDevice(scope: Scope): Int? {
-        val network = app.getSystemService(ConnectivityManager::class.java)
-        if (network.allNetworks.any { network.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true })
-            throw Failure("vpn_conflict", "系统已有其他 VPN，请先手动断开")
+        rejectExistingVpn(app)
         if (scope.packageName.isEmpty()) return null
         val manager = app.packageManager
         val info = try {
@@ -175,13 +192,17 @@ private class AndroidRoutes(private val journal: AtomicFile) : RouteSystem {
         } catch (_: IOException) {
             throw Failure("ip_unavailable", "系统未提供可用的 ip 路由工具")
         }
+        // Drain the pipe while waiting. Reading it to EOF on this worker
+        // before waitFor would make the timeout ineffective on a stuck ip.
+        val output = FutureTask { process.inputStream.bufferedReader().use { it.readText() } }
+        thread(name = "nelan-ip-output", isDaemon = true) { output.run() }
         try {
-            val output = process.inputStream.bufferedReader().use { it.readText() }
             if (!process.waitFor(5, TimeUnit.SECONDS) || process.exitValue() != 0)
                 throw Failure("route_denied", "设备拒绝 root TUN 路由操作或不支持 UID 路由")
-            return output
+            return output.get(1, TimeUnit.SECONDS)
         } finally {
-            process.destroy()
+            if (process.isAlive) process.destroyForcibly()
+            output.cancel(true)
         }
     }
 }
