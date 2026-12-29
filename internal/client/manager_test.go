@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +16,7 @@ import (
 	"nelan/internal/app"
 	"nelan/internal/mihomo"
 	"nelan/internal/profile"
+	"nelan/tests/testutil"
 )
 
 type fakeCore struct {
@@ -124,12 +124,7 @@ func setup(t *testing.T) (*Manager, *fakeCore, *system, *guardTest, []byte) {
 }
 func config(t *testing.T) []byte {
 	t.Helper()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return []byte(strings.Replace(local, "7890", fmt.Sprint(ln.Addr().(*net.TCPAddr).Port), 1))
+	return []byte(strings.Replace(local, "7890", fmt.Sprint(testutil.MixedLoopback(t).Port), 1))
 }
 func apply(t *testing.T, m *Manager, raw []byte) error {
 	t.Helper()

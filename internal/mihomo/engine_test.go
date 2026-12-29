@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"nelan/tests/testutil"
 )
 
 func TestInspectRejectsIncompatibleDocuments(t *testing.T) {
@@ -98,15 +100,7 @@ func listenLocal(t *testing.T) net.Listener {
 
 func localPort(t *testing.T) int {
 	t.Helper()
-	l := listenLocal(t)
-	defer l.Close()
-	addr := l.Addr().(*net.TCPAddr)
-	u, err := net.ListenUDP("udp4", &net.UDPAddr{IP: addr.IP, Port: addr.Port})
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.Close()
-	return addr.Port
+	return testutil.MixedLoopback(t).Port
 }
 
 func localConfig(port int) []byte {

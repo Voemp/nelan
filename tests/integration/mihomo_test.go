@@ -17,6 +17,7 @@ import (
 	"nelan/internal/diagnosis"
 	"nelan/internal/mihomo"
 	"nelan/internal/traffic"
+	"nelan/tests/testutil"
 )
 
 // This test never instantiates a system proxy backend, a route controller or
@@ -78,12 +79,7 @@ func TestClientThroughMihomo(t *testing.T) {
 		}
 	}()
 	addr := server.Addr().String()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
+	port := testutil.MixedLoopback(t).Port
 	raw := []byte(fmt.Sprintf(`# 审阅后的原文
 mixed-port: %d
 allow-lan: false

@@ -15,6 +15,7 @@ import (
 
 	"nelan/internal/mihomo"
 	"nelan/internal/network"
+	"nelan/tests/testutil"
 )
 
 func socksDialer(t *testing.T, inbound string) network.Dial {
@@ -128,10 +129,7 @@ func localCore(t *testing.T) (Options, string) {
 			}()
 		}
 	}()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	must(t, err)
-	in := ln.Addr().(*net.TCPAddr)
-	must(t, ln.Close())
+	in := testutil.MixedLoopback(t)
 	engine := mihomo.New(t.TempDir(), bin)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

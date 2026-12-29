@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/proxy"
 	"nelan/internal/network"
 	"nelan/internal/network/routing"
+	"nelan/tests/testutil"
 )
 
 // Run the real core only when the caller supplies a local binary. Both
@@ -34,7 +35,7 @@ func TestBridgeThroughMihomo(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	held, err := net.Listen("tcp4", "127.0.0.1:0")
+	held, err := net.ListenTCP("tcp4", testutil.MixedLoopback(t))
 	if err != nil {
 		t.Fatal(err)
 	}
