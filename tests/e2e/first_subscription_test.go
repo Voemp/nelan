@@ -14,6 +14,8 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+
+	"nelan/tests/testutil"
 )
 
 // Watch both node endpoints. A preview may fetch the source on request, but
@@ -59,6 +61,15 @@ func (w *liveClient) pressLabel(label string) {
 	w.idle(w.t, w.id)
 }
 
+func visibleLabel(tr autoTree, label string) (autoNode, bool) {
+	for _, n := range tr.Nodes {
+		if n.Label == label && !nodeHasState(n, "offscreen") && n.Bounds.Width > 0 && n.Bounds.Height > 0 {
+			return n, true
+		}
+	}
+	return autoNode{}, false
+}
+
 func TestE2EFirstSubscription(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "nelan-subscription")
 	if runtime.GOOS == "windows" {
@@ -70,14 +81,29 @@ func TestE2EFirstSubscription(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 
-	// Start with a complete, offline-safe source. Only opt into the template
-	// after choosing a fixed route, so no url-test group reaches Mihomo.
-	feed := fmt.Sprintf(`proxies:
+	// A complete, offline-safe source lets us review a fixed-route template,
+	// then decline it and use our own loopback port instead of assuming 7890
+	// is free. The groups and members deliberately aren't in lexical order.
+	addr := testutil.MixedLoopback(t)
+	feed := fmt.Sprintf(`mixed-port: %d
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+ipv6: false
+geo-auto-update: false
+find-process-mode: off
+dns: {enable: false}
+tun: {enable: false}
+proxies:
   - {name: Zulu, type: socks5, server: 127.0.0.1, port: %d}
   - {name: Alpha, type: socks5, server: 127.0.0.1, port: %d}
+proxy-groups:
+  - {name: 默认, type: select, proxies: [Alpha]}
+  - {name: 备用, type: select, proxies: [Zulu, Alpha]}
 rules:
+  - IP-CIDR,127.0.0.1/32,备用,no-resolve
   - MATCH,REJECT
-`, watchedNode(t), watchedNode(t))
+`, addr.Port, watchedNode(t), watchedNode(t))
 	var reads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		reads.Add(1)
@@ -145,4 +171,80 @@ rules:
 		return treeHasKey(tr, "sub-sources") && treeHasLabel(tr, "未采纳") && treeHasLabel(tr, "已跟踪 0 个节点")
 	})
 	assertPreview(1)
+
+	if os.Getenv("NELAN_MIHOMO_TEST_BINARY") == "" {
+		t.Log("未指定本地内核，已验证订阅候选、审阅与撤回")
+		return
+	}
+	w.pressLabel("预览更新")
+	w.until("重新预览完整来源", func(tr autoTree) bool {
+		return treeHasKey(tr, "sub-submit") && treeHasLabel(tr, "以完整 YAML 建立配置")
+	})
+	w.press("sub-submit")
+	w.wait("review-apply")
+	assertPreview(2)
+	w.press("review-apply")
+	tr = w.until("首次订阅启用内核", func(tr autoTree) bool {
+		return treeHasKey(tr, "core-power") && treeHasLabel(tr, "停止内核")
+	})
+	for _, key := range []string{"client-proxy", "client-tun", "client-mesh"} {
+		if nodeHasState(findNodeByKey(t, tr, key), "checked") {
+			t.Fatalf("首次启用不应自动打开 %s", key)
+		}
+	}
+	assertActive := func(want string, wantReads int32) {
+		t.Helper()
+		if data, err := os.ReadFile(dest); err != nil || string(data) != want {
+			t.Fatalf("生效 YAML 与预期不符，读取错误 %v\n%s", err, data)
+		}
+		if got := reads.Load(); got != wantReads {
+			t.Fatalf("订阅读取次数 = %d，预期 %d", got, wantReads)
+		}
+	}
+	assertActive(feed, 2)
+	w.press("nav-proxies")
+	w.wait("proxies-list")
+	waitChoice := func(want string, undo bool) {
+		t.Helper()
+		w.until("备用组选择 "+want, func(tr autoTree) bool {
+			main, ok := visibleLabel(tr, "默认 · Alpha")
+			zulu, okZ := visibleLabel(tr, "备用 · Zulu")
+			alpha, okA := visibleLabel(tr, "备用 · Alpha")
+			if !ok || !okZ || !okA || !nodeHasState(main, "selected") ||
+				nodeHasState(zulu, "selected") != (want == "Zulu") || nodeHasState(alpha, "selected") != (want == "Alpha") ||
+				treeHasKey(tr, "change-undo") != undo {
+				return false
+			}
+			if main.Bounds.Y >= zulu.Bounds.Y || zulu.Bounds.Y > alpha.Bounds.Y ||
+				zulu.Bounds.Y == alpha.Bounds.Y && zulu.Bounds.X >= alpha.Bounds.X {
+				t.Fatal("代理组或组内节点没有按照订阅顺序显示")
+			}
+			return true
+		})
+		assertActive(feed, 2)
+	}
+	waitChoice("Zulu", false)
+	w.pressLabel("备用 · Alpha")
+	waitChoice("Alpha", true)
+	w.shot("subscription-switch")
+	w.press("change-undo")
+	waitChoice("Zulu", false)
+
+	w.press("nav-rules")
+	w.until("按来源顺序展示规则", func(tr autoTree) bool {
+		first, ok := visibleLabel(tr, "第 1 条，IP-CIDR,127.0.0.1/32,备用,no-resolve")
+		last, okLast := visibleLabel(tr, "第 2 条，MATCH,REJECT")
+		return ok && okLast && first.Bounds.Y < last.Bounds.Y
+	})
+	w.shot("subscription-rules")
+	w.press("nav-subscriptions")
+	w.until("核对来源已批准", func(tr autoTree) bool {
+		return treeHasKey(tr, "sub-origins") && treeHasLabel(tr, "已跟踪 2 个节点") && treeHasLabel(tr, "已批准")
+	})
+	assertActive(feed, 2)
+	w.press("nav-home")
+	w.press("core-power")
+	w.wait("client-confirm")
+	w.press("client-confirm")
+	w.until("停止内核", func(tr autoTree) bool { return treeHasLabel(tr, "启动内核") })
 }
