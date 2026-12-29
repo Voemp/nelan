@@ -135,7 +135,18 @@ func Page(opts Options) {
 				if !ok {
 					return
 				}
-				p.c.Post(p.sync)
+				// At most one queued UI update even when the host creates
+				// hundreds of short-lived streams in a single frame.
+				posted := make(chan struct{})
+				p.c.Post(func() {
+					p.sync()
+					close(posted)
+				})
+				select {
+				case <-ctx.Done():
+					return
+				case <-posted:
+				}
 			}
 		}
 	}()

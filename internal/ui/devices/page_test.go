@@ -343,3 +343,32 @@ func TestDisabledAndWaitingLogin(t *testing.T) {
 	waitFor(t, tt, func() bool { return tt.HasText("等待设备批准") })
 	assertCleanReactiveGraph(t, tt)
 }
+
+func TestLiveUpdatesCoalesceAndStopOnUnmount(t *testing.T) {
+	f := fixture()
+	var c *ui.Context
+	visible := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		ui.Show(visible, func() { Page(Options{Service: f}) })
+	}, 850, 660)
+	defer tt.Close()
+	tt.Advance(100 * time.Millisecond)
+	for i := 1; i <= 500; i++ {
+		f.change(func(st *device.Snapshot) { st.Peers[0].Connections = i })
+	}
+	waitFor(t, tt, func() bool { return tt.HasExactText("500 条连接") })
+	c.Post(func() { visible.Set(false) })
+	tt.Advance(300 * time.Millisecond)
+	f.change(func(st *device.Snapshot) { st.Peers[0].Connections = 12 })
+	tt.Advance(100 * time.Millisecond)
+	if tt.HasText("条连接") {
+		t.Fatal("updates rendered off-page")
+	}
+	c.Post(func() { visible.Set(true) })
+	tt.Advance(300 * time.Millisecond)
+	if !tt.HasExactText("12 条连接") {
+		t.Fatal("stale snapshot on remount")
+	}
+	assertCleanReactiveGraph(t, tt)
+}

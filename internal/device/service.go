@@ -151,17 +151,23 @@ func (s *Service) Snapshot() Snapshot {
 	defer s.mu.Unlock()
 	st := s.state
 	st.Peers = slices.Clone(st.Peers)
+	type counts struct{ all, secure int }
+	active := make(map[string]counts)
+	for f := range s.flows {
+		if f.connected {
+			n := active[f.peer]
+			n.all++
+			if f.secure {
+				n.secure++
+			}
+			active[f.peer] = n
+		}
+	}
 	for i := range st.Peers {
 		p := &st.Peers[i]
 		p.Permissions = s.grants.forPeer(st.Self.ID, p.ID)
-		for f := range s.flows {
-			if f.peer == p.ID && f.connected {
-				p.Connections++
-				if f.secure {
-					p.Secure++
-				}
-			}
-		}
+		n := active[p.ID]
+		p.Connections, p.Secure = n.all, n.secure
 	}
 	return st
 }
