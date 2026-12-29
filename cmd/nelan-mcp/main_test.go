@@ -14,9 +14,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"nelan/internal/assist"
 	"nelan/internal/traffic"
+	"nelan/internal/ui/assistview"
 )
+
+func assertCleanUI(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if len(tt.Untracked())+len(tt.StaticEffects())+len(tt.OwnedWrites()) != 0 {
+		t.Errorf("unexpected reactive graph reads %v, effects %v, writes %v", tt.Untracked(), tt.StaticEffects(), tt.OwnedWrites())
+	}
+}
 
 // Build and talk to the actual executable, with a real local bridge and
 // isolated synthetic evidence. No desktop config, credentials or live peers.
@@ -48,19 +58,41 @@ func TestStdioDesktopLifecycle(t *testing.T) {
 	t.Setenv("NELAN_CONFIG_DIR", cfg)
 	t.Setenv(assist.SessionEnv, "")
 	yes, no := true, false
-	preview := assist.Prepare(assist.Selection{
+	selection := assist.Selection{
 		Status:       &assist.NetworkStatus{Role: "local", Scope: "off", Kernel: "running", ConfigVersion: "private-version"},
 		Connection:   &traffic.Record{ID: "private-id", Host: "private.test", Version: "private-version", App: "private.exe", Rule: "Domain", Payload: "private.test", State: traffic.Failed, Reason: "timeout"},
 		Field:        &assist.Field{Name: "mode", Value: "rule"},
 		Change:       &assist.Change{BaseVersion: "private-version", Field: "rules", From: 2, To: 1},
 		Verification: &assist.Verification{ConfigVersion: "private-next", RuleMatched: &yes, Reachable: &no},
-	})
+	}
 	names := []string{"get_network_status", "inspect_connection", "explain_route", "explain_field", "diagnose_connection", "preview_config_change", "verify_change"}
 	var desktop assist.Controller
-	if err := desktop.Authorize(preview, names); err != nil {
-		t.Fatal(err)
-	}
 	defer desktop.Revoke()
+	tt := ui.NewTester(func() {
+		assistview.Page(&desktop, func() assist.Selection { return selection })
+	}, 900, 620)
+	defer tt.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(250 * time.Millisecond)
+	}
+	click("预览所选证据")
+	for _, item := range assist.Prepare(selection).Sections() {
+		click(item.Title)
+		click("共享" + item.Title)
+	}
+	if desktop.Credential() != "" {
+		t.Fatal("preview gave access before confirmation")
+	}
+	click("确认授权 15 分钟")
+	shared := desktop.State().Shared
+	if len(shared) != 7 {
+		t.Fatal("incomplete grant")
+	}
+	// Simulate the host's private input without touching the system clipboard.
 	key := desktop.Credential()
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Dir = cfg
@@ -119,7 +151,7 @@ func TestStdioDesktopLifecycle(t *testing.T) {
 	if json.Unmarshal(run(2, "tools/list", "{}"), &list) != nil || len(list.Tools) != 7 {
 		t.Fatal("missing tools")
 	}
-	for i, section := range preview.Sections() {
+	for i, section := range shared {
 		if section.Name != names[i] || section.Name != list.Tools[i].Name {
 			t.Fatal("catalog mismatch")
 		}
@@ -134,10 +166,12 @@ func TestStdioDesktopLifecycle(t *testing.T) {
 			t.Fatalf("%s did not return the exact preview", section.Name)
 		}
 	}
-	if len(desktop.State().Calls) != 7 {
+	tt.Advance(time.Second)
+	click("调用记录")
+	if len(desktop.State().Calls) != 7 || !tt.HasText("verify_change") || !tt.HasText("已读取") {
 		t.Fatal("missing audit")
 	}
-	desktop.Revoke()
+	click("撤销授权")
 	rejected := run(10, "tools/call", `{"name":"get_network_status"}`)
 	if !bytes.Contains(rejected, []byte(`"isError":true`)) || bytes.Contains(rejected, []byte("structuredContent")) {
 		t.Fatal("same process kept access after revocation")
@@ -145,4 +179,5 @@ func TestStdioDesktopLifecycle(t *testing.T) {
 	if files, err := os.ReadDir(cfg); err != nil || len(files) != 0 {
 		t.Fatal("command touched config", err)
 	}
+	assertCleanUI(t, tt)
 }
