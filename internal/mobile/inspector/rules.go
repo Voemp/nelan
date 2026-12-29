@@ -140,30 +140,57 @@ func (m *Model) Rules() {
 	page("inspector-rules", "规则", func() {
 		fav := m.openFavorites()
 		m.withPolicy(func(d *profile.Document, p *policy.Policy) {
-			v := &ruleView{Model: m, doc: d, p: p, fav: fav, detail: ui.NewSignal(-1), edit: ui.NewSignal[*change](nil), picking: ui.NewSignal(false), message: ui.NewSignal("")}
-			v.result = predict(p, func() request {
+			v := m.newRuleView(d, p, fav)
+			v.workspace(func() policy.Query {
 				q, _ := v.draft()
 				if q != v.query.Get() {
 					q = policy.Query{}
 				}
-				return request{q, v.expectation(), maps.Clone(m.opts.Choices())}
-			})
-			ui.DynamicOn(v.edit.Get, func(c *change) {
-				if c != nil {
-					v.review(c)
-					return
-				}
-				ui.Show(v.picking, func() {
-					picker("预期出口", func() []string { return append([]string{""}, p.Targets()...) }, ui.Untrack(v.expectation), "未指定", func(target string) {
-						v.expected.Set(target)
-						v.rules.withoutFavorite.Set(target == "")
-						v.picking.Set(false)
-					}, func() { v.picking.Set(false) })
-				}, v.content)
-			})
+				return q
+			}, v.expectation, func(target string) {
+				v.expected.Set(target)
+				v.rules.withoutFavorite.Set(target == "")
+			}, v.content)
 		}, func(reason string) {
 			empty(kit.IconRules, reason, "需要可读取的本机配置才能按顺序推演。连接页仍保留已有记录。")
 		})
+	})
+}
+
+func (m *Model) newRuleView(d *profile.Document, p *policy.Policy, fav *favorites) *ruleView {
+	return &ruleView{Model: m, doc: d, p: p, fav: fav, detail: ui.NewSignal(-1), edit: ui.NewSignal[*change](nil), picking: ui.NewSignal(false), message: ui.NewSignal("")}
+}
+
+// Diagnosis and Rules use the same calculation, picker and review. Each
+// full-height mode is a sibling, so the lists never inherit a scroll view.
+func (v *ruleView) workspace(query func() policy.Query, expected func() string, choose func(string), content func()) {
+	v.result = predict(v.p, func() request {
+		return request{query(), expected(), maps.Clone(v.opts.Choices())}
+	})
+	ui.DynamicOn(v.edit.Get, func(c *change) {
+		if c != nil {
+			v.review(c)
+			return
+		}
+		ui.Show(v.picking, func() {
+			picker("预期出口", func() []string { return append([]string{""}, v.p.Targets()...) }, ui.Untrack(expected), "未指定", func(target string) {
+				choose(target)
+				v.picking.Set(false)
+			}, func() { v.picking.Set(false) })
+		}, content)
+	})
+}
+
+func (v *ruleView) expectationPicker(expected func() string) {
+	touchRow("rules-expected", "选择预期出口", 44, func() bool { return expected() != "" }, func() { v.picking.Set(true) }, func() {
+		ui.Text("预期出口").Style(kit.TextSection)
+		ui.Text(func() string {
+			if expected() == "" {
+				return "未指定"
+			}
+			return expected()
+		}).Style(kit.TextBody, line, flex, s.TextAlign(s.End))
+		chevron()
 	})
 }
 
@@ -217,16 +244,7 @@ func (v *ruleView) form() {
 		kit.TextField(v.rules.target, kit.WithFullWidth(), kit.WithInputSize(kit.SizeLG), kit.WithAriaLabel("推演目标"), kit.WithKey("rules-query"),
 			kit.WithPlaceholder("域名或 IP，可带端口"), kit.WithOnSubmit(v.run))
 		tabs(v.rules.network, "传输协议", "TCP", "UDP", "未知")
-		touchRow("rules-expected", "选择预期出口", 44, func() bool { return v.expectation() != "" }, func() { v.picking.Set(true) }, func() {
-			ui.Text("预期出口").Style(kit.TextSection)
-			ui.Text(func() string {
-				if v.expectation() == "" {
-					return "未指定"
-				}
-				return v.expectation()
-			}).Style(kit.TextBody, line, flex, s.TextAlign(s.End))
-			chevron()
-		})
+		v.expectationPicker(v.expectation)
 		ui.Row().Style(row).Children(func() {
 			button("规则推演", "rules-run", kit.ButtonPrimary, v.run, kit.WithStyle(flex))
 			v.fav.saveButton(func() policy.Query { q, _ := v.draft(); return q }, v.expectation)
