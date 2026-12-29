@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"unicode/utf8"
 
@@ -23,6 +24,27 @@ func SetTun(raw []byte, enabled bool) ([]byte, error) {
 // SetMixedPort changes the inbound port. Zero disables this listener.
 func SetMixedPort(raw []byte, port int) ([]byte, error) {
 	return set(raw, "mixed-port", strconv.Itoa(port))
+}
+
+// WithDNS returns a candidate only. Preserve existing (including inherited)
+// DNS policies and never choose a resolver on the user's behalf. Both query
+// and bootstrap traffic use the explicitly selected IPv4 endpoint.
+func (d *Document) WithDNS(server netip.Addr) ([]byte, error) {
+	if d == nil || d.node("dns") != nil || lookup(d.source, "dns") != nil {
+		return nil, ErrUnsafeEdit
+	}
+	if !server.Is4() || !server.IsGlobalUnicast() || netip.MustParsePrefix("198.18.0.0/15").Contains(server) {
+		return nil, errors.New("请填写可用的 DNS 服务器 IPv4 地址，不能使用本机回环或隧道保留地址")
+	}
+	entry := fmt.Sprintf("dns: {enable: true, ipv6: false, nameserver: [%s], default-nameserver: [%s]}", server, server)
+	raw := insertField(d.Raw, d.source, entry)
+	check, err := Parse(raw)
+	if err != nil || check.PublicSetting("dns.enable") != "true" ||
+		value(check.node("dns.nameserver[0]")) != server.String() ||
+		value(check.node("dns.default-nameserver[0]")) != server.String() {
+		return nil, ErrUnsafeEdit
+	}
+	return raw, nil
 }
 
 // MergeTun prepares separate live and editor changes. Pass nil for no draft.
