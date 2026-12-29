@@ -37,6 +37,7 @@ func TestForecastSameInputsAndPrivacy(t *testing.T) {
 		Page(Options{Review: r, Dir: dir, Cancel: func() {}, Apply: func() {}, Locate: func(n int) { line = n }})
 	})
 	shown(t, tt, "预计 1 个更换策略，1 个待验证")
+	shown(t, tt, "预计影响  ·  docs.example.org:443")
 	click(t, tt, "收藏目标")
 	for _, text := range []string{"docs.example.org:443", "DIRECT（第 1 条）  →  开发（第 1 条）", "命中变化", "策略相同", "缺少策略组的当前选择", "与期望不同", "符合期望"} {
 		if !tt.HasText(text) {

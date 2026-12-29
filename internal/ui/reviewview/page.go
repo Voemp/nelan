@@ -55,18 +55,7 @@ func Page(o Options) {
 		// The source is immutable for this mount. MyGo cancels the job on
 		// cleanup and posts only a live owner's result to the UI thread.
 		data := ui.NewAsync[struct{}](nil, func(ctx context.Context, _ struct{}) (*report, error) {
-			d := prepare(ctx, o.Review)
-			if ctx.Err() == nil && d != nil {
-				d.forecast = compareFavorites(ctx, o.Dir, o.Review)
-				// Each immutable list can contain repeated findings. Assign
-				// keys off the UI thread once, before handing it to the view.
-				for _, entries := range [][]finding{d.order, d.checks, d.forecast.items} {
-					for i := range entries {
-						entries[i].id = i + 1
-					}
-				}
-			}
-			return d, nil
+			return prepare(ctx, o.Review, o.Dir), nil
 		})
 		ui.Loading(func() {
 			empty("正在整理差异…", "原配置保持不变。")
@@ -83,8 +72,11 @@ func Page(o Options) {
 }
 
 func consistent(r *client.Review) bool {
-	if r == nil || r.Next == nil || r.File == nil || r.Diff == nil || r.Next.Version == "" ||
+	if r == nil || r.Next == nil || r.File == nil || r.Diff == nil || r.Next.Version == "" || len(r.Next.Raw) == 0 ||
 		r.Diff.Version != r.Next.Version || r.File.Version != r.Next.Version {
+		return false
+	}
+	if r.Diff.BaseVersion != r.Diff.Version && len(r.Diff.Hunks) == 0 {
 		return false
 	}
 	base := client.Version(r.Before)

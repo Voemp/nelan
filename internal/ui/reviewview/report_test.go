@@ -80,7 +80,16 @@ func TestDependencyMetadataAndLimits(t *testing.T) {
 	const raw = "proxy-providers:\n  privateFixtureProvider:\n    type: http\n    url: https://privateFixtureHost.invalid/path\n    interval: 315\n    path: privateFixtureCache\nexternal-ui: privateFixtureFile\n"
 	r := review(t, "", raw)
 	r.Source = "https://privateFixtureHost.invalid/key"
-	r.Warnings = []string{"https://privateFixtureHost.invalid/key"}
+	r.Warnings = []string{"https://privateFixtureHost.invalid/key", "第 4 行 · proxy-providers · 确认后内核可能联网获取或自行更新，后续内容不会逐次审阅。配置间隔 315 秒。"}
+	n := 0
+	for _, item := range prepare(context.Background(), r, "").checks {
+		if strings.Contains(item.detail, "间隔 315 秒") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatal("a dependency should have a single row", n)
+	}
 	var line int
 	tt := tester(t, 1060, 710, true, func() {
 		Page(Options{Review: r, Locate: func(n int) { line = n }})
@@ -104,7 +113,7 @@ func TestDependencyMetadataAndLimits(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if prepare(ctx, r) != nil {
+	if prepare(ctx, r, "") != nil {
 		t.Fatal("kept processing an obsolete preview")
 	}
 }

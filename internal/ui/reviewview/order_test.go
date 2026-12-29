@@ -70,7 +70,7 @@ func TestDuplicateRulesAndExternalBase(t *testing.T) {
 	if !ambiguous {
 		t.Fatal("silent duplicate match")
 	}
-	if got := prepare(context.Background(), r).titles[0]; strings.Contains(got, "第 1 条 → 第 2 条") {
+	if got := prepare(context.Background(), r, "").titles[0]; strings.Contains(got, "第 1 条 → 第 2 条") {
 		t.Fatal("inferred a movement between duplicates", got)
 	}
 	other, err := profile.Compare([]byte("rules:\n"+fallbackRule), r.Next.Raw)
@@ -78,7 +78,7 @@ func TestDuplicateRulesAndExternalBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.External, r.Diff, r.File = true, other, other
-	for _, title := range prepare(context.Background(), r).titles {
+	for _, title := range prepare(context.Background(), r, "").titles {
 		if strings.Contains(title, "→") {
 			t.Fatal("approved snapshot annotated unrelated disk lines", title)
 		}

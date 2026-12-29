@@ -14,6 +14,7 @@ import (
 
 type forecast struct {
 	items         []finding
+	highlight     *finding
 	summary, note string
 }
 
@@ -55,7 +56,11 @@ func compareFavorites(ctx context.Context, dir string, r *client.Review) forecas
 			} else if impact.Changed {
 				changed++
 			}
-			out.items = append(out.items, favoriteItem(impact, first))
+			item := favoriteItem(impact, first)
+			if out.highlight == nil && (impact.Changed || impact.PathChanged) {
+				out.highlight = &item
+			}
+			out.items = append(out.items, item)
 		}
 	}
 	out.summary = fmt.Sprintf("收藏 %d 个目标  ·  预计 %d 个更换策略，%d 个待验证", len(favs), changed, pending)
