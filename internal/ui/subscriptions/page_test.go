@@ -357,3 +357,46 @@ func TestAdvancedPipelineAndManualConflict(t *testing.T) {
 		t.Fatal("failed to preview, or changed live document")
 	}
 }
+
+func TestDeleteReferencedNodeRequiresExplicitReplacement(t *testing.T) {
+	first := pasted + "proxy-groups:\n  - name: 备用\n    type: fallback\n    proxies: [Tokyo, DIRECT, Osaka] # 优先级\nrules:\n  - DOMAIN,docs.example,Tokyo\n  - MATCH,备用\n"
+	f := mount(t, "", sub.Source{Name: "区域线路", Text: first})
+	f.wait("预览更新")
+	f.click("预览更新")
+	f.wait("送至工作区审阅")
+	f.click("送至工作区审阅")
+	f.wait("预览更新")
+	if string(f.raw) != first {
+		t.Fatal("first full YAML was changed")
+	}
+	if err := f.lib.Complete(f.source, f.raw); err != nil {
+		t.Fatal(err)
+	}
+	f.c.Post(func() { f.current.Set(first) })
+	f.tt.Advance(16 * time.Millisecond)
+	f.click("编辑 区域线路")
+	f.wait("从剪贴板粘贴")
+	f.tt.SetClipboard("proxies:\n  - {name: Osaka, type: ss, server: test2.invalid, port: 443, password: private}\n")
+	f.click("从剪贴板粘贴")
+	f.click("保存并预览")
+	f.wait("仍有引用")
+	if !f.tt.HasText("备用 · fallback 第 1 项") || !f.tt.HasText("规则 第 1 条") || f.tt.HasText("送至工作区审阅") {
+		t.Fatalf("incomplete dependency list %q", f.tt.Texts())
+	}
+	f.click("处理方式")
+	if f.tt.HasText("移除组内引用") {
+		t.Fatal("offered to drop a rule target")
+	}
+	f.click("替换引用")
+	f.typeText("将引用改为", "Osaka")
+	f.click("确认此项")
+	f.wait("送至工作区审阅")
+	if string(f.raw) != first {
+		t.Fatal("resolution sent before explicit review")
+	}
+	f.click("送至工作区审阅")
+	f.wait("预览更新")
+	if !bytes.Contains(f.raw, []byte("[Osaka, DIRECT] # 优先级")) || !bytes.Contains(f.raw, []byte("DOMAIN,docs.example,Osaka")) || bytes.Contains(f.raw, []byte("Tokyo")) || f.current.Peek() != first {
+		t.Fatalf("bad candidate or active version changed: %q", f.raw)
+	}
+}
