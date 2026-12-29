@@ -66,6 +66,9 @@ func (b *linuxRoutes) Install(ctx context.Context, r Route) error {
 		}
 		return fmt.Errorf("%s 在预检后出现了其他路由，已停止安装", r.Prefix)
 	}
+	// A previous device may have disappeared before Routes.restore got as
+	// far as Remove. Its acknowledgement cannot authorize this new attempt.
+	delete(b.owned, r)
 	row := linuxRouteRow{Route: r, index: index, metric: linuxMetricBase + rand.IntN(linuxMetricCount), plain: true}
 	if err := ctx.Err(); err != nil {
 		return err

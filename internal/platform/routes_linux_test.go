@@ -160,6 +160,34 @@ func TestLinuxRoutesRecoveryWaitsForInterfaceRelease(t *testing.T) {
 	}
 }
 
+func TestLinuxRoutesUnacknowledgedAddNeverAuthorizesDelete(t *testing.T) {
+	table := newLinuxTable(t)
+	r := table.open()
+	if err := r.Install(t.Context(), "nelan0", linuxTestPrefixes[:1]); err != nil {
+		t.Fatal(err)
+	}
+	old := table.rows[0]
+	table.rows = nil // The original interface went away before Remove.
+	if err := r.Remove(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	table.onAdd = func(linuxRouteRow) error {
+		// Another owner now has an indistinguishable entry. Even the old
+		// interface index and metric have been reused.
+		table.rows = append(table.rows, old)
+		return syscall.EEXIST
+	}
+	if err := r.Install(t.Context(), "nelan0", linuxTestPrefixes[:1]); err == nil {
+		t.Fatal("claimed a racing owner's entry")
+	}
+	if table.deletes != 0 || !slices.Equal(table.rows, []linuxRouteRow{old}) {
+		t.Fatalf("deleted an unacknowledged entry: %+v", table)
+	}
+	if _, found, err := readRoutesJournal(table.path); !found || err != nil {
+		t.Fatalf("lost recovery record: %v", err)
+	}
+}
+
 func TestLinuxRoutesRetryRemovalAndCancellation(t *testing.T) {
 	table := newLinuxTable(t)
 	r := table.open()
