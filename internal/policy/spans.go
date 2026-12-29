@@ -11,7 +11,7 @@ import (
 // in a flow sequence. Whitespace and separators outside the spans stay put.
 type span struct{ start, end int }
 
-func (s source) scalar(n *yaml.Node) (span, error) {
+func (s *source) scalar(n *yaml.Node) (span, error) {
 	if n.Kind != yaml.ScalarNode || n.Anchor != "" || n.Style & ^(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0 {
 		return span{}, errLayout
 	}

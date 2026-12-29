@@ -147,6 +147,9 @@ type source struct {
 	data    string
 	lines   []int
 	newline string
+	// Flow sequences can put thousands of Unicode scalars on one line.
+	// Remember the last column so consecutive lookups scan each byte once.
+	cursorLine, cursorColumn, cursorOffset int
 }
 
 func newSource(raw []byte) source {
@@ -174,21 +177,25 @@ func (s source) lineEnd(line int) int {
 }
 
 // YAML columns count Unicode characters. All edit spans are byte offsets.
-func (s source) offset(n *yaml.Node) (int, error) {
+func (s *source) offset(n *yaml.Node) (int, error) {
 	if n.Line < 1 || n.Line > len(s.lines) || n.Column < 1 {
 		return 0, errLayout
 	}
 	start, end := s.lines[n.Line-1], s.lineEnd(n.Line)
-	if n.Line == 1 && strings.HasPrefix(s.data, "\uFEFF") {
+	col := 1
+	if n.Line == s.cursorLine && n.Column >= s.cursorColumn {
+		start, col = s.cursorOffset, s.cursorColumn
+	} else if n.Line == 1 && strings.HasPrefix(s.data, "\uFEFF") {
 		start += 3
 	}
-	for i := 1; i < n.Column; i++ {
+	for ; col < n.Column; col++ {
 		if start >= end {
 			return 0, errLayout
 		}
 		_, width := utf8.DecodeRuneInString(s.data[start:end])
 		start += width
 	}
+	s.cursorLine, s.cursorColumn, s.cursorOffset = n.Line, n.Column, start
 	return start, nil
 }
 

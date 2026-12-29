@@ -167,7 +167,11 @@ func Compare(before, after *Policy, favorites []Favorite) []Impact {
 func CompareWith(before, after *Policy, favorites []Favorite, choices map[string]string) []Impact {
 	impacts := make([]Impact, 0, len(favorites))
 	for _, f := range favorites {
-		b, a := before.evaluate(f.Query, choices, false), after.evaluate(f.Query, choices, false)
+		b := before.evaluate(f.Query, choices, false)
+		a := b
+		if before != after {
+			a = after.evaluate(f.Query, choices, false)
+		}
 		v := Impact{Favorite: f, Before: b, After: a, Uncertain: !b.Certain || !a.Certain, State: a.Expectation(f.Expected)}
 		if !v.Uncertain {
 			v.Changed = b.Target != a.Target
