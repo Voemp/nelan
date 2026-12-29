@@ -609,7 +609,8 @@ func TestBridgeCheckpointAfterUninstallAndPortConflict(t *testing.T) {
 
 func TestBridgePlainYAMLWithAnchorsAndMerges(t *testing.T) {
 	ordinary := []byte("defaults: &defaults\n  mode: rule\n  rules: &normal ['MATCH,DIRECT']\n<<: *defaults\nproxies: &nodes []\nproxy-groups: []\nrules: *normal\n")
-	s := openGateway(t)
+	// Even an online gateway is not yet an approved access declaration.
+	s := openGateway(t, &testGateway{id: "a", rules: []routing.Resource{resource("site", "app.test")}})
 	b := New(s)
 	t.Cleanup(func() { _ = b.Close() })
 	if refs, err := References(ordinary); err != nil || len(refs) != 0 {
@@ -634,6 +635,71 @@ func TestBridgePlainYAMLWithAnchorsAndMerges(t *testing.T) {
 	}
 	if err := b.Preflight([]byte("rules: [\"MATCH,NELAN-\\x41CCESS\"]\n")); err == nil {
 		t.Fatal("escaped unmanaged reference went undetected")
+	}
+}
+
+func TestBridgeUninstallRetainsGuardsAfterMalformedGatewayUpdate(t *testing.T) {
+	g := &testGateway{id: "a", rules: []routing.Resource{
+		resource("site", "app.test"),
+		{AppID: "zero", Domain: "zero.test", Protocol: "tcp"},
+		{AppID: "other", Domain: "other.test", Protocol: "icmp", LastPort: 65535},
+	}}
+	s := openGateway(t, g)
+	b := enabledBridge(t, s, nil)
+	old := approve(t, b, nil)
+	if b.Status().Forwarded != 1 || b.Protected("tcp", "zero.test:443") || b.Protected("tcp", "other.test:443") {
+		t.Fatal("empty gateway ranges affected valid targets")
+	}
+	if err := s.Disconnect(g.id, false); err != nil {
+		t.Fatal(err)
+	}
+	g.rules = []routing.Resource{resource("invalid", "bad.test,DIRECT"), resource("new", "next.test")}
+	connect(t, s, g.id)
+	if _, err := b.Candidate(old); err == nil {
+		t.Fatal("malformed update approved for forwarding")
+	}
+	off, err := b.Uninstall(old)
+	if err != nil || off.Blocked != 2 || off.Forwarded != 0 || bytes.Contains(off.YAML, []byte("bad.test")) {
+		t.Fatalf("uninstall failed to keep valid old and new guards: %s, %v", off.YAML, err)
+	}
+	if err := b.Preflight(off.YAML); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Applied(off.YAML); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{"app.test:443", "next.test:443"} {
+		if decision := b.Guard("tcp", addr); !decision.Protected || decision.Allowed {
+			t.Fatalf("failed to block %s: %+v", addr, decision)
+		}
+	}
+	if err := b.Preflight([]byte(baseConfig)); !errors.Is(err, ErrStale) {
+		t.Fatalf("could remove a known guard after malformed update: %v", err)
+	}
+}
+
+func TestBridgeUninstallWithUnavailableService(t *testing.T) {
+	old := renderFixture(t, []byte(baseConfig), examplePolicy(t), false)
+	b := New(nil)
+	t.Cleanup(func() { _ = b.Close() })
+	if err := b.Restore(old.YAML); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetEnabled(true); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	off, err := b.Uninstall(old.YAML)
+	if err != nil || off.Forwarded != 0 || off.Blocked != old.Forwarded+old.Blocked {
+		t.Fatalf("lost guard without service: %+v %v", off, err)
+	}
+	if err := b.Preflight(off.YAML); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Applied(off.YAML); err != nil {
+		t.Fatal(err)
+	}
+	if decision := b.Guard("tcp", "docs.corp.test:443"); !decision.Protected || decision.Allowed {
+		t.Fatalf("unguarded target after offline uninstall: %+v", decision)
 	}
 }
 

@@ -216,6 +216,15 @@ func (b *Bridge) Uninstall(base []byte) (Draft, error) {
 	return b.draft(base, true)
 }
 
+// Removing an existing proxy and keeping its guards does not require a
+// working gateway service. Enabling the bridge still requires one.
+func (b *Bridge) scope() app.AccessScope {
+	if b.service == nil {
+		return app.AccessScope{}
+	}
+	return b.service.AccessScope()
+}
+
 // An imported configuration may contain additional protected destinations.
 // Preserve them as guards, without importing someone else's approval.
 func guardUnion(approved, imported policy) policy {
@@ -250,10 +259,12 @@ func (b *Bridge) draft(base []byte, uninstall bool) (Draft, error) {
 	if !uninstall && !enabled {
 		return draft, ErrDisabled
 	}
-	if b.service == nil {
-		return draft, ErrUnavailable
+	if uninstall && len(approved) == 0 && len(d.policy) == 0 && len(d.refs) == 0 {
+		// A gateway may already be online when its first review is
+		// cancelled. There is no installed policy to remove in that case.
+		return d.render(base, nil, 0, true)
 	}
-	p, err := compile(b.service.AccessScope(), guardUnion(approved, d.policy), uninstall)
+	p, err := compile(b.scope(), guardUnion(approved, d.policy), uninstall)
 	if err != nil {
 		return draft, err
 	}
@@ -360,20 +371,13 @@ func (b *Bridge) checkLocked(d *document) error {
 	if d.port == b.approvedPort && slices.Equal(d.policy, b.approved) {
 		return nil
 	}
-	if b.service == nil {
-		return ErrUnavailable
-	}
-	scope := b.service.AccessScope()
 	seed := guardUnion(b.approved, d.policy)
-	expected, err := compile(scope, seed, !b.enabled)
+	// A guard-only uninstall has neither an outbound nor any pins. Check
+	// it directly, even while enabled and unable to compile a new grant.
+	uninstall := !b.enabled || d.port == 0 && !slices.ContainsFunc(d.policy, func(r rule) bool { return r.pin })
+	expected, err := compile(b.scope(), seed, uninstall)
 	if err != nil {
 		return err
-	}
-	if !slices.Equal(d.policy, expected) && b.enabled && d.port == 0 {
-		expected, err = compile(scope, seed, true)
-		if err != nil {
-			return err
-		}
 	}
 	if !slices.Equal(expected, d.policy) {
 		return ErrStale

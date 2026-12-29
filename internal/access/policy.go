@@ -55,15 +55,17 @@ func validDomain(domain string) bool {
 }
 
 func conditions(r routing.Resource) ([]condition, error) {
+	// Gateways can also advertise port zero and protocols other than
+	// TCP/UDP. These entries match no valid routing.ParseTarget result.
 	if r.LastPort == 0 || r.FirstPort > r.LastPort {
-		return nil, errors.New("安全接入资源的端口范围无效")
+		return nil, nil
 	}
 	c := condition{network: r.Protocol, first: max(1, r.FirstPort), last: r.LastPort}
 	if c.network == "all" {
 		c.network = "tcp"
 	}
 	if c.network != "tcp" && c.network != "udp" {
-		return nil, errors.New("安全接入资源的协议不受支持")
+		return nil, nil
 	}
 	var result []condition
 	if r.Domain != "" {
@@ -259,7 +261,15 @@ func compile(scope app.AccessScope, approved policy, uninstall bool) (policy, er
 		for _, res := range profile.Resources {
 			items, err := conditions(res)
 			if err != nil {
+				if uninstall {
+					// A malformed update cannot remove any of the guards
+					// seeded above, or prevent revoking the old grants.
+					continue
+				}
 				return nil, err
+			}
+			if len(items) == 0 {
+				continue
 			}
 			var token string
 			if !uninstall && res.Protocol != "udp" && !profile.Disabled[res.AppID] {
@@ -280,14 +290,20 @@ func compile(scope app.AccessScope, approved policy, uninstall bool) (policy, er
 	for _, choice := range scope.Choices {
 		t := choice.Target
 		c, err := exact(t)
+		if uninstall {
+			if err == nil {
+				claims[c] = nil
+			}
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		if _, exists := pins[c]; exists {
 			return nil, errors.New("同一安全接入目标存在多个归属记录")
 		}
-		pin := rule{match: c, pin: !uninstall}
-		if !uninstall && t.Network == "tcp" {
+		pin := rule{match: c, pin: true}
+		if t.Network == "tcp" {
 			for _, profile := range scope.Profiles {
 				if profile.ID != choice.ProfileID {
 					continue
