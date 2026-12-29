@@ -4,17 +4,59 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestMobileManifest(t *testing.T) {
+	data, err := os.ReadFile("mygo-plugin.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plugin struct {
+		Mobile struct {
+			ID  string
+			IOS struct {
+				Class        string
+				Sources      []string
+				Frameworks   []string
+				Entitlements map[string][]string
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &plugin); err != nil {
+		t.Fatal(err)
+	}
+	ios := plugin.Mobile.IOS
+	if plugin.Mobile.ID != pluginID || ios.Class != "NelanVPNPlugin" ||
+		!slices.Contains(ios.Frameworks, "NetworkExtension") ||
+		!slices.Contains(ios.Entitlements["com.apple.developer.networking.networkextension"], "packet-tunnel-provider") ||
+		!slices.Contains(ios.Entitlements["com.apple.security.application-groups"], "group.top.voemp.nelan") {
+		t.Fatal("incorrect MyGo registration or capabilities")
+	}
+	var sources []string
+	for _, pattern := range ios.Sources {
+		files, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, files...)
+	}
+	if !slices.Contains(sources, filepath.Join("ios", ios.Class+".swift")) {
+		t.Fatal("MyGo will not compile the registered plugin")
+	}
+}
 
 func TestCallPreservesRequestAndBusinessFailure(t *testing.T) {
 	const request = `{"op":"review","yaml":"# 中文 e\u0301\r\nmode: rule\n"}`
 	const failure = `{"ok":false,"code":"review_unavailable","error":"需确认后校验"}`
 	response, err := call(t.Context(), request, func(_ context.Context, method string, args, out any) error {
 		m := args.(map[string]string)
-		if method != "call" || m["id"] == "" || m["request"] != request {
+		if method != "call" || m["id"] == "" || m["op"] != "review" || m["request"] != request {
 			t.Fatal("unexpected native invocation")
 		}
 		return json.Unmarshal([]byte(failure), out)

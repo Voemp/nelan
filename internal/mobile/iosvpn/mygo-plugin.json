@@ -1,0 +1,14 @@
+{
+  "mobile": {
+    "id": "nelanVPN",
+    "ios": {
+      "class": "NelanVPNPlugin",
+      "sources": ["ios/*.swift"],
+      "frameworks": ["NetworkExtension", "CryptoKit"],
+      "entitlements": {
+        "com.apple.developer.networking.networkextension": ["packet-tunnel-provider"],
+        "com.apple.security.application-groups": ["group.top.voemp.nelan"]
+      }
+    }
+  }
+}

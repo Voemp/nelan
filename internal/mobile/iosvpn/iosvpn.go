@@ -31,12 +31,13 @@ func call(ctx context.Context, request string, invoke invokeFunc) (string, error
 		return "", err
 	}
 	// Marshal would replace invalid UTF-8 and change the reviewed document.
-	if !utf8.ValidString(request) || !json.Valid([]byte(request)) {
+	var command struct{ Op string }
+	if !utf8.ValidString(request) || json.Unmarshal([]byte(request), &command) != nil || command.Op == "" {
 		return "", errors.New("iOS VPN 请求必须是有效的 UTF-8 JSON")
 	}
 	id := rand.Text()
 	var response json.RawMessage
-	err := invoke(ctx, "call", map[string]string{"id": id, "request": request}, &response)
+	err := invoke(ctx, "call", map[string]string{"id": id, "op": command.Op, "request": request}, &response)
 	if err != nil {
 		if ctx.Err() != nil {
 			// MyGo cancellation only stops waiting. Also invalidate any pending
