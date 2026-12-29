@@ -4,7 +4,7 @@ import Foundation
 // packet queue. The opposite direction blocks only on its dedicated reader.
 final class PacketPump {
     static let mtu = 1400
-    typealias Read = (@escaping ([Data], [NSNumber]) -> Void) -> Void
+    typealias Read = (@escaping @Sendable ([Data], [NSNumber]) -> Void) -> Void
     typealias Write = ([Data], [NSNumber]) -> Bool
 
     private let input = DispatchQueue(label: "nelan.tunnel.input", qos: .userInitiated)

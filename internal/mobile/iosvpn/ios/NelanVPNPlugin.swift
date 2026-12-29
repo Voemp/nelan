@@ -138,9 +138,14 @@ private struct NelanVPNControl {
                 // Query the real owner once, never apply a reload twice.
                 let snapshot = try NelanCommand(Data(#"{"op":"snapshot"}"#.utf8))
                 let actual = try await message(snapshot, session: session, group: group)
-                guard actual["ok"] as? Bool == true,
-                      actual["revision"] as? String == command.revision else { throw NelanProblem.unavailable }
-                response = actual
+                guard actual["ok"] as? Bool == true, actual["running"] as? Bool == true,
+                      let revision = actual["revision"] as? String else { throw NelanProblem.unavailable }
+                if revision == command.revision {
+                    response = actual
+                } else {
+                    let reason = revision == command.base ? "未能确认热加载，上一配置仍在运行。" : "运行版本已变化，请刷新后重新预览。"
+                    response = actual.merging(NelanProblem("reload_unconfirmed", reason).json) { _, failure in failure }
+                }
             }
             let current = self.phase(of: manager, previous: group.phase)
             if command.op != .review {

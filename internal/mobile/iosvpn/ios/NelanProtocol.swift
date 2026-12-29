@@ -29,7 +29,7 @@ enum NelanPhase: String {
         switch self {
         case .stopped: return "iOS 隧道已停止"
         case .starting: return "iOS 隧道正在连接"
-        case .running: return "iOS 隧道已连接，仅接管 IPv4"
+        case .running: return "iOS 隧道已连接，处理 IPv4 TCP 和 UDP"
         case .stopping: return "iOS 隧道正在断开"
         case .interrupted: return "iOS 隧道已中断，请重新连接"
         case .revoked: return "系统 VPN 配置已移除或停用，请重新授权"
@@ -42,6 +42,11 @@ enum NelanPhase: String {
         response["status"] = status
         response["mode"] = "packet"
         response["running"] = self == .running
+        if self != .running {
+            response["revision"] = body["revision"] ?? ""
+            for key in ["groups", "rules", "connections"] where body[key] == nil { response[key] = [Any]() }
+            for key in ["uploadTotal", "downloadTotal"] where body[key] == nil { response[key] = 0 }
+        }
         return response
     }
 }

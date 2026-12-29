@@ -11,6 +11,14 @@ enum ProtocolChecks {
     }
 
     static func main() throws {
+        let stopped = NelanPhase.stopped.result()
+        precondition(stopped["running"] as? Bool == false && stopped["revision"] as? String == "")
+        for key in ["groups", "rules", "connections"] {
+            precondition((stopped[key] as? [Any])?.isEmpty == true)
+        }
+        let preview = NelanPhase.stopped.result(["ok": true, "revision": "candidate", "rules": ["MATCH"]])
+        precondition(preview["revision"] as? String == "candidate" && preview["rules"] as? [String] == ["MATCH"])
+
         let yaml = "# e\u{301}\r\nmode: rule\r\n"
         let revision = "db404a1f3d89f16602fe56395a11db4084a9812d8cf431195e2073c7557a42b6"
         var input: NelanJSON = [
@@ -25,6 +33,9 @@ enum ProtocolChecks {
         input["yaml"] = yaml.precomposedStringWithCanonicalMapping
         rejected { _ = try command() }
         input["yaml"] = yaml.replacingOccurrences(of: "\r\n", with: "\n")
+        rejected { _ = try command() }
+        input["op"] = "review"
+        input["yaml"] = String(repeating: "中", count: 700_000)
         rejected { _ = try command() }
         input["yaml"] = yaml
         input["op"] = "reload"
