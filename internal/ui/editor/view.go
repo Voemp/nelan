@@ -55,11 +55,13 @@ func (m *Model) mount(expanded bool) {
 	st.Theme.Tokens[code.TokenProperty] = code.TokenStyle{Color: kit.Tokens.AccentFg, Bold: true}
 	st.Theme.Tokens[code.TokenNumber] = code.TokenStyle{Color: kit.Tokens.Warning}
 	st.Theme.Tokens[code.TokenComment] = code.TokenStyle{Color: kit.Tokens.TextMuted}
+	st.Theme.Tokens[code.TokenOperator] = code.TokenStyle{Color: kit.Tokens.TextMuted}
+	st.Theme.Tokens[code.TokenString] = code.TokenStyle{Color: kit.Tokens.Success}
 	st.RenderFindBar = func(bar ui.Element, f *code.FindBar) {
 		code.DefaultFindBar(bar, f)
 		// MyGo selects a typed query's first match during layout, after its
 		// ordinary input notification. Follow the resulting status as well.
-		ui.Watch(f.Status().Get, func(_, _ string) {
+		ui.Watch(func() [2]string { return [2]string{f.Query().Get(), f.Status().Get()} }, func(_, _ [2]string) {
 			ui.OnCleanup(ui.Current().After(0, st.Refresh))
 		})
 	}
@@ -94,6 +96,16 @@ func (m *Model) mount(expanded bool) {
 			s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0),
 		)
 		m.observe()
+		m.watchChanges()
+		// A remount keeps the old viewport's scroll offset. Once the new
+		// viewport is measured, reveal the caret without changing selections.
+		ui.Watch(m.view.Size().Get, func(size, _ ui.Size) {
+			if size.Height > 0 {
+				if r, ok := st.Rect(st.Cursor()); ok && (r.Y < 0 || r.Y+r.H > size.Height) {
+					st.Run(code.ScrollCursorCenter)
+				}
+			}
+		})
 		m.hover(hover, expanded)
 		divider()
 		m.footer(expanded)
@@ -117,7 +129,9 @@ func (m *Model) header(expanded bool) {
 		kit.Button("config.yaml", kit.WithIcon(kit.IconCode), kit.WithVariant(kit.ButtonGhost),
 			kit.WithAriaLabel("跳转到配置区段"), kit.WithKey("yaml-sections"),
 			kit.WithSize(kit.SizeSM), kit.WithStyle(s.Padding(0, 5), s.Gap(4)),
-		).PopoverMenuButton(m.sections).Tooltip("跳转到配置区段")
+		).PopoverMenuButton(m.sections).Tooltip("跳转到配置区段").Children(func() {
+			kit.Icon(kit.IconChevronDown, 12, kit.Tokens.TextMuted)
+		})
 		ui.Show(m.Dirty, func() {
 			ui.Text("草稿").Style(kit.TextCaption, s.TextColor(kit.Tokens.Warning), oneLine)
 		})

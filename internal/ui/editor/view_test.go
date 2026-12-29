@@ -48,6 +48,48 @@ func assertCleanUI(t *testing.T, tt *ui.Tester) {
 	}
 }
 
+func TestCursorRemainsVisibleWhenRestoringSidebar(t *testing.T) {
+	h := mountEditor(t)
+	m := h.model
+	h.large.Set(true)
+	h.Frame()
+	m.Locate(16)
+	h.Frame()
+	before := m.state.Selection()
+	h.large.Set(false)
+	h.Frame()
+	h.Frame()
+	r, ok := m.state.Rect(m.state.Cursor())
+	if !ok || r.Y < 0 || r.Y+r.H > m.view.Bounds().H || before != m.state.Selection() {
+		t.Fatalf("restored cursor outside document: rect=%+v viewport=%+v", r, m.view.Bounds())
+	}
+}
+
+func TestEditorChangeMarkers(t *testing.T) {
+	h := mountEditor(t)
+	m := h.model
+	edited := strings.Replace(sample, "mixed-port: 7890", "mixed-port: 7891", 1)
+	edited = strings.Replace(edited, "  stack: mixed\n", "", 1)
+	edited = strings.Replace(edited, "proxy-groups:", "allow-lan: false\nproxy-groups:", 1)
+	h.large.Set(true)
+	m.SetText(edited)
+	h.Frame()
+	h.Frame()
+	h.capture(t, "changes")
+	if len(m.state.Blocks()) != 1 || len(m.state.LineBackgrounds) != 2 {
+		t.Fatal("expected one deletion marker and two highlighted spans")
+	}
+	m.Export()
+	if h.exported != edited {
+		t.Fatal("decorations changed exported YAML")
+	}
+	m.Undo()
+	h.Frame()
+	if len(m.state.Blocks()) != 0 || len(m.state.LineBackgrounds) != 0 {
+		t.Fatal("decorations remained after undo")
+	}
+}
+
 type harness struct {
 	*ui.Tester
 	model              *Model
