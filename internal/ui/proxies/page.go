@@ -174,6 +174,7 @@ type page struct {
 	compact *ui.Memo[bool]
 	chosen  *ui.Memo[item]
 	probe   *ui.Signal[*probePlan]
+	tuning  *ui.Signal[*toleranceRequest]
 }
 
 var (
@@ -214,6 +215,10 @@ func (m *Model) Page() {
 		ui.Show(func() bool { return m.inspected.Get() != nil }, p.details)
 		if m.Delay != nil {
 			kit.ModalFor(p.probe, 500, p.probeDialog, kit.WithModalTitle("延迟测试"))
+		}
+		if m.Preview != nil {
+			p.tuning = ui.NewSignal[*toleranceRequest](nil)
+			kit.ModalFor(p.tuning, 480, p.toleranceDialog, kit.WithModalTitle("自动选择容差"))
 		}
 	})
 }

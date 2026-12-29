@@ -191,6 +191,16 @@ func (p *page) details() {
 				ui.Show(func() bool { return id.name != "" && c().groups[id.name] != nil }, func() {
 					small("进入策略组", func() { p.Reveal(id.name, "") })
 				})
+				if p.Preview != nil && id.group != "" {
+					ui.Show(func() bool { return strings.EqualFold(p.group(id.group).Type, "url-test") }, func() {
+						small("自动选择容差", func() {
+							d := p.data.Peek()
+							if g := d.groups[id.group]; g != nil && !ui.Untrack(p.Busy) {
+								p.tuning.Set(&toleranceRequest{d.document, g.Group})
+							}
+						}).Disabled(p.Busy)
+					})
+				}
 				if p.Delay != nil {
 					kit.Button("测试延迟", kit.WithIcon(gauge), kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost),
 						kit.WithDisabled(func() bool { _, ok := c().live[name]; return p.Busy() || !ok }),
