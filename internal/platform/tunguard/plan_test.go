@@ -72,6 +72,11 @@ func TestResolveDeviceAndIPv6(t *testing.T) {
 	if err != nil || actual.Device != "utun1" || len(actual.Inet6Address) != 0 {
 		t.Fatalf("automatic macOS name: %+v %v", actual, err)
 	}
+	ambiguous := p
+	ambiguous.Device = "utun01"
+	if _, err := ambiguous.resolve(s); err == nil {
+		t.Fatal("accepted an ambiguous utun number")
+	}
 	s.Platform = "windows"
 	s.ForceIPv6 = true
 	actual, err = p.resolve(s)

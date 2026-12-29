@@ -46,7 +46,9 @@ type Rule struct {
 	IPv6                  bool
 	Priority, Table, Goto int
 	Input, Output         string
-	Signature             string // identifies changes to selectors not used in planning
+	MainBypass            bool   // inverted DNS-port selector, suppressing the main default
+	Restricted            bool   // a selector cannot prove a general lookup in the TUN table
+	Signature             string // detects changes to all other selectors
 }
 
 // Evidence records OS observations. This cannot establish application traffic,
@@ -59,9 +61,13 @@ type Evidence struct {
 	Rules    []Rule
 }
 
+func deviceNameEqual(platform, a, b string) bool {
+	return a == b || platform == "windows" && strings.EqualFold(a, b)
+}
+
 func (s Snapshot) device(name string) *Interface {
 	for i := range s.Interfaces {
-		if s.Interfaces[i].Name == name || s.Platform == "windows" && strings.EqualFold(s.Interfaces[i].Name, name) {
+		if deviceNameEqual(s.Platform, s.Interfaces[i].Name, name) {
 			return &s.Interfaces[i]
 		}
 	}
@@ -310,14 +316,20 @@ func (s Snapshot) inspectRules(p Plan, active bool, e *Evidence) error {
 		if !band(r.Priority) && !band(r.Goto) && r.Table != p.IPRoute2TableIndex && r.Input != p.Device && r.Output != p.Device {
 			continue
 		}
-		if !active || !band(r.Priority) || r.Table > 0 && r.Table != 254 && r.Table != p.IPRoute2TableIndex || r.Goto > 0 && !band(r.Goto) {
+		otherTable := r.Table > 0 && r.Table != p.IPRoute2TableIndex && !(r.Table == 254 && r.MainBypass)
+		badJump := r.Goto > 0 && (!band(r.Goto) || r.Goto <= r.Priority || r.Table > 0)
+		otherInterface := r.Output != "" || r.Table == p.IPRoute2TableIndex && r.Input != "" && r.Input != "lo"
+		// With strict-route, a disabled IPv6 family may have an unreachable
+		// rule but cannot have a table lookup or an interface jump.
+		unexpectedIPv6 := r.IPv6 && len(p.Inet6Address) == 0 && (!p.StrictRoute || r.Table > 0 || r.Goto > 0 || r.Input != "")
+		if !active || !band(r.Priority) || otherTable || badJump || otherInterface || unexpectedIPv6 {
 			return fmt.Errorf("%w：Linux 策略路由优先级 %d 或路由表 %d 被占用", ErrConflict, r.Priority, r.Table)
 		}
 		family := 0
 		if r.IPv6 {
 			family = 1
 		}
-		if r.Table == p.IPRoute2TableIndex {
+		if r.Table == p.IPRoute2TableIndex && !r.Restricted {
 			hasTable[family] = true
 		}
 		if r.Input == p.Device && r.Goto == last {

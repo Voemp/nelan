@@ -65,7 +65,7 @@ func readRecord(path string) (record, bool, error) {
 	if err != nil || !slices.Equal(j.Targets, targets) {
 		return record{}, false, invalid
 	}
-	if o := j.Observed; o != nil && (o.Index <= 0 || o.Device != j.Plan.Device || len(o.Routes) != len(targets)) {
+	if o := j.Observed; o != nil && (o.Index <= 0 || !deviceNameEqual(j.Platform, o.Device, j.Plan.Device) || len(o.Routes) != len(targets)) {
 		return record{}, false, invalid
 	}
 	j.digest = sha256.Sum256(data)

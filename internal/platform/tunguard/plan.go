@@ -6,7 +6,6 @@ package tunguard
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
 	"net/netip"
 	"slices"
@@ -123,6 +122,11 @@ func (p *Plan) defaults() {
 func (p Plan) resolve(s Snapshot) (Plan, error) {
 	p.defaults()
 	if s.Platform == "darwin" && (p.Device == "" || !utunName(p.Device)) {
+		if suffix, ok := strings.CutPrefix(p.Device, "utun"); ok {
+			if _, err := strconv.ParseInt(suffix, 10, 16); err == nil {
+				return Plan{}, errors.New("macOS utun 编号必须是无符号且无前导零的十进制数")
+			}
+		}
 		// Mihomo picks the first free utun number for a missing or non-utun
 		// name. Pin that exact choice before the sidecar starts.
 		for n := 0; n <= len(s.Interfaces); n++ {
@@ -181,7 +185,7 @@ func (p Plan) validate(platform string) error {
 			return errors.New("无效的 macOS utun 设备名")
 		}
 	default:
-		return fmt.Errorf("当前平台不支持 TUN 路由验证")
+		return errors.New("当前平台不支持 TUN 路由验证")
 	}
 	if len(p.Inet4Address) != 1 || !p.Inet4Address[0].Addr().Is4() || p.Inet4Address[0].Bits() != 30 || len(p.Inet6Address) > 64 {
 		return errors.New("无效的 TUN 地址配置")

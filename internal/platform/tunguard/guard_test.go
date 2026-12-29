@@ -225,6 +225,11 @@ func TestGuardRejectsPartialAndForeignObservations(t *testing.T) {
 		{"no policy", func(s *Snapshot) { s.Rules = s.Rules[:3] }},
 		{"missing loop guard", func(s *Snapshot) { s.Rules[3].Input = "other" }},
 		{"external policy", func(s *Snapshot) { s.Rules = append(s.Rules, Rule{Priority: 9003, Table: 123}) }},
+		{"unrelated main table lookup", func(s *Snapshot) { s.Rules = append(s.Rules, Rule{Priority: 9003, Table: 254}) }},
+		{"wrong family", func(s *Snapshot) { s.Rules = append(s.Rules, Rule{Priority: 9003, IPv6: true}) }},
+		{"unrelated output interface", func(s *Snapshot) { s.Rules[4].Output = "eth0" }},
+		{"only subnet route", func(s *Snapshot) { s.Rules[4].Restricted = true }},
+		{"backwards policy jump", func(s *Snapshot) { s.Rules = append(s.Rules, Rule{Priority: 9004, Goto: 9001}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, h, path := setup(t, "linux")
@@ -274,6 +279,34 @@ func TestGuardDetectsReplacementOnRecheck(t *testing.T) {
 			t.Fatal("exposed stale evidence")
 		}
 		assertJournal(t, path, true)
+	}
+}
+
+func TestGuardAcceptsRecognizedPlatformDetails(t *testing.T) {
+	for _, platform := range []string{"windows", "linux"} {
+		g, h, path := setup(t, platform)
+		if err := g.Prepare(t.Context(), mustPlan(t, "tun: {enable: true}")); err != nil {
+			t.Fatal(err)
+		}
+		h.activate(t, path)
+		if platform == "windows" {
+			h.state.Interfaces[2].Name = "META"
+		} else {
+			h.state.Rules = append(h.state.Rules,
+				Rule{Priority: 9000, Table: 2022, Restricted: true},
+				Rule{Priority: 9001, Table: 254, MainBypass: true, Restricted: true})
+		}
+		if err := g.Verify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		assertJournal(t, path, true)
+		if err := g.Verify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		h.state = original(platform)
+		if err := g.Recover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
