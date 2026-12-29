@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -12,6 +13,8 @@ import (
 	"nelan/internal/profile"
 
 	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/adapter/outboundgroup"
+	"github.com/metacubex/mihomo/common/structure"
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
@@ -26,6 +29,7 @@ var (
 	errDNS        = errors.New("移动 VPN 需要在 YAML 中明确启用 dns.enable 并填写 dns.nameserver")
 	tunnelNetwork = netip.MustParsePrefix("198.18.0.1/30")
 	dnsEndpoint   = netip.MustParseAddrPort("198.18.0.2:53")
+	optionKey     = strings.NewReplacer("-", "", "_", "")
 )
 
 func init() {
@@ -105,12 +109,16 @@ func (r *reviewed) validate() error {
 		c.ExternalDohServer != "" || c.ExternalUI != "" || c.Secret != "" {
 		return errors.New("内嵌内核不开放外部控制器或仪表盘")
 	}
-	if c.Tun.Enable || c.Tun.FileDescriptor != 0 || c.Tun.AutoRedirect || c.IPTables.Enable || c.NTP.Enable || c.NTP.WriteToSystem ||
+	if !r.systemTUNOnly() || c.IPTables.Enable || c.NTP.Enable || c.NTP.WriteToSystem ||
 		c.RoutingMark != 0 || c.Interface != "" || c.DNS.ListenRoutingMark != 0 || c.ClashForAndroid.AppendSystemDNS {
 		return errors.New("系统 VPN、文件描述符、出站接口和路由必须由系统授权，不能写入 YAML")
 	}
+	// Even a disabled sniffer parses its domain and address matchers, which
+	// can trigger GeoIP/GEOSITE resource initialization in ParseRawConfig.
+	sn := c.Sniffer
 	if c.GeoAutoUpdate || len(c.RuleProvider) > 0 || len(c.ProxyProvider) > 0 || len(c.SubRules) > 0 || c.Profile.StoreFakeIP ||
-		len(c.TLS.CustomTrustCert) > 0 || c.TLS.Certificate != "" || c.TLS.PrivateKey != "" || c.Sniffer.Enable {
+		len(c.TLS.CustomTrustCert) > 0 || c.TLS.Certificate != "" || c.TLS.PrivateKey != "" || sn.Enable ||
+		len(sn.ForceDomain)+len(sn.SkipDomain)+len(sn.SkipSrcAddress)+len(sn.SkipDstAddress) != 0 {
 		return errors.New("请先移除或内联外部资源，移动端暂不支持提供器、子规则、证书文件、嗅探和磁盘缓存")
 	}
 	for _, key := range []string{"geox-url", "external-ui-url", "external-ui-name", "experimental", "profile.store-selected", "keep-alive-idle", "keep-alive-interval", "disable-keep-alive", "inbound-tfo", "inbound-mptcp", "find-process-mode"} {
@@ -130,7 +138,7 @@ func (r *reviewed) validate() error {
 			return errYAML
 		}
 		for _, v := range hosts {
-			if _, err := netip.ParseAddr(v); err != nil {
+			if _, err := netip.ParseAddr(v); err != nil || virtualHost(v) {
 				return errors.New("移动端 hosts 仅支持明确的 IP 地址")
 			}
 		}
@@ -158,35 +166,38 @@ func (r *reviewed) validate() error {
 		}
 		_ = proxy.Close()
 	}
+	groupDecoder := structure.NewDecoder(structure.Option{TagName: "group", WeaklyTypedInput: true})
 	for i, g := range d.Groups {
 		m := c.ProxyGroup[i]
+		var options outboundgroup.GroupCommonOption
 		if !safeName(g.Name) || m["name"] != g.Name || m["type"] != g.Type || len(g.Members) == 0 ||
 			len(g.Members) > 1024 || g.IncludeAll || g.IncludeAllProxies || g.IncludeAllProviders || len(g.Use) > 0 ||
-			!safeOptions(m) {
+			!safeOptions(m) || groupDecoder.Decode(m, &options) != nil || len(options.Use) != 0 {
 			return fmt.Errorf("第 %d 行策略组需列出有序的本地成员", g.Line)
 		}
 		switch g.Type {
 		case "select":
-			if _, has := m["interval"]; has {
+			if options.Interval != 0 {
 				return fmt.Errorf("第 %d 行手动组不能设置自动探测间隔", g.Line)
 			}
 		case "url-test", "fallback", "load-balance":
-			check, _ := m["url"].(string)
-			u, err := url.Parse(check)
+			u, err := url.Parse(options.URL)
 			if err != nil || u.Hostname() == "" || u.User != nil || virtualHost(u.Hostname()) || (u.Scheme != "https" && u.Scheme != "http") {
 				return fmt.Errorf("第 %d 行自动组需明确可审阅的 HTTP 或 HTTPS 健康检查地址", g.Line)
 			}
-			if v, set := m["interval"]; set {
-				if n, ok := v.(int); !ok || n < 30 || n > 86400 {
-					return fmt.Errorf("第 %d 行健康检查间隔须为 30 到 86400 秒", g.Line)
-				}
+			if n := options.Interval; n != 0 && (n < 30 || n > 86400) {
+				return fmt.Errorf("第 %d 行健康检查间隔须为 30 到 86400 秒", g.Line)
+			}
+			if n := options.TestTimeout; n < 0 || n > 30000 {
+				return fmt.Errorf("第 %d 行健康检查超时应在 0 到 30000 毫秒内", g.Line)
 			}
 		default:
 			return fmt.Errorf("第 %d 行策略组类型不受支持", g.Line)
 		}
 	}
 	for i, row := range d.Rules {
-		if row.Raw != c.Rule[i] || len(row.Raw) > 4096 {
+		if row.Raw != c.Rule[i] || len(row.Raw) > 4096 || strings.Contains(row.Raw, "://") ||
+			strings.Contains(row.Raw, "@") || strings.IndexFunc(row.Raw, unicode.IsControl) >= 0 {
 			return errYAML
 		}
 		tp, payload, target, params := rc.ParseRulePayload(row.Raw, true)
@@ -204,6 +215,22 @@ func (r *reviewed) validate() error {
 	return nil
 }
 
+func (r *reviewed) systemTUNOnly() bool {
+	// The parser defaults auto-route and auto-detect-interface to true even
+	// with tun disabled. Accept their absence or an explicit opt-out. Do not
+	// change the original YAML or silently discard platform routing policy.
+	t := r.raw.Tun
+	def := config.DefaultRawConfig().Tun
+	if _, set := r.doc.Locate("tun.auto-route"); set && t.AutoRoute {
+		return false
+	}
+	if _, set := r.doc.Locate("tun.auto-detect-interface"); set && t.AutoDetectInterface {
+		return false
+	}
+	t.AutoRoute, t.AutoDetectInterface = def.AutoRoute, def.AutoDetectInterface
+	return reflect.DeepEqual(t, def)
+}
+
 func (r *reviewed) checkDNS() error {
 	c := r.raw.DNS
 	if c.Enable {
@@ -211,7 +238,7 @@ func (r *reviewed) checkDNS() error {
 			return errDNS
 		}
 	}
-	if len(c.Fallback) != 0 || c.NameServerPolicy != nil || c.ProxyServerNameserverPolicy != nil || c.FakeIPFilterMode == C.FilterRule ||
+	if len(c.Fallback) != 0 || c.RespectRules || c.NameServerPolicy != nil || c.ProxyServerNameserverPolicy != nil || c.FakeIPFilterMode == C.FilterRule ||
 		c.CacheMaxSize < 0 || c.CacheMaxSize > 8192 || c.FakeIPRange6 != "" {
 		return errors.New("移动端 DNS 暂不支持外部过滤、回退策略或过大的缓存")
 	}
@@ -222,7 +249,12 @@ func (r *reviewed) checkDNS() error {
 	}
 	for _, list := range [][]string{c.NameServer, c.DefaultNameserver, c.ProxyServerNameserver, c.DirectNameServer} {
 		for _, s := range list {
-			if !strings.Contains(s, "://") {
+			if s == "system" {
+				return errors.New("不支持系统 DNS 上游，请明确指定 DNS 服务器")
+			}
+			if ip, err := netip.ParseAddr(s); err == nil && ip.Is6() {
+				s = "udp://[" + s + "]"
+			} else if !strings.Contains(s, "://") {
 				s = "udp://" + s
 			}
 			u, err := url.Parse(s)
@@ -253,7 +285,7 @@ func safeOptions(v any) bool {
 	switch m := v.(type) {
 	case map[string]any:
 		for k, value := range m {
-			k = strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(k))
+			k = optionKey.Replace(strings.ToLower(k))
 			switch k {
 			case "interfacename", "routingmark", "certificate", "privatekey", "dialerproxy", "clientkey", "clientcert", "plugin", "pluginopts", "filter", "excludefilter", "excludetype", "smux", "echopts", "includeall", "includeallproxies", "includeallproviders":
 				return false
