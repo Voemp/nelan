@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"nelan/internal/network"
@@ -30,13 +31,28 @@ func (e Exit) usable() error {
 // Probe checks only this terminal's rights. It changes neither selection nor
 // local capture and never downloads configuration or diagnostics.
 func (s *Service) Probe(ctx context.Context, id string) (Exit, error) {
+	exit, _, err := s.probe(ctx, id, nil)
+	return exit, err
+}
+
+func (s *Service) probe(ctx context.Context, id string, ids []string) (Exit, []Evidence, error) {
 	start := time.Now()
-	res, err := s.exchange(ctx, id, opStatus, "")
+	res, err := s.exchange(ctx, id, opInspect, "", ids...)
+	sessions := err == nil
+	if errors.Is(err, ErrDenied) {
+		// Older hosts deny unknown operations. Probe the original read-only
+		// status endpoint, never retry a denied CONNECT through another path.
+		res, err = s.exchange(ctx, id, opStatus, "")
+	}
 	if err != nil {
-		return Exit{Node: res.node}, err
+		return Exit{Node: res.node}, nil, err
+	}
+	var rows []Evidence
+	if len(res.data) != 0 && (decodeJSON(res.data, &rows) != nil || len(rows) > len(ids)) {
+		return Exit{Node: res.node}, nil, ErrUnavailable
 	}
 	return Exit{Node: res.node, Permissions: res.Permissions, Sharing: res.Sharing, Ready: res.Ready,
-		SecureReady: res.SecureReady, Latency: time.Since(start)}, nil
+		SecureReady: res.SecureReady, Latency: time.Since(start), Sessions: sessions, Details: res.Details}, rows, nil
 }
 
 // UseRemote selects an authenticated, available and authorized host. When
@@ -105,6 +121,7 @@ func (s *Service) ConfirmDirect(ctx context.Context, apply Takeover) error {
 }
 
 func (s *Service) stopLocked() {
+	s.forwarded = nil
 	if s.stop != nil {
 		s.stop()
 		s.stop, s.forward = nil, nil
@@ -154,14 +171,18 @@ func (s *Service) DialContext(ctx context.Context, network, address string) (net
 		return nil, err
 	}
 	s.mu.Lock()
-	lifetime, id := s.forward, s.state.Exit.ID
+	live, lifetime, id, owner := s.live, s.forward, s.state.Exit.ID, s.state.Self.ID
+	op := opConnect
+	if s.state.Exit.Sessions {
+		op = opSession
+	}
 	s.mu.Unlock()
 	if lifetime == nil {
 		return nil, ErrBlocked
 	}
 	dialCtx, cancel := bounded(ctx, lifetime, handshakeLimit)
 	defer cancel()
-	res, err := s.exchange(dialCtx, id, opConnect, addr)
+	res, err := s.exchange(dialCtx, id, op, addr)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -178,11 +199,40 @@ func (s *Service) DialContext(ctx context.Context, network, address string) (net
 		}
 		return nil, err
 	}
-	if lifetime.Err() != nil || ctx.Err() != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if lifetime != s.forward || lifetime.Err() != nil || ctx.Err() != nil || s.live != live || owner != s.state.Self.ID {
 		_ = res.conn.Close()
 		return nil, ErrBlocked
 	}
-	return &stream{Conn: res.conn, stop: context.AfterFunc(lifetime, func() { _ = res.conn.Close() })}, nil
+	stop := context.AfterFunc(lifetime, func() { _ = res.conn.Close() })
+	c := &stream{Conn: res.conn, finish: func() { stop() }}
+	if op == opSession {
+		r := &record{Evidence: Evidence{SessionID: res.SessionID, HostID: id, TerminalID: owner,
+			Network: "tcp", Target: addr}}
+		if res.Secure {
+			r.Outcome = HostSecure
+		}
+		for _, other := range s.forwarded {
+			if other.SessionID == r.SessionID {
+				_ = c.Close()
+				return nil, ErrIdentity
+			}
+		}
+		s.forwarded = remember(s.forwarded, r)
+		c.observe = func(n int) { s.count(live, r, false, n) }
+		c.finish = func() {
+			stop()
+			s.mu.Lock()
+			r.Closed = true
+			s.changedLocked()
+			s.mu.Unlock()
+			signal(live.refresh)
+		}
+		s.changedLocked()
+		signal(live.refresh)
+	}
+	return c, nil
 }
 
 // ListenSOCKS binds only a loopback SOCKS5 TCP entry. The caller owns Close
@@ -191,13 +241,27 @@ func (s *Service) ListenSOCKS(address string) (*network.SOCKS, error) {
 	return network.ListenSOCKS(address, s.DialContext)
 }
 
+// Wrap the two ends only after their respective handshakes. Count actual
+// reads, propagate half-closes, and retire a stream before closing its socket.
 type stream struct {
 	net.Conn
-	stop func() bool
+	once    sync.Once
+	observe func(int)
+	finish  func()
+}
+
+func (c *stream) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if c.observe != nil {
+		c.observe(n)
+	}
+	return n, err
 }
 
 func (c *stream) Close() error {
-	c.stop()
+	if c.finish != nil {
+		c.once.Do(c.finish)
+	}
 	return c.Conn.Close()
 }
 
@@ -227,7 +291,7 @@ type response struct {
 	data []byte
 }
 
-func (s *Service) exchange(ctx context.Context, id, op, address string) (response, error) {
+func (s *Service) exchange(ctx context.Context, id, op, address string, ids ...string) (response, error) {
 	s.mu.Lock()
 	live, online := s.live, s.state.Self.Online
 	peer, ok := s.state.Peer(id)
@@ -253,12 +317,15 @@ func (s *Service) exchange(ctx context.Context, id, op, address string) (respons
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	deadline, _ := ctx.Deadline()
-	req := request{Version: protocolVersion, Op: op, Address: address}
+	req := request{Version: protocolVersion, Op: op, Address: address, Sessions: ids}
 	if c.SetDeadline(deadline) != nil || writeFrame(c, req) != nil || readFrame(c, &res.reply) != nil {
 		return res, ErrUnavailable
 	}
 	if err := res.result(); err != nil {
 		return res, err
+	}
+	if op == opInspect && res.Size == 0 {
+		return res, nil
 	}
 	if limit := payloadLimit(op); limit != 0 {
 		if res.Size <= 0 || res.Size > limit {
@@ -271,7 +338,10 @@ func (s *Service) exchange(ctx context.Context, id, op, address string) (respons
 		res.data = data
 	} else if res.Size != 0 {
 		return res, ErrUnavailable
-	} else if op == opConnect {
+	} else if op == opConnect || op == opSession {
+		if op == opSession && !sessionID.MatchString(res.SessionID) {
+			return res, ErrIdentity
+		}
 		if !stop() || ctx.Err() != nil || c.SetDeadline(time.Time{}) != nil {
 			return res, ErrUnavailable
 		}

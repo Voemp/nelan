@@ -86,6 +86,8 @@ type Exit struct {
 	Sharing     bool
 	Ready       bool
 	SecureReady bool
+	Sessions    bool          // peer supports session-scoped evidence
+	Details     bool          // independently granted, even without a general diagnostic export
 	Latency     time.Duration // service round trip, not an Internet measurement
 }
 
@@ -98,6 +100,7 @@ type Snapshot struct {
 	Exit                                     Exit
 	Blocked, Recovered                       bool
 	Reason                                   string
+	Hosted, Forwarded                        []Evidence // recent local relays and terminal streams, newest first
 }
 
 func (st Snapshot) Peer(id string) (Peer, bool) {
@@ -111,11 +114,12 @@ func (st Snapshot) Peer(id string) (Peer, bool) {
 
 type session struct {
 	mesh
-	listener net.Listener
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	check    sync.Mutex
+	listener        net.Listener
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
+	check           sync.Mutex
+	sample, refresh chan struct{}
 }
 
 // Service owns a single tsnet session. The mode outlives a session so that
@@ -124,15 +128,16 @@ type Service struct {
 	opts Options
 	open func(string, string, store.Secrets) (mesh, error)
 
-	control sync.Mutex // serialize user actions, including system transitions
-	mu      sync.Mutex
-	closed  bool
-	live    *session
-	state   Snapshot
-	login   string
-	grants  grantFile
-	flows   map[*flow]struct{}
-	watches map[chan struct{}]struct{}
+	control           sync.Mutex // serialize user actions, including system transitions
+	mu                sync.Mutex
+	closed            bool
+	live              *session
+	state             Snapshot
+	login             string
+	grants            grantFile
+	flows             map[*flow]struct{}
+	watches           map[chan struct{}]struct{}
+	hosted, forwarded []*record
 
 	// Canceling this lifetime tears down established and pending terminal
 	// streams. A stale probe or dial must never affect a newer lifetime.
@@ -160,6 +165,7 @@ func (s *Service) Snapshot() Snapshot {
 	defer s.mu.Unlock()
 	st := s.state
 	st.Peers = slices.Clone(st.Peers)
+	st.Hosted, st.Forwarded = records(s.hosted, true), records(s.forwarded, false)
 	type counts struct{ all, secure int }
 	active := make(map[string]counts)
 	for f := range s.flows {
@@ -243,13 +249,17 @@ func (s *Service) SetEnabled(on bool) error {
 		return errors.New("无法在组网内监听设备服务")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	live := &session{mesh: m, listener: ln, ctx: ctx, cancel: cancel}
+	live := &session{mesh: m, listener: ln, ctx: ctx, cancel: cancel,
+		sample: make(chan struct{}, 1), refresh: make(chan struct{}, 1)}
 	s.mu.Lock()
 	s.live = live
 	s.state.Enabled = true
 	s.changedLocked()
 	s.mu.Unlock()
 	live.wg.Go(func() { s.serve(live) })
+	if s.opts.MihomoSnapshot != nil {
+		live.wg.Go(func() { s.observe(live) })
+	}
 	live.wg.Go(func() {
 		tick := time.NewTicker(5 * time.Second)
 		defer tick.Stop()
@@ -258,6 +268,13 @@ func (s *Service) SetEnabled(on bool) error {
 			select {
 			case <-ctx.Done():
 				return
+			case <-live.refresh:
+				// Fold first-byte notifications into a single status request.
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(150 * time.Millisecond):
+				}
 			case <-tick.C:
 			}
 		}
@@ -275,6 +292,7 @@ func (s *Service) shutdown(final bool) error {
 	s.mu.Lock()
 	live := s.live
 	s.live = nil
+	s.hosted = nil
 	s.closed = final
 	s.login = ""
 	s.state.Enabled, s.state.Sharing = false, false
@@ -347,6 +365,7 @@ func (s *Service) Check(caller context.Context) error {
 	st.ApprovalRequired = state.state == "NeedsMachineAuth"
 	if st.Self.ID != "" && state.self.ID != "" && st.Self.ID != state.self.ID {
 		st.Sharing = false
+		s.stopLocked()
 	}
 	st.Self, st.HostReady, st.SecureReady = state.self, ready, secure
 	st.Peers = make([]Peer, len(state.peers))
@@ -354,7 +373,11 @@ func (s *Service) Check(caller context.Context) error {
 		st.Peers[i].Node = p
 	}
 	s.revokeLocked()
+	if s.opts.MihomoSnapshot != nil {
+		signal(live.sample)
+	}
 	remote, peer, previous := st.Mode == Remote, st.Exit.Node, s.forward
+	ids := s.sessionIDsLocked()
 	s.changedLocked()
 	s.mu.Unlock()
 	if !remote {
@@ -363,7 +386,7 @@ func (s *Service) Check(caller context.Context) error {
 		}
 		return nil
 	}
-	exit, err := s.Probe(ctx, peer.ID)
+	exit, rows, err := s.probe(ctx, peer.ID, ids)
 	if err := caller.Err(); err != nil {
 		return err
 	}
@@ -381,6 +404,7 @@ func (s *Service) Check(caller context.Context) error {
 			s.pauseLocked(exit, err)
 		} else {
 			s.resumeLocked(exit)
+			s.mergeLocked(ids, rows)
 		}
 		s.changedLocked()
 	}

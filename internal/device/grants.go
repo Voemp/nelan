@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 type Permissions struct {
@@ -124,6 +125,8 @@ func (s *Service) InvalidateAccess() {
 			f.cancel()
 		}
 	}
+	s.hosted = slices.DeleteFunc(s.hosted, func(r *record) bool { return r.Outcome == HostSecure })
+	s.changedLocked()
 }
 
 func (s *Service) revokeLocked() {
@@ -132,6 +135,9 @@ func (s *Service) revokeLocked() {
 			f.cancel()
 		}
 	}
+	s.hosted = slices.DeleteFunc(s.hosted, func(r *record) bool {
+		return s.authorizeLocked(&flow{owner: r.HostID, peer: r.TerminalID, op: opConnect, secure: r.Outcome == HostSecure}) != nil
+	})
 }
 
 func (s *Service) authorizeLocked(f *flow) error {
@@ -152,8 +158,8 @@ func (s *Service) authorizeLocked(f *flow) error {
 		if p.Diagnostics && s.opts.Diagnostics != nil {
 			return nil
 		}
-	case opConnect:
-		if !p.Exit {
+	case opConnect, opInspect:
+		if !p.Exit || f.details && !p.Diagnostics {
 			return ErrDenied
 		}
 		if !st.Sharing || !st.HostReady {

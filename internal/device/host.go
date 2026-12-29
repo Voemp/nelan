@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/netip"
 	"time"
@@ -13,6 +14,9 @@ type flow struct {
 	peer, owner, op string
 	secure          bool
 	connected       bool
+	details         bool
+	record          *record
+	target          net.Conn
 	cancel          context.CancelFunc
 }
 
@@ -54,11 +58,22 @@ func (s *Service) handle(live *session, client net.Conn) {
 		return
 	}
 	var req request
-	if readFrame(client, &req) != nil || req.Version != protocolVersion || req.Op != opConnect && req.Address != "" {
+	if readFrame(client, &req) != nil || req.Version != protocolVersion ||
+		(req.Op != opConnect && req.Op != opSession && req.Address != "") ||
+		(len(req.Sessions) != 0 && req.Op != opInspect) || len(req.Sessions) > recentLimit {
 		return
 	}
 	f := &flow{peer: id, op: req.Op, cancel: cancel}
-	if req.Op == opConnect {
+	switch req.Op {
+	case opInspect:
+		f.op = opStatus
+		for _, key := range req.Sessions {
+			if !sessionID.MatchString(key) {
+				return
+			}
+		}
+	case opConnect, opSession:
+		f.op = opConnect
 		req.Address, err = canonicalTarget(req.Address)
 		if err != nil {
 			reject(client, err)
@@ -88,21 +103,9 @@ func (s *Service) handle(live *session, client net.Conn) {
 		s.mu.Unlock()
 	}()
 	result := reply{Version: protocolVersion, Code: "ok"}
-	switch req.Op {
+	switch f.op {
 	case opStatus:
-		s.mu.Lock()
-		result.Permissions = s.grants.forPeer(f.owner, id)
-		result.Permissions.Config = result.Permissions.Config && s.opts.Config != nil
-		result.Permissions.Diagnostics = result.Permissions.Diagnostics && s.opts.Diagnostics != nil
-		if result.Permissions.Exit {
-			result.Sharing = s.state.Sharing
-			result.Ready = result.Sharing && s.state.HostReady
-			result.SecureReady = result.Ready && result.Permissions.Secure && s.state.SecureReady
-		}
-		s.mu.Unlock()
-		result.Ready = result.Ready && s.hostReady(handshake)
-		result.SecureReady = result.Ready && result.SecureReady && s.secureReady()
-		_ = writeFrame(client, result)
+		s.statusReply(handshake, live, client, f, req, result)
 	case opConfig, opDiagnostics:
 		export := s.opts.Config
 		if req.Op == opDiagnostics {
@@ -165,8 +168,25 @@ func (s *Service) handle(live *session, client net.Conn) {
 			}
 			return
 		}
-		defer target.Close()
-		stopTarget := context.AfterFunc(ctx, func() { _ = target.Close() })
+		upstream := &stream{Conn: target}
+		defer upstream.Close()
+		s.mu.Lock()
+		if s.live != live || s.authorizeLocked(f) != nil || handshake.Err() != nil {
+			s.mu.Unlock()
+			return
+		}
+		if req.Op == opSession {
+			s.acceptLocked(f, addr, target)
+			result.SessionID, result.Secure = f.record.SessionID, f.secure
+			upstream.observe = func(n int) { s.count(live, f.record, true, n) }
+			upstream.finish = func() {
+				s.mu.Lock()
+				f.record.Closed = true
+				s.mu.Unlock()
+			}
+		}
+		s.mu.Unlock()
+		stopTarget := context.AfterFunc(ctx, func() { _ = upstream.Close() })
 		defer stopTarget()
 		if handshake.Err() != nil || writeFrame(client, result) != nil || client.SetDeadline(time.Time{}) != nil {
 			return
@@ -176,6 +196,51 @@ func (s *Service) handle(live *session, client net.Conn) {
 		f.connected = true
 		s.changedLocked()
 		s.mu.Unlock()
-		network.Relay(client, target)
+		if f.record != nil && !f.secure {
+			signal(live.sample)
+		}
+		network.Relay(client, upstream)
+	}
+}
+
+func (s *Service) statusReply(ctx context.Context, live *session, client net.Conn, f *flow, req request, result reply) {
+	// A readiness check may block. Obtain grants again after it returns, and
+	// protect an in-flight response from simultaneous revocation.
+	s.mu.Lock()
+	p := s.grants.forPeer(f.owner, f.peer)
+	check := p.Exit && s.state.Sharing && s.state.HostReady
+	s.mu.Unlock()
+	ready := check && s.hostReady(ctx)
+	secure := ready && p.Secure && s.secureReady()
+	s.mu.Lock()
+	if s.live != live || s.authorizeLocked(f) != nil || ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	p = s.grants.forPeer(f.owner, f.peer)
+	result.Permissions = p
+	result.Permissions.Config = p.Config && s.opts.Config != nil
+	result.Permissions.Diagnostics = p.Diagnostics && s.opts.Diagnostics != nil
+	result.Sharing = p.Exit && s.state.Sharing
+	result.Ready = ready && result.Sharing && s.state.HostReady
+	result.SecureReady = secure && result.Ready && p.Secure && s.state.SecureReady
+	var rows []Evidence
+	if req.Op == opInspect && result.Ready {
+		result.Details = p.Diagnostics
+		if len(req.Sessions) > 0 {
+			rows = s.projectLocked(f, req.Sessions, result.SecureReady, result.Details)
+		}
+	}
+	s.mu.Unlock()
+	var data []byte
+	if len(rows) != 0 {
+		data, _ = json.Marshal(rows)
+		if len(data) > maxEvidence {
+			return
+		}
+		result.Size = len(data)
+	}
+	if ctx.Err() == nil && writeFrame(client, result) == nil && len(data) != 0 {
+		_, _ = client.Write(data)
 	}
 }

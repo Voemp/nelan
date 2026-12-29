@@ -19,11 +19,14 @@ const (
 	protocolVersion = 1
 	opStatus        = "status"
 	opConnect       = "connect"
+	opInspect       = "status-sessions"
+	opSession       = "connect-session"
 	opConfig        = "config"
 	opDiagnostics   = "diagnostics"
 	maxFrame        = 2048
 	maxConfig       = 16 << 20
 	maxDiagnostics  = 512 << 10
+	maxEvidence     = 32 << 10
 	handshakeLimit  = 10 * time.Second
 )
 
@@ -31,9 +34,10 @@ const (
 // decisions are never supplied by the requester. A successful CONNECT is
 // followed immediately by raw TCP data, without a buffering decoder.
 type request struct {
-	Version int
-	Op      string
-	Address string
+	Version  int
+	Op       string
+	Address  string
+	Sessions []string `json:",omitempty"`
 }
 
 type reply struct {
@@ -44,6 +48,9 @@ type reply struct {
 	Ready       bool
 	SecureReady bool
 	Size        int
+	SessionID   string `json:",omitempty"`
+	Secure      bool   `json:",omitempty"`
+	Details     bool   `json:",omitempty"`
 }
 
 func (r reply) result() error {
@@ -99,6 +106,10 @@ func readFrame(r io.Reader, v any) error {
 	if _, err := io.ReadFull(r, data); err != nil {
 		return err
 	}
+	return decodeJSON(data, v)
+}
+
+func decodeJSON(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil || dec.Decode(new(any)) != io.EOF {
@@ -113,6 +124,8 @@ func payloadLimit(op string) int {
 		return maxConfig
 	case opDiagnostics:
 		return maxDiagnostics
+	case opInspect:
+		return maxEvidence
 	default:
 		return 0
 	}
