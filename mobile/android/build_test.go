@@ -2,6 +2,8 @@ package main
 
 import (
 	"archive/zip"
+	"debug/elf"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,7 +60,15 @@ func TestPackageContainsEveryLibrary(t *testing.T) {
 				if !complete && lib == "libnelan.so" {
 					continue
 				}
-				if _, err := z.Create(prefix + lib); err != nil {
+				w, err := z.Create(prefix + lib)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var header [20]byte
+				copy(header[:], elf.ELFMAG)
+				header[4] = byte(elf.ELFCLASS64)
+				binary.LittleEndian.PutUint16(header[18:], uint16(target.machine))
+				if _, err := w.Write(header[:]); err != nil {
 					t.Fatal(err)
 				}
 			}

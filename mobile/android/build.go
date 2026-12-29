@@ -5,6 +5,7 @@ package main
 import (
 	"archive/zip"
 	"debug/elf"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -37,16 +38,22 @@ func main() {
 }
 
 func build(arch string) error {
-	t, ok := targets[arch]
-	if !ok {
-		return fmt.Errorf("unsupported -arch %q (choose arm64 or amd64)", arch)
-	}
 	root, err := os.Getwd()
 	if err != nil {
 		return err
 	}
+	return buildHost(arch, root, filepath.Join(root, "mobile", "core"), root,
+		filepath.Join(root, "mobile", "android", "build", arch, "android"))
+}
+
+// A separate host directory lets the packaging test link the real core
+// without invoking the desktop entry point or sharing release output.
+func buildHost(arch, root, core, host, out string) error {
+	t, ok := targets[arch]
+	if !ok {
+		return fmt.Errorf("unsupported -arch %q (choose arm64 or amd64)", arch)
+	}
 	android := filepath.Join(root, "mobile", "android")
-	core := filepath.Join(root, "mobile", "core")
 	if _, err := os.Stat(filepath.Join(core, "include", "nelan.h")); err != nil {
 		return fmt.Errorf("run from the repository root with mobile/core present: %w", err)
 	}
@@ -54,44 +61,58 @@ func build(arch string) error {
 	if err != nil {
 		return err
 	}
-	env := append(os.Environ(), "ANDROID_NDK_HOME="+ndk)
-	if err := run(core, env, "go", "run", "./cmd/build", "-target", "android", "-arch", arch); err != nil {
-		return err
-	}
-
 	// A private staging tree avoids picking up an old .so of another ABI.
 	stage, err := os.MkdirTemp("", "nelan-jni-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	dir := filepath.Join(stage, t.abi)
-	if err := os.Mkdir(dir, 0755); err != nil {
+	env := append(os.Environ(), "ANDROID_NDK_HOME="+ndk)
+	built := filepath.Join(stage, "core")
+	if err := run(core, env, "go", "run", "-mod=readonly", "./cmd/build", "-target", "android", "-arch", arch, "-out", built); err != nil {
 		return err
 	}
-	src := filepath.Join(core, "build", "android", t.abi, "libnelan.so")
-	if err := copyFile(src, filepath.Join(dir, "libnelan.so")); err != nil {
+	libs := filepath.Join(stage, "jniLibs")
+	assets := filepath.Join(stage, "assets")
+	dir := filepath.Join(libs, t.abi)
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	if err := linkJNI(ndk, android, filepath.Join(core, "include"), dir, t); err != nil {
+	if err := os.MkdirAll(filepath.Join(assets, "licenses"), 0755); err != nil {
 		return err
 	}
-	out := filepath.Join(android, "build", arch)
-	env = append(env, "NELAN_ANDROID_LIBS="+stage)
-	if err := run(root, env, "go", "tool", "mygo", "build", "-platform", "android/"+arch, "-o", out); err != nil {
+	if err := copyFile(filepath.Join(root, "LICENSE"), filepath.Join(assets, "licenses", "nelan.LICENSE")); err != nil {
+		return err
+	}
+	if err := copyFile(filepath.Join(built, "mihomo.LICENSE"), filepath.Join(assets, "licenses", "mihomo.LICENSE")); err != nil {
+		return err
+	}
+	if err := os.Rename(filepath.Join(built, "libnelan.so"), filepath.Join(dir, "libnelan.so")); err != nil {
+		return err
+	}
+	if err := linkJNI(ndk, android, built, dir, t); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(out, 0755); err != nil {
+		return err
+	}
+	env = append(env, "NELAN_ANDROID_LIBS="+libs, "NELAN_ANDROID_ASSETS="+assets)
+	if err := run(host, env, "go", "tool", "mygo", "build", "-platform", "android/"+arch, "-o", filepath.Join(stage, "out")); err != nil {
 		return err
 	}
 	for _, ext := range []string{".apk", ".aab"} {
-		files, err := filepath.Glob(filepath.Join(out, "android", "*"+ext))
-		if err != nil || len(files) == 0 {
-			return fmt.Errorf("no %s in %s/android", ext, out)
+		files, err := filepath.Glob(filepath.Join(stage, "out", "android", "*"+ext))
+		if err != nil || len(files) != 1 {
+			return fmt.Errorf("expected one new %s, got %d", ext, len(files))
 		}
-		for _, file := range files {
-			if err := checkPackage(file, t); err != nil {
-				return err
-			}
-			fmt.Println("verified", file)
+		if err := checkPackage(files[0], t, "nelan.LICENSE", "mihomo.LICENSE"); err != nil {
+			return err
 		}
+		dst := filepath.Join(out, filepath.Base(files[0]))
+		if err := copyFile(files[0], dst); err != nil {
+			return err
+		}
+		fmt.Println("verified", dst)
 	}
 	return nil
 }
@@ -194,22 +215,48 @@ func checkLibrary(path string, t target, symbols ...string) error {
 	return nil
 }
 
-func checkPackage(path string, t target) error {
+func checkPackage(path string, t target, licenses ...string) error {
 	archive, err := zip.OpenReader(path)
 	if err != nil {
 		return err
 	}
 	defer archive.Close()
-	prefix := "lib/" + t.abi + "/"
+	base := ""
 	if strings.HasSuffix(path, ".aab") {
-		prefix = "base/" + prefix
+		base = "base/"
+	}
+	prefix := base + "lib/" + t.abi + "/"
+	items := map[string]*zip.File{}
+	for _, item := range archive.File {
+		items[item.Name] = item
+	}
+	for _, name := range licenses {
+		if item := items[base+"assets/licenses/"+name]; item == nil || item.UncompressedSize64 == 0 {
+			return fmt.Errorf("%s is missing license %s", path, name)
+		}
 	}
 	for _, name := range []string{"libmygoapp.so", "libnelan.so", "libnelan_jni.so"} {
-		item, err := archive.Open(prefix + name)
-		if err != nil {
-			return fmt.Errorf("%s is missing %s: %w", path, prefix+name, err)
+		item := items[prefix+name]
+		if item == nil {
+			return fmt.Errorf("%s is missing %s", path, prefix+name)
 		}
-		item.Close()
+		if base == "" && item.Method == zip.Store {
+			offset, err := item.DataOffset()
+			if err != nil || offset%16384 != 0 {
+				return fmt.Errorf("%s is not 16 KiB aligned in the APK", item.Name)
+			}
+		}
+		reader, err := item.Open()
+		if err != nil {
+			return err
+		}
+		var header [20]byte
+		_, err = io.ReadFull(reader, header[:])
+		reader.Close()
+		if err != nil || string(header[:4]) != elf.ELFMAG || elf.Class(header[4]) != elf.ELFCLASS64 ||
+			elf.Machine(binary.LittleEndian.Uint16(header[18:])) != t.machine {
+			return fmt.Errorf("%s is not a 64-bit ELF for %s", item.Name, t.abi)
+		}
 	}
 	return nil
 }

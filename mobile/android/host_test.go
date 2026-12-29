@@ -4,11 +4,38 @@ package main
 
 import (
 	"bytes"
+	"flag"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 )
+
+var checkCore = flag.String("android.core", "", "optionally link the verified core in this module directory into the test host")
+
+// This opt-in test runs the production build pipeline against a minimal
+// host. It never installs, launches or sends traffic through the library.
+func TestVerifiedCoreHost(t *testing.T) {
+	if *checkCore == "" {
+		t.Skip("supply -args -android.core=../core to also link the embedded core")
+	}
+	core, err := filepath.Abs(*checkCore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := filepath.Join(root, "mobile", "android", "testdata", "app")
+	for _, arch := range []string{"arm64", "amd64"} {
+		t.Run(arch, func(t *testing.T) {
+			if err := buildHost(arch, root, core, host, t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 // TestAndroidHost compiles a disposable MyGo app with a link-only core. It
 // also runs local JVM tests on the same Gradle project, never on a device.

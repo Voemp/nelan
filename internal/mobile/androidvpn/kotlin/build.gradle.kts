@@ -11,7 +11,10 @@ android {
     namespace = "nelan.internal.mobile.androidvpn"
     val libs = providers.environmentVariable("NELAN_ANDROID_LIBS").orNull
         ?: error("Build the core and JNI adapter with go run ./mobile/android")
-    sourceSets.getByName("main").jniLibs.srcDir(libs)
+    sourceSets.getByName("main") {
+        jniLibs.srcDir(libs)
+        providers.environmentVariable("NELAN_ANDROID_ASSETS").orNull?.let { assets.srcDir(it) }
+    }
     defaultConfig { consumerProguardFiles("consumer-rules.pro") }
 }
 
