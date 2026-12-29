@@ -13,8 +13,8 @@ import (
 	"nelan/internal/ui/kit"
 )
 
-func connections(o Options, openApps func()) {
-	picking := ui.NewSignal(false)
+func connections(o Options, candidateName *ui.Signal[string], openApps func()) {
+	picking := ui.NewSignal(candidateName.Peek() != "")
 	current := ui.NewMemoFunc(func() traffic.Record {
 		id := o.Selected.Get()
 		if id != "" {
@@ -30,7 +30,8 @@ func connections(o Options, openApps func()) {
 		return current.Get().ID
 	}, func(id string) {
 		if id == "" {
-			chooseConnection(o, openApps, func(id string) {
+			chooseConnection(o, candidateName, openApps, func(id string) {
+				candidateName.Set("")
 				o.Selected.Set(id)
 				picking.Set(false)
 			})
@@ -44,11 +45,20 @@ func connections(o Options, openApps func()) {
 	})
 }
 
-func chooseConnection(o Options, openApps func(), choose func(string)) {
+func chooseConnection(o Options, candidateName *ui.Signal[string], openApps func(), choose func(string)) {
 	query := ui.NewSignal("")
 	selected := ui.NewSignal("")
 	filtered := ui.NewMemoFunc(func() []traffic.Record {
-		return (traffic.Filter{Search: query.Get()}).Records(o.Records())
+		// Filter.Records returns a fresh slice. A similar name is a search
+		// aid only. Never attach a candidate to the observed application.
+		rows := (traffic.Filter{Search: query.Get()}).Records(o.Records())
+		if name := candidateName.Get(); name != "" {
+			rows = slices.DeleteFunc(rows, func(r traffic.Record) bool {
+				base := r.App[strings.LastIndexAny(r.App, "/\\")+1:]
+				return !strings.EqualFold(base, name)
+			})
+		}
+		return rows
 	}, nil)
 	index := ui.NewMemoFunc(func() map[string]traffic.Record {
 		byID := make(map[string]traffic.Record, len(filtered.Get()))
@@ -69,6 +79,14 @@ func chooseConnection(o Options, openApps func(), choose func(string)) {
 	ui.Column().Style(bounded).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(14, 20), s.Gap(8), s.NoShrink(true)).Children(func() {
 			ui.Text("选择一条连接").Style(kit.TextTitle)
+			ui.Show(func() bool { return candidateName.Get() != "" }, func() {
+				ui.Row().Style(line).Children(func() {
+					ui.Text(func() string {
+						return candidateName.Get() + " 的同名候选。请核对设备、目标和时间，名称相同不能证明属于同一实例。"
+					}).Style(kit.TextMuted, s.Grow(1), s.MinWidth(0))
+					button("查看全部", "diagnostics-unfilter", kit.ButtonSecondary, func() { candidateName.Set("") })
+				})
+			})
 			searchBox(query, "搜索应用、目标或出口", "diagnostics-record-search")
 		})
 		ui.Show(func() bool { return len(ids.Get()) == 0 }, func() {

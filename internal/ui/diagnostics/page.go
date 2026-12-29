@@ -80,6 +80,7 @@ func Page(o Options) {
 		initial = appsTab
 	}
 	mode := ui.NewSignal(initial)
+	candidateName := ui.NewSignal("")
 	ui.Column().Style(bounded).Children(func() {
 		ui.Row().Style(line, s.Padding(12, 20)).Children(func() {
 			ui.Text("诊断").Style(kit.TextHeading, s.Grow(1))
@@ -93,9 +94,15 @@ func Page(o Options) {
 		}).Style(kit.TextMuted, s.Background(kit.Tokens.SubCardBg), s.Width(s.Fill), s.NoShrink(true), s.Padding(9, 20))
 		ui.DynamicOn(mode.Get, func(tab string) {
 			if tab == appsTab {
-				applications(o)
+				applications(o, func(name string) {
+					candidateName.Set(name)
+					mode.Set(recordsTab)
+				})
 			} else {
-				connections(o, func() { mode.Set(appsTab) })
+				connections(o, candidateName, func() {
+					candidateName.Set("")
+					mode.Set(appsTab)
+				})
 			}
 		})
 	})

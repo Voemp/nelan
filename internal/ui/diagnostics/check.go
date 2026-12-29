@@ -73,12 +73,21 @@ func checkPanel(o Options, current *ui.Memo[traffic.Record], expected *ui.Memo[s
 	c := ui.Current()
 	plan := ui.NewMemo(func() checkPlan {
 		r := current.Get()
+		from := "本机"
+		if o.CheckFrom != nil {
+			from = strings.TrimSpace(o.CheckFrom())
+		}
 		return checkPlan{
-			id: r.ID, target: r.Target(), network: r.Network, from: read(o.CheckFrom, "本机"),
+			id: r.ID, target: r.Target(), network: r.Network, from: from,
 			version: read(o.Version, "版本未知"), expected: expected.Get(), status: read(o.Status, ""),
 		}
 	})
-	restriction := ui.NewMemo(func() string { return checkRestriction(current.Get()) })
+	restriction := ui.NewMemo(func() string {
+		if plan.Get().from == "" {
+			return "复测发起位置未知，无法确认访问范围。"
+		}
+		return checkRestriction(current.Get())
+	})
 	review := ui.NewSignal(checkPlan{})
 	running := ui.NewSignal(false)
 	message := ui.NewSignal("")

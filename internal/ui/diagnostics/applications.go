@@ -14,7 +14,7 @@ import (
 	"nelan/internal/ui/kit"
 )
 
-func applications(o Options) {
+func applications(o Options, findRecords func(string)) {
 	app := ui.NewSignal(diagnosis.Application{})
 	symptom := ui.NewSignal(diagnosis.Missing)
 	ui.Row().Style(line, s.Padding(12, 20)).Children(func() {
@@ -32,6 +32,7 @@ func applications(o Options) {
 		scrollBody(func() {
 			ui.Row().Style(line).Children(func() {
 				ui.Text(appLabel(a)).Style(kit.TextTitle, s.Grow(1), s.MinWidth(0))
+				button("查找同名记录", "diagnostics-candidates", kit.ButtonSoftAccent, func() { findRecords(a.Name) })
 				button("更换应用", "diagnostics-change-app", kit.ButtonSecondary, func() { app.Set(diagnosis.Application{}) })
 			})
 			ui.Text("实例启动于 "+stamp(time.UnixMilli(a.Created))+"  ·  同名进程与子进程分别核对").Style(kit.TextMuted, s.Width(s.Fill))
@@ -97,7 +98,7 @@ func applicationPicker(o Options, symptom *ui.Signal[string], selectApp func(dia
 					return diagnosis.AnalyzeApplication(diagnosis.Scope{}, symptom.Get(), diagnosis.Observation{})
 				}, nil)
 				findings(manual.Get)
-				originalOperation(manual.Get)
+				ui.DynamicOn(symptom.Get, func(string) { originalOperation(manual.Get) })
 			})
 		})
 	})

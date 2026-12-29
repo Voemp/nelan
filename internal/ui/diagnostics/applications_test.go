@@ -180,3 +180,43 @@ func TestUnsafeCheckInputDoesNotEnableAnAction(t *testing.T) {
 		}
 	}
 }
+
+func TestReproductionFindsCandidatesButNeverAttributesByName(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var selected *ui.Signal[string]
+		var records *ui.Signal[[]traffic.Record]
+		old := exampleRecord()
+		other := old
+		other.App, other.ID, other.Host = "GameHelper", "child", "helper.test"
+		tt := testPage(t, 860, 840, func() Options {
+			selected = ui.NewSignal(old.ID)
+			records = ui.NewSignalFunc([]traffic.Record{old, other}, nil)
+			return Options{
+				AppMode: true, Applications: fakeApps, Records: records.Get, Selected: selected,
+				CheckFrom: func() string { return "" },
+				Check: func(context.Context, traffic.Record) (diagnosis.CheckResult, error) {
+					t.Error("cannot run a check from an unknown location")
+					return diagnosis.CheckResult{}, nil
+				},
+			}
+		})
+		chooseGame(t, tt)
+		click(t, tt, "查找同名记录")
+		requireText(t, tt, "名称相同不能证明属于同一实例", "没有匹配的连接")
+		fresh := old
+		fresh.ID, fresh.App, fresh.Host = "new", "C:\\demo\\Game", "new.test"
+		records.Set([]traffic.Record{old, fresh, other})
+		tt.Advance(32 * time.Millisecond)
+		requireText(t, tt, "new.test")
+		if selected.Peek() != old.ID || tt.HasText("helper.test") || tt.HasText("docs.test") || tt.HasText("实际命中") {
+			t.Fatalf("automatically selected or included an unrelated candidate: %v", tt.Texts())
+		}
+		click(t, tt, "选择")
+		if selected.Peek() != fresh.ID || tt.HasText("复测目标") {
+			t.Fatal(tt.Texts())
+		}
+		requireText(t, tt, "复测发起位置未知", "实际命中")
+		click(t, tt, "另选连接")
+		requireText(t, tt, "helper.test", "docs.test", "new.test")
+	})
+}

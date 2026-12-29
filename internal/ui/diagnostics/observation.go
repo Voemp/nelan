@@ -58,7 +58,9 @@ func observation(o Options, app diagnosis.Application, symptom *ui.Signal[string
 	}
 	stop := func() {
 		if session != nil {
-			cancelTick()
+			if cancelTick != nil {
+				cancelTick()
+			}
 			session.Stop()
 			view.Set(session.Snapshot())
 		}
@@ -99,6 +101,14 @@ func observation(o Options, app diagnosis.Application, symptom *ui.Signal[string
 
 	ui.Show(func() bool { return view.Get().Phase != "" }, func() {
 		observationResult(view, left, stop, clearResult)
+		ui.Show(func() bool { return view.Get().Phase == diagnosis.Running }, func() {
+			ui.Text(func() string {
+				if symptom.Get() == diagnosis.Loopback {
+					return "只观察已有连接，排除回送前不要重复访问。"
+				}
+				return "现在回到原应用，在同一业务阶段重试一次，再查看采样结果。"
+			}).Style(kit.TextBody, s.TextColor(kit.Tokens.AccentFg), s.Width(s.Fill))
+		})
 	}, func() {
 		ui.Show(editing, func() {
 			kit.Card(func() {
@@ -135,7 +145,9 @@ func observation(o Options, app diagnosis.Application, symptom *ui.Signal[string
 		})
 	})
 	findings(report.Get)
-	ui.DynamicOn(func() time.Time { return view.Get().Started }, func(time.Time) { originalOperation(report.Get) })
+	ui.DynamicOn(func() time.Time { return view.Get().Started }, func(time.Time) {
+		ui.DynamicOn(symptom.Get, func(string) { originalOperation(report.Get) })
+	})
 }
 
 func observationResult(view *ui.Signal[diagnosis.Observation], left *ui.Signal[int], stop, clearResult func()) {
