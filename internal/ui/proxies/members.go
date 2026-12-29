@@ -33,10 +33,7 @@ func (p *page) activate(id item) {
 		p.inspect(id)
 		return
 	}
-	if !ui.Untrack(p.Busy) {
-		p.locate(c.reference(id))
-		p.Select(id.group, id.name)
-	}
+	p.requestSwitch(id, "手动选择")
 }
 
 func (p *page) member(id item) {
@@ -54,7 +51,7 @@ func (p *page) member(id item) {
 		s.When(func() bool { return p.chosen.Get() == id }, s.BorderColor(kit.Tokens.Accent))).Children(func() {
 		ui.ButtonBase().Label(label).Key(id).Checked(current).AccessSelected(current).
 			Style(action, flex, s.Height(s.Fill), s.Gap(10)).
-			Disabled(func() bool { return manual() && p.Busy() }).
+			Disabled(func() bool { return manual() && p.switchBusy() }).
 			Tooltip(func() string {
 				if manual() {
 					return "切换 " + id.group + " 到 " + id.name + "，仅影响新连接"
@@ -156,7 +153,12 @@ func (p *page) details() {
 					}
 					return "内核其他候选  " + g.candidates(group.Now, true) + source(g)
 				})
-				change := func() string { return p.latest.Get()[id.group] }
+				change := func() string {
+					if r := p.pending.Get(); r != nil && r.group == id.group {
+						return "已请求 " + r.from + " → " + r.to + "，等待内核确认"
+					}
+					return p.latest.Get()[id.group].text
+				}
 				ui.Show(func() bool { return change() != "" }, func() { note(change) })
 			}
 			if id.name != "" {
@@ -224,8 +226,9 @@ func (p *page) details() {
 				if p.Select != nil {
 					ui.Show(func() bool { return c().selectable(id) }, func() {
 						kit.Button("选择此线路", kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonSoftAccent),
-							kit.WithDisabled(p.Busy), kit.WithOnClick(func() { p.activate(id) }))
+							kit.WithDisabled(p.switchBusy), kit.WithOnClick(func() { p.activate(id) }))
 					})
+					p.undoAction(id.group, false)
 				}
 			})
 		})

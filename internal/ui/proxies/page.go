@@ -49,7 +49,9 @@ type Model struct {
 	folded                 *ui.Set[string]
 	inspected              *ui.Signal[*item]
 	samples                *ui.Signal[map[string]sample]
-	latest                 *ui.Signal[map[string]string]
+	latest                 *ui.Signal[map[string]switchRecord]
+	pending                *ui.Signal[*switchRequest]
+	cancelPending          func()
 	scroll                 *ui.ScrollState
 	search                 ui.Element
 	focusPending           bool
@@ -77,7 +79,8 @@ func New(o Options) *Model {
 		Options: o, query: ui.NewSignal(""), view: ui.NewSignal("分组"),
 		byDelay: ui.NewSignal(false), jump: ui.NewSignal(false),
 		folded: ui.NewSet[string](), inspected: ui.NewSignal[*item](nil), scroll: ui.NewScrollState(),
-		samples: ui.NewSignalFunc(map[string]sample{}, nil), latest: ui.NewSignalFunc(map[string]string{}, maps.Equal),
+		samples: ui.NewSignalFunc(map[string]sample{}, nil), latest: ui.NewSignalFunc(map[string]switchRecord{}, maps.Equal),
+		pending: ui.NewSignal[*switchRequest](nil),
 	}
 	// A document can arrive before its first controller snapshot. Stamp
 	// each live sample once, so a config-only change cannot reassign it.
@@ -125,6 +128,7 @@ func New(o Options) *Model {
 		return &c
 	})
 	ui.Watch(m.data.Get, m.observe)
+	ui.OnCleanup(m.stopPendingTimer)
 	return m
 }
 
@@ -138,17 +142,29 @@ func (m *Model) observe(c, prev *catalog) {
 		m.facts.Set(localFacts{})
 	}
 	if c.document == nil || c.version() != prev.version() || len(c.live) == 0 {
+		m.clearPending()
 		if len(m.samples.Peek()) != 0 {
 			m.samples.Set(map[string]sample{})
 		}
 		if len(m.latest.Peek()) != 0 {
-			m.latest.Set(map[string]string{})
+			m.latest.Set(map[string]switchRecord{})
 		}
 		return
 	}
-	var next map[string]string
+	request := m.pending.Peek()
+	if request != nil && !request.matches(c, request.from) {
+		m.clearPending()
+	}
+	var next map[string]switchRecord
 	for _, g := range c.document.Groups {
 		before, now := prev.live[g.Name], c.live[g.Name]
+		if rec := m.latest.Peek()[g.Name]; rec.request != nil && !rec.request.matches(c, rec.request.to) {
+			if next == nil {
+				next = maps.Clone(m.latest.Peek())
+			}
+			rec.request = nil
+			next[g.Name] = rec
+		}
 		if before.Now == "" || now.Now == "" || before.Now == now.Now || before.Type != now.Type ||
 			strings.EqualFold(g.Type, "load-balance") {
 			continue
@@ -156,13 +172,18 @@ func (m *Model) observe(c, prev *catalog) {
 		if next == nil {
 			next = maps.Clone(m.latest.Peek())
 		}
-		when := ui.Current().Now().Local().Format("15:04:05")
+		rec := switchRecord{at: ui.Current().Now(), to: now.Now}
+		reason := "原因未报告"
+		if request != nil && request.group == g.Name && request.from == before.Now && request.matches(c, now.Now) && request.to == now.Now {
+			reason, rec.request = request.reason, request
+		}
 		candidates := strings.Join(now.All[:min(len(now.All), 6)], "、")
 		if len(now.All) > 6 {
 			candidates += fmt.Sprintf(" 等 %d 项", len(now.All))
 		}
-		next[g.Name] = fmt.Sprintf("最近观察到切换  %s  %s → %s · 原因未报告 · 当时候选  %s",
-			when, before.Now, now.Now, cmp.Or(candidates, "未知"))
+		rec.text = fmt.Sprintf("最近观察到切换  %s  %s → %s · %s · 当时候选  %s",
+			rec.at.Local().Format("15:04:05"), before.Now, now.Now, reason, cmp.Or(candidates, "未知"))
+		next[g.Name] = rec
 	}
 	if next != nil {
 		m.latest.Set(next)
@@ -441,6 +462,7 @@ func (p *page) header(name string, handle ui.ListRow) {
 				}).Style(kit.TextCaption, clip, s.Grow(1), s.When(func() bool { return current() != "" }, s.TextColor(kit.Tokens.AccentFg))).Tooltip(current)
 			})
 			p.connections(name)
+			p.undoAction(name, true)
 			if p.Delay != nil {
 				ui.DynamicOn(func() bool { return p.data.Get().usesOwnTarget(name) }, func(currentOnly bool) {
 					scope := "整组延迟"
