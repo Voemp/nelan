@@ -28,6 +28,18 @@ func (m *Model) findBar(bar ui.Element, f *code.FindBar) {
 		ui.OnCleanup(ui.Current().After(0, m.state.Refresh))
 	})
 	bar.Style(barStyle)
+	if m.opts.Phone {
+		// On touch devices there is no Enter/Shift+Enter shortcut. Keep
+		// both directions available even in the editor's narrowest layout.
+		ui.Row().Style(s.MinWidth(0), s.Gap(2), s.Align(s.Center)).Children(func() {
+			f.QueryInput(ui.TextInput(f.Query()).Placeholder("查找")).Invalid(f.Invalid()).Label("查找文本").
+				Style(inputStyle, s.Width(124), s.Grow(1), s.Height(kit.ControlHeightLG))
+			kit.IconButton(kit.IconChevronDown, "上一个匹配", kit.WithSize(kit.SizeLG), kit.WithOnClick(f.Previous)).Style(s.Rotate(180))
+			kit.IconButton(kit.IconChevronDown, "下一个匹配", kit.WithSize(kit.SizeLG), kit.WithOnClick(f.Next))
+			kit.IconButton(kit.IconClose, "关闭查找", kit.WithSize(kit.SizeLG), kit.WithOnClick(f.Close))
+		})
+		return
+	}
 	wide := func() bool { return f.Size().Get() > 0 }
 	toggle := func(label, help string, on *ui.Signal[bool]) {
 		kit.Button(label, kit.WithAriaLabel(help), kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost),

@@ -17,6 +17,9 @@ import (
 // Only Preview and Export receive raw text, which may contain credentials.
 // Related and Reverse use one-based lines in the current, unedited document.
 type Options struct {
+	// Phone keeps editing actions reachable above the software keyboard.
+	// The parent supplies the title, back button and file actions.
+	Phone       bool
 	Current     func() string
 	CoreVersion func() string
 	Preview     func(raw string)

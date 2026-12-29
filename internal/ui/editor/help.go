@@ -86,9 +86,13 @@ func (m *Model) hover(offset *ui.Signal[int], expanded bool) {
 
 func (m *Model) explainButton(a *ui.Memo[annotation], expanded bool) {
 	open := ui.NewSignal(false)
+	size, width := kit.SizeSM, float32(338)
+	if m.opts.Phone {
+		size, width = kit.SizeLG, 284
+	}
 	button := kit.Button(func() string { return a.Get().title }, kit.WithIcon(bookIcon), kit.WithKey("yaml-help"),
 		kit.WithAriaLabel(func() string { return "查看说明 · " + a.Get().title }),
-		kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost),
+		kit.WithSize(size), kit.WithVariant(kit.ButtonGhost),
 		kit.WithStyle(s.Padding(0, 5), s.MinWidth(0), s.NoShrink(false), s.Justify(s.Start), s.Overflow(s.Clip),
 			s.When(func() bool { return a.Get().problem }, s.TextColor(kit.Tokens.Danger))),
 		kit.WithOnClick(func() { open.Set(!open.Peek()) }),
@@ -101,7 +105,7 @@ func (m *Model) explainButton(a *ui.Memo[annotation], expanded bool) {
 		place.Side = ui.SideTop
 	}
 	ui.Popover(button, open, func(panel ui.Element) {
-		panel.Style(s.Width(338), s.MaxHeight(440), s.Background(kit.Tokens.CardBg), s.Padding(12), s.Gap(8))
+		panel.Style(s.Width(width), s.MaxHeight(440), s.Background(kit.Tokens.CardBg), s.Padding(12), s.Gap(8))
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 			kit.Icon(bookIcon, 16, kit.Tokens.AccentFg)
 			ui.Text(func() string { return a.Get().title }).Style(kit.TextSection, oneLine, s.Grow(1))

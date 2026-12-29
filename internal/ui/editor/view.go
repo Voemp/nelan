@@ -90,7 +90,7 @@ func (m *Model) mount(expanded bool) {
 		m.view = code.View(st).Key("yaml-document").Style(
 			s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0),
 		)
-		if expanded {
+		if expanded && !m.opts.Phone {
 			m.view.Focus()
 		}
 		m.observe()
@@ -130,13 +130,16 @@ func tool(icon *ui.SVG, title string, click func()) ui.Element {
 
 func (m *Model) header(expanded bool) {
 	bar := ui.Row().Style(toolbar)
-	if expanded {
+	label, size := "config.yaml", kit.SizeSM
+	if m.opts.Phone {
+		label, size = "区段", kit.SizeLG
+	} else if expanded {
 		bar.Style(s.Padding(6, 10))
 	}
 	bar.Children(func() {
-		kit.Button("config.yaml", kit.WithIcon(kit.IconCode), kit.WithVariant(kit.ButtonGhost),
+		kit.Button(label, kit.WithIcon(kit.IconCode), kit.WithVariant(kit.ButtonGhost),
 			kit.WithAriaLabel("跳转到配置区段"), kit.WithKey("yaml-sections"),
-			kit.WithSize(kit.SizeSM), kit.WithStyle(s.Padding(0, 5), s.Gap(4)),
+			kit.WithSize(size), kit.WithStyle(s.Padding(0, 5), s.Gap(4)),
 		).PopoverMenuButton(m.sections).Tooltip("跳转到配置区段").Children(func() {
 			kit.Icon(kit.IconChevronDown, 12, kit.Tokens.TextMuted)
 		})
@@ -145,17 +148,23 @@ func (m *Model) header(expanded bool) {
 		})
 		ui.Box().Style(s.Grow(1), s.MinWidth(0))
 		if expanded {
-			tool(undoIcon, "撤销", m.Undo).Disabled(func() bool {
+			action := tool
+			if m.opts.Phone {
+				action = func(icon *ui.SVG, title string, click func()) ui.Element {
+					return kit.IconButton(icon, title, kit.WithSize(kit.SizeLG), kit.WithOnClick(click))
+				}
+			}
+			action(undoIcon, "撤销", m.Undo).Disabled(func() bool {
 				m.state.Version()
 				return !m.state.Buffer.CanUndo()
 			})
-			tool(redoIcon, "重做", m.Redo).Disabled(func() bool {
+			action(redoIcon, "重做", m.Redo).Disabled(func() bool {
 				m.state.Version()
 				return !m.state.Buffer.CanRedo()
 			})
-			tool(kit.IconSearch, "查找配置", m.Find).Key("yaml-find")
-			tool(foldIcon, "折叠或展开全部区段", m.toggleFolds).Key("yaml-fold")
-			if m.opts.Export != nil {
+			action(kit.IconSearch, "查找配置", m.Find).Key("yaml-find")
+			action(foldIcon, "折叠或展开全部区段", m.toggleFolds).Key("yaml-fold")
+			if m.opts.Export != nil && !m.opts.Phone {
 				tool(kit.IconDownload, "导出 YAML", m.Export).Key("yaml-export").Disabled(m.state.Composing)
 			}
 		}
@@ -206,6 +215,15 @@ func (m *Model) toggleFolds() {
 
 func (m *Model) footer(expanded bool) {
 	a := ui.NewMemo(func() annotation { return m.describe(m.state.Cursor()) })
+	if m.opts.Phone {
+		ui.Row().Style(toolbar).Children(func() {
+			m.explainButton(a, true)
+			ui.Box().Style(s.Grow(1), s.MinWidth(0))
+			ui.Text(func() string { return fmt.Sprintf("L%d", a.Get().line) }).Style(kit.TextCaption, s.NoShrink(true))
+			m.actions(false)
+		})
+		return
+	}
 	if expanded {
 		ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 14), s.Gap(4)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
@@ -238,7 +256,11 @@ func (m *Model) footer(expanded bool) {
 
 func (m *Model) actions(expanded bool) {
 	disabled := func() bool { return !m.Dirty() || m.state.Composing() }
-	kit.IconButton(kit.IconTrash, "放弃草稿", kit.WithSize(kit.SizeSM), kit.WithDisabled(disabled),
+	size := kit.SizeSM
+	if m.opts.Phone {
+		size = kit.SizeLG
+	}
+	kit.IconButton(kit.IconTrash, "放弃草稿", kit.WithSize(size), kit.WithDisabled(disabled),
 		kit.WithKey("yaml-discard")).Tooltip("放弃草稿").PopoverMenuButton(func(menu *ui.Menu) {
 		menu.Item("确认放弃草稿").Danger().OnClick(m.Discard)
 		menu.Item("取消")
@@ -248,7 +270,7 @@ func (m *Model) actions(expanded bool) {
 		if expanded {
 			label = "预览更改"
 		}
-		kit.Button(label, kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonPrimary), kit.WithKey("yaml-preview"),
+		kit.Button(label, kit.WithSize(size), kit.WithVariant(kit.ButtonPrimary), kit.WithKey("yaml-preview"),
 			kit.WithDisabled(disabled), kit.WithStyle(s.Padding(0, 9)), kit.WithOnClick(m.Preview))
 	}
 }
