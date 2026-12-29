@@ -264,14 +264,35 @@ func recordQuery(r traffic.Record) policy.Query {
 	}
 	return q
 }
+
+// A local application's next connection usually has a different source port.
+// Keep the observed address and inbound, and never broaden an unidentified
+// application's query. The rules page and forecasts still use recordQuery.
+func favoriteQuery(q policy.Query) policy.Query {
+	if strings.TrimSpace(q.Process) != "" {
+		q.SourcePort = 0
+	}
+	return q
+}
+
 func (v *clientView) expected(r traffic.Record) string {
+	// Favorites have no device field. Only the local sampler's observations
+	// can be tied to this machine's saved preferences.
+	if r.Device != "本机" {
+		return ""
+	}
 	q := recordQuery(r)
+	target := favoriteQuery(q)
+	var expected string
 	for _, f := range v.favorites.Get() {
 		if f.Query == q {
 			return f.Expected
 		}
+		if f.Query == target {
+			expected = f.Expected
+		}
 	}
-	return ""
+	return expected
 }
 func (v *clientView) forecast(r traffic.Record) string {
 	p := v.policy.Get()
@@ -288,12 +309,17 @@ func (v *clientView) forecast(r traffic.Record) string {
 	return out.Target
 }
 func (v *clientView) favorite(r traffic.Record, expected string) {
+	if r.Device != "本机" {
+		kit.ToastInfo(v.c, "只能从已确认的本机连接收藏预期")
+		return
+	}
+	q := favoriteQuery(recordQuery(r))
 	v.do("正在保存预期", func(context.Context) error {
 		list, err := policy.LoadFavorites(v.Dir)
 		if err != nil {
 			return err
 		}
-		list, err = policy.WithFavorite(list, policy.Favorite{Query: recordQuery(r), Expected: expected})
+		list, err = policy.WithFavorite(list, policy.Favorite{Query: q, Expected: expected})
 		if err != nil {
 			return err
 		}
