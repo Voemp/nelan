@@ -11,6 +11,11 @@
   "macos": {
     "icon": "internal/assets/nelan.icns"
   },
+  "ios": {
+    "extensions": [
+      { "path": "build/PacketTunnel.appex" }
+    ]
+  },
   "updates": {
     "publicKey": "vxaiQ4wjtbWbYwhJlYNI2A0ZKx8Z+bX085fhVaNe7aw=",
     "publicKeys": {
