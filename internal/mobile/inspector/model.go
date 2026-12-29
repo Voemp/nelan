@@ -3,7 +3,9 @@
 package inspector
 
 import (
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 
@@ -38,6 +40,9 @@ type Model struct {
 	symptom             *ui.Signal[string]
 	query               *ui.Signal[policy.Query]
 	historyID, expected *ui.Signal[string]
+	rules               ruleState
+	memory              *ui.Signal[[]policy.Favorite]
+	favoriteIO          sync.Mutex
 }
 
 func New(o Options) *Model {
@@ -60,6 +65,7 @@ func New(o Options) *Model {
 		opts: o, selected: ui.NewSignal(""), connections: newConnectionState(),
 		manual: ui.NewSignal(false), symptom: ui.NewSignal(diagnosis.Missing),
 		query: ui.NewSignal(policy.Query{}), historyID: ui.NewSignal(""), expected: ui.NewSignal(""),
+		rules: newRuleState(), memory: ui.NewSignalFunc([]policy.Favorite(nil), slices.Equal[[]policy.Favorite]),
 	}
 }
 
@@ -98,9 +104,7 @@ func (m *Model) explain(r traffic.Record, expected string) {
 	if r.ID == "" || err != nil {
 		return
 	}
-	m.historyID.Set(r.ID)
-	m.query.Set(q)
-	m.expected.Set(strings.TrimSpace(expected))
+	m.useQuery(q, r.ID, strings.TrimSpace(expected))
 	m.navigate("rules")
 }
 
