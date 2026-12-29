@@ -70,6 +70,30 @@ func readFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
+// ExportPrivate writes an explicitly chosen export with the same private
+// permissions as the live profile. It must not replace workspace state.
+func (w *Workspace) ExportPrivate(path string, raw []byte) error {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	dest, err := filepath.Abs(filepath.Join(dir, filepath.Base(path)))
+	if err != nil {
+		return err
+	}
+	root, err := filepath.EvalSymlinks(w.dir)
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(filepath.Join(root, ".profile-history"), dest); err == nil && filepath.IsLocal(rel) {
+		return errUnsafeFile
+	}
+	if rel, err := filepath.Rel(filepath.Join(root, "config.yaml"), dest); err == nil && rel == "." {
+		return errUnsafeFile
+	}
+	return atomicWrite(dest, raw, nil)
+}
+
 // Same-directory write. Check the current bytes after staging and syncing,
 // immediately before the atomic rename, to catch edits during a slow check.
 func atomicWrite(path string, raw []byte, check func() error) error {
