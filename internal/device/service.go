@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"nelan/internal/mihomo"
 	"nelan/internal/network"
 	"nelan/internal/store"
 )
@@ -36,6 +37,11 @@ type Options struct {
 	DialContext network.Dial
 	Ready       func(context.Context) bool
 	IsProtected func(address string) bool
+
+	// MihomoSnapshot must read the live local core, never a cached history.
+	// For correlation DialContext must preserve both loopback TCP endpoints
+	// of the SOCKS5 connection. Missing observations do not imply a route.
+	MihomoSnapshot func(context.Context) (mihomo.Snapshot, error)
 
 	// DialPeer receives the authenticated terminal ID for protected targets.
 	// DialProtected is used only when DialPeer is absent, never on failure.
