@@ -64,6 +64,17 @@ func (s *Service) AccessScope() AccessScope {
 	return scope
 }
 
+// AccessRevision changes on a routing rebuild, but not on traffic updates.
+// A Subscribe consumer can skip rescanning live connections on every dial.
+func (s *Service) AccessRevision() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0
+	}
+	return s.generation
+}
+
 // ProtectsAccess includes disabled, offline and conflicting targets. It never
 // queries DNS. The bridge also retains guards from the last approved YAML.
 func (s *Service) ProtectsAccess(target routing.Target) bool {
@@ -81,6 +92,25 @@ func (s *Service) AccessRoute(target routing.Target) (AccessRoute, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.accessRouteLocked(target)
+}
+
+// RequestAccessRoute also presents a real conflict to the existing gateway
+// selector. Do not call it for a preview or for an unauthorized device.
+func (s *Service) RequestAccessRoute(target routing.Target) (AccessRoute, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requestAccessRouteLocked(target)
+}
+
+func (s *Service) requestAccessRouteLocked(target routing.Target) (AccessRoute, error) {
+	route, err := s.accessRouteLocked(target)
+	var conflict *routing.Conflict
+	if errors.As(err, &conflict) {
+		s.conflict = &routing.Conflict{Target: target, Candidates: slices.Clone(conflict.Candidates)}
+		s.conflictAnswers = nil
+		s.signalLocked()
+	}
+	return route, err
 }
 
 func (s *Service) accessRouteLocked(target routing.Target) (AccessRoute, error) {
@@ -120,14 +150,8 @@ func (s *Service) DialAccess(ctx context.Context, target routing.Target, approve
 	}
 
 	s.mu.Lock()
-	route, err := s.accessRouteLocked(target)
+	route, err := s.requestAccessRouteLocked(target)
 	if err != nil {
-		var conflict *routing.Conflict
-		if errors.As(err, &conflict) {
-			s.conflict = conflict
-			s.conflictAnswers = nil
-			s.signalLocked()
-		}
 		s.mu.Unlock()
 		return nil, err
 	}
@@ -159,11 +183,11 @@ func (s *Service) DialAccess(ctx context.Context, target routing.Target, approve
 
 	s.mu.Lock()
 	next, err := s.accessRouteLocked(target)
-	if err == nil && (ctx.Err() != nil || next != approved || s.connections[route.ProfileID] != current) {
+	if err == nil && (next != approved || s.connections[route.ProfileID] != current) {
 		err = errRouteChanged
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
+	}
+	if err == nil {
+		err = ctx.Err()
 	}
 	if err != nil {
 		s.mu.Unlock()
