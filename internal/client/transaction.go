@@ -1,0 +1,430 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"strings"
+	"time"
+
+	"nelan/internal/mihomo"
+	"nelan/internal/profile"
+)
+
+func (m *Manager) validate(ctx context.Context, d *profile.Document) error {
+	if d == nil {
+		return ErrNoConfig
+	}
+	if _, err := plan(d); err != nil {
+		return err
+	}
+	if d.Tun {
+		if m.terminal != "" {
+			return ErrTerminal
+		}
+		if m.guard == nil {
+			return ErrNoGuard
+		}
+	}
+	if m.legacy != nil && m.legacy.Active() {
+		return ErrAccessTun
+	}
+	if m.access != nil {
+		if err := m.access.Preflight(d.Raw); err != nil {
+			return err
+		}
+	}
+	if len(d.CheckPorts(nil)) > 0 {
+		return mihomo.ErrListener
+	}
+	return m.core.Check(ctx, d.Raw)
+}
+
+func (m *Manager) Apply(ctx context.Context, r *Review) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer m.publish()
+	if m.closed {
+		return net.ErrClosed
+	}
+	if r == nil || r.File == nil || r.Diff == nil || r.Next == nil || Version(r.Before) != Version(m.doc) || !bytes.Equal(r.Diff.Raw(), r.File.Raw()) || !bytes.Equal(r.Next.Raw, r.File.Raw()) {
+		return profile.ErrStale
+	}
+	if len(r.Blockers) > 0 {
+		return errors.New(strings.Join(r.Blockers, "\n"))
+	}
+	if m.proxy != nil && m.proxy.Active() && m.proxy.Target() == "" {
+		return ErrAccessProxy
+	}
+	proxy := m.terminal == "" && m.proxyActive() && !r.Next.Tun
+	if err := m.applyLocked(ctx, r.File, proxy); err != nil {
+		return err
+	}
+	m.undo = nil
+	return nil
+}
+
+func (m *Manager) proxyActive() bool { return m.proxy != nil && m.proxy.Active() }
+
+// applyLocked is the sole write path, including immediate tun.enable edits.
+// Only compensate with what was actually running. The previous disk bytes can
+// be unapproved, invalid or absent, and must never be executed on failure.
+func (m *Manager) applyLocked(ctx context.Context, p *profile.Preview, proxy bool) error {
+	prev := m.live
+	wasProxy := m.proxyActive() && m.terminal == ""
+	var rollbackAccess func() error
+	if m.access != nil {
+		rollbackAccess = m.access.Checkpoint()
+	}
+	next, err := profile.Parse(p.Raw())
+	if err != nil {
+		return err
+	}
+	if proxy && next.MixedPort == 0 {
+		return ErrMixed
+	}
+	applied := false
+	var detail error
+	d, err := m.files.Apply(ctx, p, profile.Hooks{
+		Check: func(ctx context.Context, _ []byte) error {
+			detail = m.validate(ctx, next)
+			return detail
+		},
+		Apply: func(ctx context.Context, _ []byte) error {
+			if !applied {
+				applied = true
+				detail = m.activate(ctx, next, proxy)
+				return detail
+			}
+			if rollbackAccess != nil {
+				if err := rollbackAccess(); err != nil {
+					return errors.Join(err, m.stopLocked(ctx))
+				}
+			}
+			if prev == nil {
+				return m.stopLocked(ctx)
+			}
+			if err := m.activate(ctx, prev, wasProxy); err != nil {
+				return errors.Join(err, m.stopLocked(ctx))
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		if errors.Is(err, profile.ErrRestore) {
+			m.problem = "未能完整还原。请检查当前网络状态与配置历史。"
+		}
+		if errors.Is(err, profile.ErrStale) {
+			m.external = true
+		}
+		if detail != nil {
+			return errors.Join(err, detail)
+		}
+		return err
+	}
+	m.doc = d
+	m.live = d
+	m.index = NewIndex(d)
+	m.external = false
+	m.problem = ""
+	m.sample(ctx)
+	if m.service != nil {
+		if err := m.service.SetCorePaused(false); err != nil {
+			m.problem = "内核已启用，无法保存自动启动偏好。"
+		}
+	}
+	return nil
+}
+
+// activate runs only under the serialized mutation lock. An in-flight reload
+// has a period in which the controller cannot prove the version of new dials.
+func (m *Manager) activate(ctx context.Context, d *profile.Document, proxy bool) error {
+	if d == nil {
+		return ErrNoConfig
+	}
+	if d.Tun && m.terminal != "" {
+		return ErrTerminal
+	}
+	if d.Tun && proxy {
+		return errors.New("请只选择一种接管方式")
+	}
+	if m.access != nil {
+		if err := m.access.Preflight(d.Raw); err != nil {
+			return err
+		}
+	}
+	if m.terminal == "" && m.proxyActive() && (d.Tun || !proxy || m.proxy.Target() != Loopback(d.MixedPort)) {
+		if err := m.proxy.Set(ctx, false); err != nil {
+			return err
+		}
+	}
+	if d.Tun {
+		if m.guard == nil {
+			return ErrNoGuard
+		}
+		if err := m.guard.Prepare(ctx, d, m.live); err != nil {
+			return err
+		}
+		m.journal = true
+	}
+	previous := m.live
+	started := time.Now()
+	if previous != nil {
+		m.history.Change(started, "")
+	}
+	if err := m.core.Apply(ctx, d.Raw); err != nil {
+		if previous != nil && m.core.Status().Running {
+			m.history.Change(time.Now(), previous.Version)
+		}
+		return err
+	}
+	m.live = d
+	if previous != nil {
+		started = time.Now()
+	}
+	m.history.Change(started, d.Version)
+	if d.Tun {
+		if err := m.guard.Verify(ctx); err != nil {
+			return err
+		}
+	} else if m.journal {
+		if err := m.disarm(ctx); err != nil {
+			return err
+		}
+	}
+	if m.access != nil {
+		if err := m.access.Applied(d.Raw); err != nil {
+			return err
+		}
+	}
+	if proxy {
+		if err := m.setProxy(ctx, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manager) setProxy(ctx context.Context, on bool) error {
+	if m.proxy == nil {
+		return errors.New("当前系统代理不可用，请检查权限和恢复日志")
+	}
+	if !on {
+		return m.proxy.Set(ctx, false)
+	}
+	if m.terminal != "" {
+		return m.proxy.PointAt(ctx, m.terminal)
+	}
+	if m.live == nil || !m.core.Status().Running {
+		return mihomo.ErrNotRunning
+	}
+	if m.live.Tun || m.journal {
+		return errors.New("TUN 路由仍在使用，未更改系统代理")
+	}
+	endpoint := Loopback(m.live.MixedPort)
+	if endpoint == "" {
+		return ErrMixed
+	}
+	for _, l := range m.live.Listeners {
+		if l.Path == "mixed-port" && l.Network == "tcp" && l.Address != endpoint {
+			return errors.New("请让 mixed-port 监听 127.0.0.1，再启用系统代理")
+		}
+	}
+	return m.proxy.PointAt(ctx, endpoint)
+}
+
+type Mode string
+
+const (
+	System Mode = "系统代理"
+	Tunnel Mode = "TUN"
+)
+
+type undo struct {
+	Change
+	old                                *profile.Document
+	version, group, selected, previous string
+	proxy, wasProxy                    bool
+}
+
+func setting(proxy, tun bool) string {
+	if proxy {
+		return "系统代理"
+	}
+	if tun {
+		return "TUN"
+	}
+	return "均关闭"
+}
+
+func (m *Manager) Switch(ctx context.Context, mode Mode, enabled bool, base string, draft []byte) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer m.publish()
+	if m.closed {
+		return draft, net.ErrClosed
+	}
+	if base != Version(m.doc) {
+		return draft, profile.ErrStale
+	}
+	if m.terminal != "" {
+		return draft, ErrTerminal
+	}
+	if m.live == nil || !m.core.Status().Running {
+		return draft, mihomo.ErrNotRunning
+	}
+	if m.proxyActive() && m.proxy.Target() == "" {
+		return draft, ErrAccessProxy
+	}
+	if err := m.checkDisk(); err != nil {
+		return draft, err
+	}
+	before := m.doc
+	wasProxy, wasTun := m.proxyActive(), before.Tun
+	nextProxy, nextTun := wasProxy, wasTun
+	switch mode {
+	case System:
+		nextProxy = enabled
+		if enabled {
+			nextTun = false
+		}
+	case Tunnel:
+		nextTun = enabled
+		if enabled {
+			nextProxy = false
+		}
+	default:
+		return draft, errors.New("未知接管模式")
+	}
+	if nextProxy == wasProxy && nextTun == wasTun {
+		return draft, nil
+	}
+	if nextProxy && before.MixedPort == 0 {
+		return draft, ErrMixed
+	}
+	path := "mixed-port"
+	merged := draft
+	if nextTun != wasTun {
+		raw, edited, err := profile.MergeTun(before.Raw, draft, nextTun)
+		if err != nil {
+			return draft, err
+		}
+		p, err := m.files.PreviewAt(base, raw)
+		if err != nil {
+			return draft, err
+		}
+		if err := m.applyLocked(ctx, p, nextProxy); err != nil {
+			return draft, err
+		}
+		path = "tun.enable"
+		merged = edited
+	} else {
+		if err := m.setProxy(ctx, nextProxy); err != nil {
+			return draft, err
+		}
+	}
+	m.revision++
+	m.undo = &undo{Change: Change{Title: "接管方式", Path: path, Before: setting(wasProxy, wasTun), After: setting(nextProxy, nextTun), Revision: m.revision}, old: before, version: m.doc.Version, proxy: nextProxy, wasProxy: wasProxy}
+	m.remember()
+	return merged, nil
+}
+
+func (m *Manager) remember() {
+	if m.service != nil {
+		m.service.RecordNetworkMode(m.proxy, m.legacy)
+	}
+}
+
+func (m *Manager) Undo(ctx context.Context, revision uint64, draft []byte) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer m.publish()
+	u := m.undo
+	if m.closed || u == nil || u.Revision != revision || m.live == nil || !m.core.Status().Running || u.version != Version(m.doc) || m.proxyActive() != u.proxy || m.terminal != "" {
+		return draft, ErrUndo
+	}
+	if err := m.checkDisk(); err != nil {
+		return draft, err
+	}
+	if u.group != "" {
+		if err := m.sample(ctx); err != nil {
+			return draft, err
+		}
+		if m.proxies[u.group].Now != u.selected {
+			return draft, ErrUndo
+		}
+		if err := m.core.Select(ctx, u.group, u.previous); err != nil {
+			return draft, err
+		}
+		m.undo = nil
+		m.sample(ctx)
+	} else if u.old.Tun != m.doc.Tun {
+		_, merged, err := profile.MergeTun(m.doc.Raw, draft, u.old.Tun)
+		if err != nil {
+			return draft, err
+		}
+		p, err := m.files.PreviewAt(u.version, u.old.Raw)
+		if err != nil {
+			return draft, err
+		}
+		if err := m.applyLocked(ctx, p, u.wasProxy); err != nil {
+			return draft, err
+		}
+		draft = merged
+	} else if err := m.setProxy(ctx, u.wasProxy); err != nil {
+		return draft, err
+	}
+	m.undo = nil
+	m.remember()
+	return draft, nil
+}
+
+func (m *Manager) Select(ctx context.Context, base, group, node string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer m.publish()
+	if m.closed || m.live == nil {
+		return mihomo.ErrNotRunning
+	}
+	if base != Version(m.doc) {
+		return profile.ErrStale
+	}
+	g, ok := m.index.Groups[group]
+	if !ok || !strings.EqualFold(g.Type, "select") {
+		return errors.New("仅手动策略组可切换")
+	}
+	if err := m.sample(ctx); err != nil {
+		return err
+	}
+	members := m.proxies[group]
+	prev := members.Now
+	if !slices.Contains(members.All, node) || prev == "" {
+		return errors.New("节点已不在当前策略组中，请刷新")
+	}
+	if node == prev {
+		return nil
+	}
+	if err := m.core.Select(ctx, group, node); err != nil {
+		return err
+	}
+	path := g.Path
+	for _, ref := range g.Members {
+		if ref.Name == node {
+			path = ref.Path
+			break
+		}
+	}
+	m.revision++
+	m.undo = &undo{Change: Change{Title: group, Before: prev, After: node, Path: path, Revision: m.revision}, group: group, previous: prev, selected: node, version: base, proxy: m.proxyActive()}
+	if err := m.sample(ctx); err != nil {
+		return err
+	}
+	if m.proxies[group].Now != node {
+		m.undo = nil
+		return fmt.Errorf("内核尚未确认 %s 的实际选择，请刷新", group)
+	}
+	return nil
+}
