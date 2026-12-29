@@ -64,6 +64,9 @@ func (v *clientView) locate(loc profile.Location, open bool) {
 	if open && (v.w.sidebarCollapsed.Peek() || v.state.Peek().Terminal) {
 		v.expandEditor(true)
 	}
+	// A collapsed editor has no mounted observer. Sync its baseline before
+	// moving the caret, even when the expanded view will mount this frame.
+	v.editor.Sync()
 	if ui.Untrack(v.editor.Dirty) {
 		// A dirty buffer may have inserted or removed lines. Never apply
 		// a line number taken from the live version to a different text.

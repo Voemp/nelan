@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -323,7 +322,17 @@ func (v *clientView) results() []searchResult {
 		add(p.Name, "设备", func() { v.navigate(PageDevices) })
 	}
 	for _, r := range v.records() {
-		add(cmp.Or(r.App, r.Device)+"  ·  "+r.Target(), "连接", func() { v.showRecord(r) })
+		if r.ID == "" {
+			continue
+		}
+		where := "连接"
+		if r.State != "" {
+			where += " · " + string(r.State)
+		}
+		if at := r.Time(); !at.IsZero() {
+			where += " · " + at.Local().Format("15:04:05.000")
+		}
+		add(cmp.Or(r.App, r.Device)+"  ·  "+r.Target(), where, func() { v.showRecord(r) })
 		if len(hits) >= 7 {
 			break
 		}
@@ -344,9 +353,9 @@ func (v *clientView) dialogs() {
 	})
 	kit.Modal(v.search, 520, func(panel ui.Element) {
 		panel.Label("全局搜索").Children(func() {
-			hits := ui.NewMemoFunc(v.results, func(a, b []searchResult) bool {
-				return slices.EqualFunc(a, b, func(x, y searchResult) bool { return x.label == y.label && x.where == y.where })
-			})
+			// Equal labels can refer to new connection IDs or to a different
+			// configuration revision. Keep the actions from the latest snapshot.
+			hits := ui.NewMemoFunc(v.results, nil)
 			open := func(i int) {
 				list := hits.Peek()
 				if i >= 0 && i < len(list) {
