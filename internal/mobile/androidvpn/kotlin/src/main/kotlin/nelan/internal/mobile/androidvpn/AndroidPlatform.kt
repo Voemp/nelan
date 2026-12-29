@@ -51,7 +51,8 @@ internal class AndroidPlatform(private val app: Context) : Platform {
         if (!notices && result.optBoolean("running"))
             result.put("status", result.optString("status") + " · 通知已关闭，请在应用内断开")
         if (!result.optBoolean("running") && journal.baseFile.exists())
-            result.put("state", "interrupted").put("status", "root TUN 规则待安全恢复，请检查权限后重试断开")
+            result.put("state", "interrupted").put("cleanupPending", true)
+                .put("status", "root TUN 规则待安全恢复，请检查权限后重试断开")
     }
 
     private fun recoverRoutes() {

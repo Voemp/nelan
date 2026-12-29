@@ -95,7 +95,10 @@ func (m *session) verifyCandidate(p *candidate, s *state) error {
 		!bytes.Equal(p.Next.Raw, p.Diff.Raw()) || version(p.Next.Raw) != p.Next.Version || s.Index.Pending != nil {
 		return profile.ErrStale
 	}
-	if !s.Known || s.Live.State == "starting" || s.Live.State == "stopping" {
+	if s.Live.CleanupPending {
+		return errors.New("上次断开未完成，请先在首页重试断开")
+	}
+	if !s.Known || s.Live.transitioning() {
 		return errTransport
 	}
 	if s.Live.Running && (s.Live.Revision != s.Index.Current.Version || p.LocalOnly) {

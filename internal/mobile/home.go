@@ -92,6 +92,10 @@ func (v *phoneView) dashboard() {
 				switch {
 				case !st.Known:
 					return "待核对"
+				case st.Live.CleanupPending:
+					return "断开未完成"
+				case st.Live.State == "authorizing":
+					return "等待授权"
 				case st.Live.State == "starting":
 					return "连接中"
 				case st.Live.State == "stopping":
@@ -129,11 +133,14 @@ func (v *phoneView) dashboard() {
 	})
 	ui.Show(func() bool {
 		st := v.st.Get()
-		return st.Known && (st.Live.State == "interrupted" || st.Live.State == "revoked" ||
+		return st.Known && (st.Live.CleanupPending || st.Live.State == "interrupted" || st.Live.State == "revoked" ||
 			st.Live.NotificationsEnabled != nil && !*st.Live.NotificationsEnabled || st.Live.BlockedSockets > 0 || st.Live.Truncated)
 	}, func() {
 		card(func() {
-			ui.Show(func() bool { r := v.st.Get().Live; return r.State == "interrupted" || r.State == "revoked" }, func() {
+			ui.Show(func() bool {
+				r := v.st.Get().Live
+				return r.CleanupPending || r.State == "interrupted" || r.State == "revoked"
+			}, func() {
 				ui.Text(func() string { return v.st.Get().Live.Status }).Style(kit.TextBody)
 				button("重试断开", "stop-again", kit.ButtonSecondary, func() { v.stop(false) }, kit.WithFullWidth())
 			})

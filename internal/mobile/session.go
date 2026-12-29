@@ -54,7 +54,7 @@ type response struct {
 	OK                                                   bool
 	Error, Code                                          string
 	State, Status, Mode, PackageName                     string
-	Running                                              bool
+	Running, CleanupPending                              bool
 	Version, Revision                                    string
 	MixedPort                                            int
 	Groups                                               []group
@@ -108,30 +108,43 @@ type state struct {
 	Problem  string
 }
 
+// Interrupted after a process exit can be retried. A service still releasing
+// descriptors or restoring routes must finish before either exit can start.
+func (r response) transitioning() bool {
+	return r.CleanupPending || r.State == "authorizing" || r.State == "starting" || r.State == "stopping"
+}
 func (s *state) busy() bool {
-	return !s.Known || s.Live.Running || s.Live.State == "starting" || s.Live.State == "stopping" || s.Index.Pending != nil
+	return !s.Known || s.Live.Running || s.Live.transitioning() || s.Index.Pending != nil
 }
 func (s *state) scopeText() string {
 	if !s.Known {
 		return "接管状态待核实"
 	}
+	if s.Live.CleanupPending {
+		return "接管资源尚未释放，请重试断开"
+	}
 	if s.Live.Running {
-		if s.Live.PackageName != "" {
-			return "仅应用 " + s.Live.PackageName + " · IPv4"
-		}
-		if s.Live.Mode == "root" {
-			return "当前用户的普通应用 · IPv4，系统 DNS 不变"
-		}
-		if s.Live.Mode == "packet" {
+		mode, apps, dns := "系统 VPN", "排除本应用", ""
+		switch s.Live.Mode {
+		case "root":
+			mode, apps, dns = "root TUN", "当前用户的普通应用，排除本应用", "，系统 DNS 不变"
+		case "tun":
+			mode = "TUN（通过系统 VPN）"
+		case "packet":
 			return "系统隧道 · IPv4 TCP 与 UDP"
 		}
-		return "系统 VPN · IPv4 TCP 与 UDP，排除本应用"
+		if s.Live.PackageName != "" {
+			apps = "仅应用 " + s.Live.PackageName
+		}
+		return mode + " · IPv4 TCP 与 UDP，" + apps + dns
 	}
 	switch s.Live.State {
 	case "interrupted":
 		return "接管已中断，请核对系统状态"
 	case "revoked":
 		return "系统授权已撤销"
+	case "authorizing":
+		return "等待系统授权"
 	case "starting":
 		return "系统正在连接"
 	case "stopping":
@@ -298,7 +311,7 @@ func (m *session) refreshLocked(ctx context.Context) error {
 	if err != nil {
 		return m.uncertain(err)
 	}
-	if p := i.Pending; p != nil && r.State != "starting" && r.State != "stopping" {
+	if p := i.Pending; p != nil && !r.transitioning() {
 		before := i
 		switch {
 		case r.Running && r.Revision == p.Version:
@@ -345,7 +358,7 @@ func (m *session) stop(ctx context.Context, revoke bool) error {
 	if err != nil {
 		return m.uncertain(err)
 	}
-	if r.Running || r.State == "stopping" {
+	if r.Running || r.transitioning() {
 		return m.uncertain(errTransport)
 	}
 	prev := m.snapshot()

@@ -256,3 +256,38 @@ func TestPhoneCandidateBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPendingReleaseBlocksBothExitsUntilConfirmed(t *testing.T) {
+	ctx := t.Context()
+	m, f, _ := phone(t, "android")
+	p := review(t, m, sampleYAML)
+	f.state = response{OK: true, State: "interrupted", CleanupPending: true}
+	if err := m.refresh(ctx); err != nil || !m.localBusy() || !strings.Contains(m.snapshot().scopeText(), "重试断开") {
+		t.Fatal("cleanup was mistaken for a completed stop", err)
+	}
+	if err := m.commit(ctx, p, connect, scope{Mode: "tun"}); err == nil || f.count("start") != 0 {
+		t.Fatal("attempted to create another tunnel", err)
+	}
+	f.reject = "stop"
+	if err := m.stop(ctx, false); err == nil || !m.localBusy() {
+		t.Fatal("failed stop released the peer gate", err)
+	}
+	f.reject = ""
+	if err := m.stop(ctx, false); err != nil || m.localBusy() {
+		t.Fatal("successful retry did not release the peer gate", err)
+	}
+	f.state.State = "authorizing"
+	if err := m.refresh(ctx); err != nil || !m.localBusy() {
+		t.Fatal("permission prompt was treated as an idle service", err)
+	}
+	f.state.State = "interrupted"
+	if err := m.refresh(ctx); err != nil || m.localBusy() {
+		t.Fatal("interruption with no pending release prevented a new approval", err)
+	}
+	if err := m.commit(ctx, p, connect, scope{Mode: "tun", PackageName: "com.example.clock"}); err != nil {
+		t.Fatal(err)
+	}
+	if label := m.snapshot().scopeText(); !strings.Contains(label, "TUN") || !strings.Contains(label, "com.example.clock") {
+		t.Fatal("selected mode or app missing", label)
+	}
+}

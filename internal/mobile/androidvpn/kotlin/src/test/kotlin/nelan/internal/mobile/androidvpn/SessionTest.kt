@@ -200,11 +200,41 @@ class SessionTest {
         fixture.failClose = true
         session.lost(fixture.owner, "revoked")
         assertEquals("interrupted", session.exchange(op("snapshot")).getString("state"))
+        assertTrue(session.exchange(op("snapshot")).getBoolean("cleanupPending"))
         assertTrue(fixture.marked)
         assertEquals("cleanup_pending", session.exchange(start()).getString("code"))
         fixture.failClose = false
         assertTrue(session.exchange(op("stop")).getBoolean("ok"))
+        assertFalse(session.exchange(op("snapshot")).getBoolean("cleanupPending"))
         assertFalse(fixture.marked)
+    }
+
+    @Test fun rollbackOfUnpublishedSessionMustConfirmCoreStopped() {
+        fixture.failActivate = true
+        fixture.reject = "stop"
+        assertEquals("cleanup_pending", session.exchange(start()).getString("code"))
+        val pending = session.exchange(op("snapshot"))
+        assertTrue(pending.getBoolean("cleanupPending"))
+        assertFalse(pending.getBoolean("running"))
+        assertEquals("cleanup_pending", session.exchange(start(name = "recover")).getString("code"))
+        assertEquals(1, fixture.events.count { it == "open" })
+        fixture.failActivate = false
+        fixture.reject = ""
+        assertFalse(session.exchange(op("stop")).getBoolean("cleanupPending"))
+        assertEquals(2, fixture.events.count { it == "stop" })
+        assertEquals(1, fixture.events.count { it == "close" })
+        assertTrue(session.exchange(start()).getBoolean("running"))
+    }
+
+    @Test fun contradictoryStopReplyDoesNotReleaseTheGate() {
+        val inconsistent = Session(Core { input ->
+            if (input.opt("op") == "stop") JSONObject().put("ok", true).put("running", true)
+            else fixture.call(input)
+        }, fixture)
+        inconsistent.exchange(start())
+        assertEquals("cleanup_pending", inconsistent.exchange(op("stop")).getString("code"))
+        assertTrue(inconsistent.exchange(op("snapshot")).getBoolean("cleanupPending"))
+        assertTrue(fixture.marked)
     }
 
     @Test fun selectionAndReloadCannotUseStaleScopeOrRevision() {

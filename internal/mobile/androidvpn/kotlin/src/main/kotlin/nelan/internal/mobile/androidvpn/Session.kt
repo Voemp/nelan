@@ -82,6 +82,7 @@ internal class Session(private val core: Core, private val platform: Platform) {
     private fun describe(result: JSONObject): JSONObject {
         val a = active
         result.put("running", a != null).put("state", state).put("status", status)
+            .put("cleanupPending", stopPending)
             .put("mode", a?.scope?.mode.orEmpty()).put("packageName", a?.scope?.packageName.orEmpty())
         if (a != null && !result.has("revision")) result.put("revision", a.revision)
         return result
@@ -147,11 +148,9 @@ internal class Session(private val core: Core, private val platform: Platform) {
             return response
         } finally {
             if (active == null) {
-                try {
-                    if (attempted) core.call(command("stop"))
-                } finally {
-                    tunnel.close()
-                }
+                // Failure between opening the device and publishing Active
+                // must leave a retryable cleanup state just like normal stop.
+                release(tunnel, attempted, state, status)
             }
         }
     }
@@ -218,22 +217,26 @@ internal class Session(private val core: Core, private val platform: Platform) {
     private fun stop(next: String, message: String): JSONObject {
         val a = active
         active = null
+        return release(a?.tunnel, stopPending || a != null, next, message)
+    }
+
+    private fun release(tunnel: Tunnel?, stopCore: Boolean, next: String, message: String): JSONObject {
         state = "interrupted"
         status = "资源回收未完成，请重试断开"
-        stopPending = stopPending || a != null
+        stopPending = true
         // The core owns a dup. It must release that and finish callbacks
         // before the original Android descriptor and protection can go away.
         val result = try {
-            if (stopPending) core.call(command("stop")) else success()
+            if (stopCore) core.call(command("stop")) else success()
         } finally {
-            a?.tunnel?.close()
+            tunnel?.close()
         }
-        if (result.optBoolean("ok")) {
-            platform.markRunning(false)
-            stopPending = false
-            state = next
-            status = message
-        }
+        if (result.opt("ok") != true || (stopCore && result.opt("running") != false))
+            throw Failure("cleanup_pending", status)
+        platform.markRunning(false)
+        stopPending = false
+        state = next
+        status = message
         return result
     }
 }
