@@ -336,34 +336,38 @@ func TestAutoLoginRaceAndQueuedProfileChallengeModal(t *testing.T) {
 	tt := ui.NewTester(workspace.View(service, network.DefaultSOCKSAddress, workspace.NetworkOptions{}), 1080, 700)
 	defer tt.Close()
 
-	// Both profiles enter Pending; the first active modal must open.
+	// The two logins run concurrently. Preserve the first challenge that
+	// actually arrived, including when the second profile wins the race.
+	type prompt struct{ message, field, answer string }
+	first := prompt{"节点1短信验证", "短信验证码", "111222"}
+	second := prompt{"节点2动态口令", "动态口令 (TOTP)", "333444"}
 	waitUntil(t, tt, "first auto-login challenge modal opened", func() bool {
-		return tt.HasText("短信验证码") && tt.HasText("节点1短信验证")
+		return tt.HasText(first.message) || tt.HasText(second.message)
 	})
-
-	if err := tt.Click("短信验证码"); err != nil {
-		t.Fatal(err)
+	if tt.HasText(second.message) {
+		first, second = second, first
 	}
-	tt.Type("111222")
-	if err := tt.Click("提交验证"); err != nil {
-		t.Fatal(err)
+	if tt.HasText(second.message) {
+		t.Fatal("two challenges shown simultaneously")
 	}
-
-	// Once p1 connects, p2's queued pending challenge must immediately surface.
+	submit := func(p prompt) {
+		t.Helper()
+		if err := tt.Click(p.field); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type(p.answer)
+		if err := tt.Click("提交验证"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	submit(first)
 	waitUntil(t, tt, "second profile queued challenge surfaced", func() bool {
-		return tt.HasText("动态口令 (TOTP)") && tt.HasText("节点2动态口令")
+		return tt.HasText(second.field) && tt.HasText(second.message) && !tt.HasText(first.message)
 	})
-
-	if err := tt.Click("动态口令 (TOTP)"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("333444")
-	if err := tt.Click("提交验证"); err != nil {
-		t.Fatal(err)
-	}
+	submit(second)
 
 	waitUntil(t, tt, "both profiles online", func() bool {
-		return tt.HasText("2 / 2 在线") && !tt.HasText("节点2动态口令")
+		return tt.HasText("2 / 2 在线") && !tt.HasText(second.message) && !tt.HasText(first.message)
 	})
 
 	if got1, got2 := <-p1Answer, <-p2Answer; got1 != "111222" || got2 != "333444" {
