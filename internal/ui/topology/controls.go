@@ -27,9 +27,10 @@ func (c *canvas) toolbar(size ui.Reader[ui.Size]) {
 				m := r.Center()
 				p.Line(m.X-5, m.Y, m.X+5, m.Y, 1.5, t.TextSecondary)
 			})
-			kit.Button(func() string { return fmt.Sprintf("%.0f%%", c.camera.Get().scale*100) },
+			percent := func() string { return fmt.Sprintf("%.0f%%", c.camera.Get().scale*100) }
+			kit.Button(percent,
 				kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost), kit.WithStyle(style.Width(52), style.Padding(0)),
-				kit.WithOnClick(c.reset), kit.WithAriaLabel("重置视图")).Tooltip("还原缩放和节点位置")
+				kit.WithOnClick(c.reset), kit.WithAriaLabel("重置视图")).Value(percent).Tooltip("还原缩放和节点位置")
 			kit.IconButton(kit.IconPlus, "放大", kit.WithSize(kit.SizeSM), kit.WithOnClick(func() { c.zoomCenter(1.2) })).Tooltip("放大")
 			kit.IconButton(nil, "适应画布", kit.WithSize(kit.SizeSM), kit.WithOnClick(c.fit)).Tooltip("适应画布，保留节点位置").
 				Draw(func(p *ui.Painter, r ui.Rect) {

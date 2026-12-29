@@ -114,3 +114,25 @@ func TestRatesStaticEmpty(t *testing.T) {
 	tt := ui.NewTester(func() { Rates(nil) }, 300, 60)
 	assertCleanReactiveGraph(t, tt)
 }
+
+func TestRateCurveStaysWithinMeasuredRange(t *testing.T) {
+	values := []float32{0, 1, 2, 100}
+	for _, previous := range values {
+		for _, start := range values {
+			for _, end := range values {
+				for _, next := range values {
+					a, b := rateControls(previous, start, end, next)
+					if min(a, b) < min(start, end) || max(a, b) > max(start, end) || math.IsNaN(float64(a+b)) {
+						t.Errorf("unbounded controls %v,%v on %v→%v", a, b, start, end)
+					}
+				}
+			}
+		}
+	}
+	if a, b := rateControls(0, 3, 6, 9); a != 4 || b != 5 {
+		t.Fatal("linear ramp should stay straight")
+	}
+	if a, b := rateControls(0, 3, 1, 4); a != 3 || b != 1 {
+		t.Fatal("peaks must have a horizontal tangent")
+	}
+}

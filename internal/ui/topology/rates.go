@@ -180,13 +180,18 @@ func (w *rateWindow) paint(p *ui.Painter, r ui.Rect, cursor int) {
 			first := i
 			var path ui.Path
 			last := y(series.value(w.samples[i]))
+			previous := last
 			path.MoveTo(x(i), last)
 			for i+1 < seconds && w.present[i+1] {
-				mid := x(i) + step/2
 				i++
 				next := y(series.value(w.samples[i]))
-				path.CubeTo(mid, last, mid, next, x(i), next)
-				last = next
+				after := next
+				if i+1 < seconds && w.present[i+1] {
+					after = y(series.value(w.samples[i+1]))
+				}
+				c0, c1 := rateControls(previous, last, next, after)
+				path.CubeTo(x(i-1)+step/3, c0, x(i)-step/3, c1, x(i), next)
+				previous, last = last, next
 			}
 			if first == i {
 				circle(p, x(i), last, 2, series.color)
@@ -229,4 +234,17 @@ func (w *rateWindow) paint(p *ui.Painter, r ui.Rect, cursor int) {
 	p.Fill(box, t.ControlBg, 7)
 	p.Border(box, t.BorderStrong, 1, 7)
 	p.Text(layout, box.X+8, box.Y+(box.H-layout.Height)/2, t.TextPrimary)
+}
+
+// Monotone cubic interpolation of equally spaced samples. The harmonic
+// mean shares a tangent at joins and flattens at peaks, so a curve never
+// overshoots the two measured rates. Missing neighbors repeat the endpoint.
+func rateControls(previous, start, end, next float32) (float32, float32) {
+	slope := func(a, b float32) float32 {
+		if a*b <= 0 {
+			return 0
+		}
+		return 2 * a * b / (a + b)
+	}
+	return start + slope(start-previous, end-start)/3, end - slope(end-start, next-end)/3
 }

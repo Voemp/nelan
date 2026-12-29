@@ -304,7 +304,8 @@ func TestCanvasDragZoomAndReset(t *testing.T) {
 	}
 	near(pos("编辑器"), ui.Point{X: origin.Center().X + 45, Y: origin.Center().Y + 14})
 	click(t, tt, "放大")
-	if !tt.HasText("120%") {
+	info, ok := tt.AccessNamed("重置视图")
+	if !ok || info.Value != "120%" || !tt.HasText("120%") {
 		t.Fatalf("zoom in failed: %v", tt.Texts())
 	}
 	click(t, tt, "缩小")
