@@ -107,6 +107,32 @@ func TestPartialApprovalKeepsFileIdentity(t *testing.T) {
 	}
 }
 
+func TestRemoveControllerTiedToReview(t *testing.T) {
+	m, _, _, _, raw := setup(t)
+	if err := apply(t, m, raw); err != nil {
+		t.Fatal(err)
+	}
+	candidate := append(raw, "external-controller: 127.0.0.1:9200\n"...)
+	r, err := m.Preview(t.Context(), "导入", m.State().Document.Version, candidate)
+	if err != nil || len(r.Blockers) == 0 {
+		t.Fatal(err)
+	}
+	after, err := m.WithoutControllers(r)
+	if err != nil || len(after.Blockers) != 0 || len(after.Warnings) == 0 || string(after.Next.Raw) != string(raw) {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(m.Dir(), "another.yaml")
+	if err = os.WriteFile(tmp, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(tmp, m.files.Path()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.WithoutControllers(r); !errors.Is(err, profile.ErrStale) {
+		t.Fatal("changed file re-approved", err)
+	}
+}
+
 func TestPluginIndependentAndRememberedProxy(t *testing.T) {
 	m, _, settings, _, raw := setup(t)
 	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)

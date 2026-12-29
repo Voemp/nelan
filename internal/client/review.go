@@ -98,7 +98,32 @@ func (m *Manager) Partial(r *Review, ids ...int) (*Review, error) {
 	if r.File == r.Diff {
 		return m.review(state, r.Source, p, r.External)
 	}
-	f, err := m.files.Revise(r.File, p.Raw())
+	return m.revise(r, p.Raw())
+}
+
+// WithoutControllers is a revision of a specific candidate. A new preview
+// would inadvertently accept a different file selected by an external editor.
+func (m *Manager) WithoutControllers(r *Review) (*Review, error) {
+	if r == nil || r.File == nil || r.Next == nil || !bytes.Equal(r.File.Raw(), r.Next.Raw) {
+		return nil, profile.ErrStale
+	}
+	raw, err := RemoveControllers(r.Next.Raw)
+	if err != nil {
+		return nil, err
+	}
+	next, err := m.revise(r, raw)
+	if err == nil {
+		next.Warnings = append(next.Warnings, "已从候选中移除外部控制器声明。内核将使用本机专用控制通道，原外部面板将无法接入。")
+	}
+	return next, err
+}
+
+func (m *Manager) revise(r *Review, raw []byte) (*Review, error) {
+	state := m.State()
+	if Version(state.Document) != Version(r.Before) {
+		return nil, profile.ErrStale
+	}
+	f, err := m.files.Revise(r.File, raw)
 	if err != nil {
 		return nil, err
 	}
