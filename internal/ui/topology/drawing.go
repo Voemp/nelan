@@ -160,19 +160,7 @@ func drawWire(p *ui.Painter, r, a, b ui.Rect, t tone) {
 		line.CubeTo(mx, u.Y, mx, v.Y, v.X, v.Y)
 		dx *= .5
 	}
-	ink, width := t.ink(), float32(1.9)
-	switch t {
-	case secondary:
-		width = 1.35
-	case reference:
-		line.Dash(0, 2, 4)
-		ink, width = ink.Alpha(.63), 1.25
-	case principle:
-		line.Dash(0, 4, 5)
-	case unknown:
-		line.Dash(0, 2, 5)
-		ink, width = ink.Alpha(.72), 1.3
-	}
+	ink, width := wireStyle(&line, t)
 	p.StrokePath(&line, width, ink)
 	if length := float32(math.Hypot(float64(dx), float64(dy))); length > 5 && t != unknown {
 		// The midpoint tangent also follows a curved link after a drag.
@@ -185,6 +173,23 @@ func drawWire(p *ui.Painter, r, a, b ui.Rect, t tone) {
 		circle(p, pt.X, pt.Y, 3, ink)
 		circle(p, pt.X, pt.Y, 1.7, kit.Tokens.CardBg)
 	}
+}
+
+func wireStyle(line *ui.Path, t tone) (style.Color, float32) {
+	ink := t.ink()
+	switch t {
+	case secondary:
+		return ink, 1.35
+	case reference:
+		line.Dash(0, 2, 4)
+		return ink.Alpha(.63), 1.25
+	case principle:
+		line.Dash(0, 4, 5)
+	case unknown:
+		line.Dash(0, 2, 5)
+		return ink.Alpha(.72), 1.3
+	}
+	return ink, 1.9
 }
 
 func abs(n float32) float32 { return max(n, -n) }

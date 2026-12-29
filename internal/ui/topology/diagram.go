@@ -111,13 +111,13 @@ func (d *diagram) simple(paths []Path, p Path) {
 	sources, exits := branches(paths, p, true, capacity), branches(paths, p, false, capacity)
 	w, h := d.width, d.height
 	hub := d.add(p, "engine", centered(.343*w, h/2, min(125, .17*w), 76), "engine",
-		cmp.Or(p.Engine, "分流内核"), p.Rule, kit.IconApps, active)
+		cmp.Or(p.Engine, "分流内核"), join(p.Executor, p.Rule), kit.IconApps, active)
 	row := func(i, total int) (float32, float32) {
 		spacing := min(90, h/float32(total))
 		return h/2 + (float32(i)-float32(total-1)/2)*spacing, min(52, spacing*.8)
 	}
 	for i, b := range sources {
-		q := b.path
+		q := *b.path
 		y, bh := row(i, len(sources))
 		title, sub := cmp.Or(q.App, q.Device, "来源未记录"), join(q.Device, b.summary())
 		color := secondary
@@ -127,14 +127,16 @@ func (d *diagram) simple(paths []Path, p Path) {
 		if q.App == "" {
 			sub = b.summary()
 		}
+		icon := cmp.Or(q.SourceIcon, kit.IconApps)
 		if b.other > 0 {
 			title, sub = "其他来源", b.summary()
+			icon = kit.IconApps
 		}
-		source := d.add(q, "app", centered(.122*w, y, min(183, .21*w), bh), "app", title, sub, kit.IconApps, color)
+		source := d.add(q, "app", centered(.122*w, y, min(183, .21*w), bh), "app", title, sub, icon, color)
 		d.link(source, hub, color)
 	}
 	for i, b := range exits {
-		q := b.path
+		q := *b.path
 		y, bh := row(i, len(exits))
 		color := secondary
 		if q.ID == p.ID {
@@ -144,6 +146,8 @@ func (d *diagram) simple(paths []Path, p Path) {
 		host, hint := cmp.Or(q.Host, "目标未记录"), b.summary()
 		if b.count == 1 {
 			hint = cmp.Or(join(q.Network, q.Port), "请求目标")
+		} else if b.varied {
+			hint = join(hint, "含其他目标")
 		}
 		if q.kind() == "DIRECT" {
 			icon = kit.IconExternalLink
@@ -166,8 +170,8 @@ func (d *diagram) detail(p Path) {
 	add := func(col, row int, role, field, title, sub string, icon *ui.SVG, color tone) int {
 		return d.add(p, role, d.grid(5, col, row), field, title, sub, icon, color)
 	}
-	app := add(0, 1, "app", "app", cmp.Or(p.App, p.Device, "来源未记录"), join(p.Device, p.Network), kit.IconApps, recorded(cmp.Or(p.App, p.Device)))
-	entry := add(1, 1, "entry", "entry", cmp.Or(p.Entry, "入口未记录"), cmp.Or(p.Engine, "接管入口"), kit.IconDownload, recorded(p.Entry))
+	app := add(0, 1, "app", "app", cmp.Or(p.App, p.Device, "来源未记录"), join(p.Device, p.Network), cmp.Or(p.SourceIcon, kit.IconApps), recorded(cmp.Or(p.App, p.Device)))
+	entry := add(1, 1, "entry", "entry", cmp.Or(p.Entry, "入口未记录"), cmp.Or(join(p.Executor, p.Engine), "接管入口"), kit.IconDownload, recorded(p.Entry))
 	rule := add(2, 1, "rule", "rule", cmp.Or(p.Rule, "规则未记录"), "分流判断", kit.IconLogs, recorded(p.Rule))
 	d.link(app, entry, active)
 	d.link(entry, rule, active)
@@ -237,5 +241,5 @@ func (n node) tooltip(p Path) string {
 	if n.id.path != p.ID {
 		return join(n.title, n.description())
 	}
-	return fmt.Sprintf("%s\n%s", join(n.title, n.description()), join(p.Device, p.Time, p.ID, p.Version))
+	return fmt.Sprintf("%s\n%s", join(n.title, n.description()), join(p.Device, p.Executor, p.Time, p.ID, p.Version))
 }

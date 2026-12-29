@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,16 +13,112 @@ import (
 	"nelan/internal/ui/kit"
 )
 
+func TestCanvasLivePickerAndScopeChanges(t *testing.T) {
+	h := newCanvas(t, 860, 360)
+	tt := h.tt
+	paths := fixturePaths()
+	for i := range 300 {
+		p := paths[0]
+		p.ID = fmt.Sprintf("record-%d", i)
+		p.Host = fmt.Sprintf("host-%d.example.org", i)
+		paths = append(paths, p)
+	}
+	h.paths.Set(paths)
+	tt.Frame()
+	info, ok := tt.AccessNamed("git.example.org")
+	if !ok || !strings.Contains(info.Description, "含其他目标") {
+		t.Fatalf("multi-host group labelled as one target: %+v", info)
+	}
+	click(t, tt, "选择实时连接")
+	tt.Advance(250 * time.Millisecond)
+	screenshot(t, tt, "picker")
+	if _, found := tt.Find("追踪 old.example.org"); found {
+		t.Fatal("history leaked into live picker")
+	}
+	if _, found := tt.Find("追踪 host-280.example.org"); found {
+		t.Fatal("picker eagerly mounted hundreds of rows")
+	}
+	click(t, tt, "搜索实时连接")
+	tt.Type("host-280")
+	tt.Advance(100 * time.Millisecond)
+	screenshot(t, tt, "picker-filtered")
+	click(t, tt, "追踪 host-280.example.org")
+	tt.Advance(250 * time.Millisecond)
+	if !slices.Equal(h.events, []string{"select record-280"}) || h.options.Selected.Peek() != "record-280" {
+		t.Fatalf("not selected: %+v", h.events)
+	}
+	inputBounds(t, tt, "host-280.example.org")
+	click(t, tt, "选择实时连接")
+	tt.Advance(250 * time.Millisecond)
+	click(t, tt, "搜索实时连接")
+	tt.Type("not-a-match")
+	if !tt.HasText("没有匹配的连接") {
+		t.Fatal(tt.Texts())
+	}
+	h.options.Selected.Set("past")
+	tt.Advance(250 * time.Millisecond)
+	if _, ok := tt.Find("选择实时连接"); ok || tt.HasText("没有匹配的连接") {
+		t.Fatal("live selector remained mounted while viewing history")
+	}
+	h.options.Selected.Set("one")
+	tt.Advance(250 * time.Millisecond)
+	click(t, tt, "选择实时连接")
+	tt.Advance(250 * time.Millisecond)
+	click(t, tt, "搜索实时连接")
+	tt.Type("EDITOR")
+	tt.Key(0, ui.KeyEnter)
+	tt.Advance(250 * time.Millisecond)
+	if h.options.Selected.Peek() != "two" {
+		t.Fatalf("keyboard submission failed: %+v / %v", h.events, tt.Texts())
+	}
+}
+
+func TestCanvasEmptyMountExpandedEscapeAndBindings(t *testing.T) {
+	visible := ui.NewSignal(true)
+	view := ui.NewSignal("")
+	expanded := 0
+	paths := ui.NewSignalFunc([]Path{}, slices.Equal[[]Path])
+	tt := ui.NewTester(func() {
+		ui.Show(visible, func() {
+			Canvas(Options{Paths: paths.Get, View: view, Expanded: true, OnExpand: func() { expanded++ }})
+		})
+	}, 600, 220)
+	defer assertCleanReactiveGraph(t, tt)
+	if !tt.HasText("暂无连接记录") || view.Peek() != ViewSimple {
+		t.Fatalf("no empty state: %v view %q", tt.Texts(), view.Peek())
+	}
+	paths.Set(fixturePaths())
+	tt.Advance(160 * time.Millisecond)
+	click(t, tt, "浏览器")
+	tt.Key(0, ui.KeyEscape)
+	if expanded != 1 {
+		t.Fatalf("escape did not leave expanded view: %d", expanded)
+	}
+	click(t, tt, "收起画布")
+	if expanded != 2 {
+		t.Fatalf("collapse callback: %d", expanded)
+	}
+	visible.Set(false)
+	tt.Advance(200 * time.Millisecond)
+	if _, ok := tt.Find(stageLabel); ok {
+		t.Fatal("canvas did not unmount")
+	}
+	view.Set(ViewReturn)
+	visible.Set(true)
+	tt.Advance(200 * time.Millisecond)
+	inputBounds(t, tt, "远端区间")
+}
+
 func fixturePaths() []Path {
 	return []Path{
-		{ID: "one", App: "浏览器", Device: "本机", Engine: "Mihomo", Entry: "TUN", Host: "git.example.org", Port: "443", Network: "TCP",
+		{ID: "one", App: "浏览器", SourceIcon: kit.IconGlobe, Device: "本机", Engine: "Mihomo", Entry: "TUN", Host: "git.example.org", Port: "443", Network: "TCP",
 			Rule: "规则 7", Condition: "example.org", Group: "开发", Node: "东京 01", Protocol: "Trojan", Server: "edge.example.org", ServerPort: "8443",
 			DNS: "fake-ip", Resolver: "系统解析器", Alternative: "东京 02", Time: "14:29:35", Version: "v42", FirstByte: "86 ms", Received: "632 KB"},
-		{ID: "two", App: "编辑器", Device: "本机", Engine: "Mihomo", Entry: "SOCKS5", Host: "editor.example.org", Port: "443", Network: "TCP",
+		{ID: "two", App: "编辑器", SourceIcon: kit.IconCode, Device: "本机", Engine: "Mihomo", Entry: "SOCKS5", Host: "editor.example.org", Port: "443", Network: "TCP",
 			Rule: "规则 9", Group: "研发", Node: "网关 1", Protocol: "SOCKS5", Server: "proxy.example.org", ServerPort: "1080", Version: "v42"},
 		{ID: "three", App: "浏览器", Device: "本机", Engine: "Mihomo", Entry: "TUN", Host: "news.example.org", Port: "80", Network: "TCP",
 			Rule: "规则 12", Node: "DIRECT", Version: "v42"},
-		{ID: "four", App: "随身电脑", Device: "组网", Entry: "远程入口", Engine: "Mihomo", Host: "mail.example.org", Port: "443", Network: "TCP",
+		{ID: "four", App: "随身电脑", SourceIcon: kit.IconTerminal, Device: "组网", Entry: "远程入口", Engine: "Mihomo", Host: "mail.example.org", Port: "443", Network: "TCP",
 			Rule: "规则 4", Group: "工作", Node: "新加坡 01", Protocol: "Trojan", Version: "v42"},
 		{ID: "past", App: "旧客户端", Device: "终端", Engine: "Mihomo", Entry: "HTTP", Host: "old.example.org", Port: "443", Network: "TCP",
 			Rule: "规则 2", Condition: "old.example.org", Node: "DIRECT", Version: "v21", Historical: true, Time: "11:13:21", Failure: "建连超时", FailedAt: "node"},
@@ -121,8 +218,15 @@ func TestCanvasHistoryAndDarkSmallView(t *testing.T) {
 		tt.Advance(250 * time.Millisecond)
 		screenshot(t, tt, "compact-"+h.options.View.Peek())
 	}
+	click(t, tt, "放大")
+	if !tt.HasText("120%") {
+		t.Fatal("test needs a zoomed live viewport")
+	}
 	h.options.Selected.Set("past")
 	tt.Frame()
+	if !tt.HasText("100%") {
+		t.Fatal("historical view inherited live zoom")
+	}
 	for _, label := range []string{"简图", "协议", "详图", "回程"} {
 		click(t, tt, label)
 		tt.Advance(250 * time.Millisecond)
@@ -148,6 +252,13 @@ func TestCanvasHistoryAndDarkSmallView(t *testing.T) {
 	tt.Advance(250 * time.Millisecond)
 	if !tt.HasText("所选连接已不在记录中") {
 		t.Fatalf("stale record selected live data: %v", tt.Texts())
+	}
+	click(t, tt, "选择实时连接")
+	tt.Advance(250 * time.Millisecond)
+	tt.Type("git.example")
+	tt.Key(0, ui.KeyEnter)
+	if h.options.Selected.Peek() != "one" {
+		t.Fatal("missing record could not be replaced explicitly")
 	}
 }
 

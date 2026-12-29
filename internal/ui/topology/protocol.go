@@ -16,7 +16,7 @@ func (d *diagram) protocol(p Path) {
 		return d.add(p, role, d.grid(4, col, row), field, title, sub, icon, color)
 	}
 	kind := p.kind()
-	client := add(0, 1, "engine", "engine", cmp.Or(p.Engine, "分流端"), join(p.Device, p.Entry), kit.IconApps, principle)
+	client := add(0, 1, "engine", "engine", cmp.Or(p.Engine, "分流端"), join(cmp.Or(p.Executor, p.Device), p.Entry), kit.IconApps, principle)
 	title, sub, remote, remoteSub := "传输协议", cmp.Or(kind, "未记录"), "代理服务", p.Node
 	extra, extraSub := "协议字段", cmp.Or(kind, "未记录")
 	icon := kit.IconServer
@@ -83,9 +83,13 @@ func (d *diagram) returns(p Path) {
 		return d.add(p, role, d.grid(4, col, row), "return", title, observation, icon, color)
 	}
 	remote := d.add(p, "remote", d.grid(4, 0, 1), "return", "远端区间", "真实路径不可见", kit.IconEyeOff, unknown)
-	received := add(1, 1, "return", cmp.Or(p.Engine, "分流端接收"), cmp.Or(p.Received, p.FirstByte), kit.IconDownload)
+	receipt := p.Received
+	if receipt == "" && p.FirstByte != "" {
+		receipt = join("首字节", p.FirstByte)
+	}
+	received := add(1, 1, "return", cmp.Or(join(p.Executor, p.Engine), "分流端接收"), receipt, kit.IconDownload)
 	forward := add(2, 1, "forwarded", "转交记录", p.Forwarded, kit.IconServer)
-	app := add(3, 1, "delivered", cmp.Or(p.App, "应用接收"), p.Delivered, kit.IconApps)
+	app := add(3, 1, "delivered", cmp.Or(p.App, "应用接收"), p.Delivered, cmp.Or(p.SourceIcon, kit.IconApps))
 	d.link(remote, received, unknown)
 	d.link(received, forward, confirmed)
 	d.link(forward, app, confirmed)

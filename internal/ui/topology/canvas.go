@@ -48,7 +48,7 @@ func Canvas(o Options) ui.Element {
 	c.current = ui.NewMemo(func() Path { return selectedPath(c.paths.Get(), o.Selected.Get()) })
 	root := ui.Column().BaseStyle(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Gap(4))
 	root.Children(func() {
-		c.toolbar()
+		c.toolbar(root.Size())
 		c.viewport()
 		c.footer()
 	})
@@ -116,7 +116,24 @@ func (c *canvas) viewport() {
 			})
 		})
 	})
-	ui.Watch(func() string { return c.View.Get() }, func(_, _ string) { c.reset() })
+	// Preserve the camera while selecting another live branch, but never
+	// open a historical snapshot in a panned/zoomed live viewport.
+	type scope struct{ view, engine, executor, version, isolatedID string }
+	ui.Watch(func() scope {
+		p := c.current.Get()
+		s := scope{view: c.View.Get(), engine: p.Engine, executor: p.Executor, version: p.Version}
+		if !p.live() {
+			s.isolatedID = p.ID
+		}
+		return s
+	}, func(s, _ scope) {
+		switch s.view {
+		case ViewDetail, ViewProtocol, ViewReturn, ViewSimple:
+			c.reset()
+		default:
+			c.View.Set(ViewSimple)
+		}
+	})
 }
 
 func (c *canvas) mountNode(id nodeID, world ui.Element) {
@@ -158,11 +175,11 @@ func (c *canvas) activate(n node) {
 		return
 	}
 	if n.id.path != c.current.Peek().ID {
-		c.Selected.Set(n.id.path)
-		if c.OnSelect != nil {
-			c.OnSelect(n.id.path)
-		}
+		c.selectPath(n.id.path)
 		return
+	}
+	if c.Selected.Peek() == "" {
+		c.selectPath(n.id.path)
 	}
 	if n.tone == fault && c.OnDiagnose != nil {
 		c.OnDiagnose(n.id.path)
@@ -172,6 +189,16 @@ func (c *canvas) activate(n node) {
 		c.View.Set(ViewProtocol)
 	}
 	c.locate(n.id.path, n.field)
+}
+
+func (c *canvas) selectPath(id string) {
+	if id == "" || c.Selected.Peek() == id {
+		return
+	}
+	c.Selected.Set(id)
+	if c.OnSelect != nil {
+		c.OnSelect(id)
+	}
 }
 
 func (c *canvas) locate(id, field string) {

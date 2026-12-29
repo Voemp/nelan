@@ -10,7 +10,7 @@ import (
 	"nelan/internal/ui/kit"
 )
 
-func (c *canvas) toolbar() {
+func (c *canvas) toolbar(size ui.Reader[ui.Size]) {
 	t := kit.Tokens
 	ui.Row().Style(style.Align(style.Center), style.NoShrink(true), style.Gap(6)).Children(func() {
 		kit.Tabs(c.View, func() []kit.TabItem {
@@ -19,11 +19,8 @@ func (c *canvas) toolbar() {
 				{ID: ViewProtocol, Label: "协议"}, {ID: ViewReturn, Label: "回程"},
 			}
 		}, kit.WithTabSize(kit.SizeSM), kit.WithAriaLabel("拓扑视图"))
-		context := func() string { return c.current.Get().context(c.View.Get()) }
-		ui.Text(context).Style(kit.TextCaption, style.MinWidth(0), style.Grow(1),
-			style.PaddingLeft(4), style.SingleLine(true), style.When(func() bool {
-				return c.current.Get().Historical || c.current.Get().Predicted
-			}, style.TextColor(t.Warning))).Tooltip(context)
+		c.scope()
+		ui.Show(func() bool { return size.Get().Width >= 840 && c.current.Get().ID != "" }, c.legend)
 		ui.Row().Style(style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			kit.IconButton(nil, "缩小", kit.WithSize(kit.SizeSM), kit.WithOnClick(func() { c.zoomCenter(1 / 1.2) })).
 				Tooltip("缩小").Draw(func(p *ui.Painter, r ui.Rect) {

@@ -61,7 +61,7 @@ func TestGroupsPreserveSelectedConnectionAndScope(t *testing.T) {
 		n := fmt.Sprint(i)
 		paths = append(paths, Path{ID: n, App: "app" + n, Node: "node" + n, Engine: "Mihomo", Version: "v1"})
 	}
-	for i := range 4 {
+	for i := range 5 {
 		extra := paths[0]
 		extra.ID = fmt.Sprintf("isolated-%d", i)
 		switch i {
@@ -73,6 +73,8 @@ func TestGroupsPreserveSelectedConnectionAndScope(t *testing.T) {
 			extra.Engine = "other"
 		case 3:
 			extra.Version = "v2"
+		case 4:
+			extra.Executor = "remote"
 		}
 		paths = append(paths, extra)
 	}
@@ -82,7 +84,7 @@ func TestGroupsPreserveSelectedConnectionAndScope(t *testing.T) {
 	paths = append(paths, copyOfSelected)
 	for _, source := range []bool{true, false} {
 		list := branches(paths, copyOfSelected, source, 3)
-		if len(list) != 3 || list[0].path != copyOfSelected || list[0].count != 2 || list[2].other != 254 || list[2].count != 254 {
+		if len(list) != 3 || *list[0].path != copyOfSelected || list[0].count != 2 || list[2].other != 254 || list[2].count != 254 {
 			t.Fatalf("unstable or mixed groups: %+v", list)
 		}
 	}

@@ -21,7 +21,9 @@ const (
 // substituted for missing history. Leave unavailable fields empty.
 type Path struct {
 	ID, App, Device, Engine, Entry string
-	Host, Port, Network            string // Port is the destination port, e.g. "443".
+	Executor                       string  // Device running Engine, if known separately from the source.
+	SourceIcon                     *ui.SVG // Optional shared line icon for the application or device.
+	Host, Port, Network            string  // Port is the destination port, e.g. "443".
 	Rule, Condition, Group, Node   string
 	Protocol, Server, ServerPort   string // Proxy type and service, or "DIRECT".
 	DNS, Resolver, Alternative     string // Configuration references, not observed hops.
@@ -97,11 +99,11 @@ func (p Path) context(view string) string {
 		return ""
 	}
 	var scope string
-	switch {
-	case p.Historical:
+	if p.Historical {
 		scope = join("历史", cmp.Or(p.Version, "版本未记录"))
-	case p.Predicted:
-		scope = "配置推演"
+	}
+	if p.Predicted {
+		scope = join(scope, "配置推演")
 	}
 	switch view {
 	case ViewProtocol:
@@ -115,25 +117,28 @@ func (p Path) context(view string) string {
 	return join(p.Host, p.Network)
 }
 
+func (p *Path) live() bool { return p.ID != "" && !p.Historical && !p.Predicted }
+
 // An explicit selection which has disappeared must not silently switch a
 // historical investigation to an unrelated live connection.
 func selectedPath(paths []Path, id string) Path {
 	var first Path
-	for _, p := range paths {
+	for i := range paths {
+		p := &paths[i]
 		if p.ID == "" {
 			continue
 		}
 		if id != "" {
 			if p.ID == id {
-				return p
+				return *p
 			}
 			continue
 		}
-		if !p.Historical && !p.Predicted {
-			return p
+		if p.live() {
+			return *p
 		}
 		if first.ID == "" {
-			first = p
+			first = *p
 		}
 	}
 	return first
@@ -142,26 +147,30 @@ func selectedPath(paths []Path, id string) Path {
 // A branch's representative is always the selected connection when it belongs
 // to this branch. Source and exit aggregation never joins unrelated evidence.
 type branch struct {
-	path  Path
-	count int
-	other int
+	path   *Path
+	count  int
+	other  int
+	varied bool
 }
 
 func branches(paths []Path, selected Path, sources bool, capacity int) []branch {
 	if selected.Historical || selected.Predicted {
-		return []branch{{path: selected, count: 1}}
+		return []branch{{path: &selected, count: 1}}
 	}
 	type key struct{ a, b, c, d, e string }
 	indices := make(map[key]int)
 	var groups []branch
 	chosen := 0
-	for _, p := range paths {
-		if p.ID == "" || p.Historical || p.Predicted || p.Engine != selected.Engine || p.Version != selected.Version {
+	for index := range paths {
+		p := &paths[index]
+		if !p.live() || p.Engine != selected.Engine || p.Executor != selected.Executor || p.Version != selected.Version {
 			continue
 		}
-		k := key{p.Group, p.Node, p.kind(), p.Server, p.ServerPort}
+		var k key
 		if sources {
 			k = key{a: p.Device, b: p.App}
+		} else {
+			k = key{p.Group, p.Node, p.kind(), p.Server, p.ServerPort}
 		}
 		i, ok := indices[k]
 		if !ok {
@@ -170,9 +179,10 @@ func branches(paths []Path, selected Path, sources bool, capacity int) []branch 
 			groups = append(groups, branch{path: p})
 		}
 		groups[i].count++
+		groups[i].varied = groups[i].varied || p.Host != groups[i].path.Host
 		if p.ID == selected.ID {
 			chosen = i
-			groups[i].path = selected
+			groups[i].path = p
 		}
 	}
 	if len(groups) <= capacity {
