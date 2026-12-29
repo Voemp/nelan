@@ -132,16 +132,12 @@ func (v *clientView) toggleMesh() {
 		return
 	}
 	st := v.mesh.Peek()
-	if !st.Enabled && st.Self.ID == "" {
+	if !st.Enabled && !st.CanReconnect {
 		v.navigate(PageDevices)
 		return
 	}
 	run := func() {
-		v.do("正在更新组网状态", func(context.Context) error { return v.Mesh.SetEnabled(!st.Enabled) }, func() {
-			if v.mesh.Peek().LoginRequired {
-				v.navigate(PageDevices)
-			}
-		})
+		v.do("正在更新组网状态", func(context.Context) error { return v.Mesh.SetEnabled(!st.Enabled) }, nil)
 	}
 	if st.Enabled && (st.Sharing || st.Mode == device.Remote) {
 		v.ask("关闭 Tailscale 组网", "共享会停止，设备授权保留。正在使用远程出口的终端将暂停转发。", "关闭组网", run)
@@ -161,6 +157,16 @@ func (v *clientView) power() {
 }
 
 func (v *clientView) dashboard() {
+	// Login and approval status arrive asynchronously after SetEnabled.
+	// Only redirect on a transition, so the user can still return home.
+	ui.Watch(func() bool {
+		st := v.mesh.Get()
+		return !st.LoginRequired && !st.ApprovalRequired
+	}, func(clear, previouslyClear bool) {
+		if previouslyClear && !clear {
+			v.navigate(PageDevices)
+		}
+	})
 	compact := func() bool { return v.viewport.Get().Height < 710 }
 	ui.Column().Style(fillPane, s.Padding(12, 18, 8), s.Gap(9)).Children(func() {
 		ui.Row().Style(clientRow).Children(func() {

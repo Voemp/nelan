@@ -102,6 +102,10 @@ type Snapshot struct {
 	Blocked, Recovered                       bool
 	Reason                                   string
 	Hosted, Forwarded                        []Evidence // recent local relays and terminal streams, newest first
+
+	// CanReconnect lets the home switch restart a previously verified node
+	// in this service's lifetime. It grants no access and is not persisted.
+	CanReconnect bool
 }
 
 func (st Snapshot) Peer(id string) (Peer, bool) {
@@ -303,6 +307,7 @@ func (s *Service) shutdown(final bool) error {
 	s.state.Self, s.state.Peers = Node{}, nil
 	s.state.HostReady, s.state.SecureReady = false, false
 	if final {
+		s.state.CanReconnect = false
 		s.stopLocked()
 		for ch := range s.watches {
 			close(ch)
@@ -366,6 +371,14 @@ func (s *Service) Check(caller context.Context) error {
 	s.login = state.loginURL
 	st.LoginRequired = state.state == "NeedsLogin"
 	st.ApprovalRequired = state.state == "NeedsMachineAuth"
+	// Unlike the live identity, this hint survives a user-requested stop.
+	// Neither starting the node nor getting a login URL establishes it.
+	switch {
+	case st.LoginRequired || st.ApprovalRequired:
+		st.CanReconnect = false
+	case state.state == "Running":
+		st.CanReconnect = state.self.Online && state.self.ID != ""
+	}
 	if st.Self.ID != "" && state.self.ID != "" && st.Self.ID != state.self.ID {
 		st.Sharing = false
 		s.stopLocked()

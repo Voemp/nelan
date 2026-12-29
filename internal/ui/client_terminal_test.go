@@ -23,6 +23,7 @@ type workspaceMesh struct {
 	*device.Service
 	current atomic.Pointer[device.Snapshot]
 	direct  atomic.Int32
+	toggles atomic.Int32
 }
 
 func (m *workspaceMesh) Snapshot() device.Snapshot { return *m.current.Load() }
@@ -32,7 +33,17 @@ func (m *workspaceMesh) publish(st device.Snapshot) {
 	m.InvalidateAccess()
 }
 
-func (m *workspaceMesh) SetEnabled(bool) error { return errors.New("unexpected network toggle") }
+func (m *workspaceMesh) SetEnabled(on bool) error {
+	m.toggles.Add(1)
+	st := m.Snapshot()
+	st.Enabled = on
+	if !on {
+		st.Self, st.Peers = device.Node{}, nil
+		st.Sharing, st.LoginRequired, st.ApprovalRequired = false, false, false
+	}
+	m.publish(st)
+	return nil
+}
 
 func (m *workspaceMesh) UseRemote(ctx context.Context, id string, apply device.Takeover) error {
 	st := m.Snapshot()
@@ -129,7 +140,7 @@ func mountDeviceClient(t *testing.T, proxy *workspaceProxy, initial device.Snaps
 
 func terminalPeers(mode device.Mode) device.Snapshot {
 	return device.Snapshot{
-		Enabled: true, Mode: mode,
+		Enabled: true, CanReconnect: true, Mode: mode,
 		Self:  device.Node{ID: "B", Name: "终端 B", Online: true, IP: netip.MustParseAddr("127.0.0.2")},
 		Peers: []device.Peer{{Node: device.Node{ID: "A", Name: "主机 A", Online: true, IP: netip.MustParseAddr("127.0.0.1")}}},
 	}
