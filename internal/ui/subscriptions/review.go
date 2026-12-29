@@ -110,8 +110,11 @@ func (p *page) review(v screen) {
 		if query == "" {
 			return list
 		}
+		if len(query) > 512 {
+			return []detailRow{{id: "error", title: "正则表达式过长", tone: kit.ToneWarning}}
+		}
 		exp, err := regexp.Compile("(?i)" + query)
-		if err != nil || len(query) > 512 {
+		if err != nil {
 			return []detailRow{{id: "error", title: "正则表达式无效或过长", tone: kit.ToneWarning}}
 		}
 		var out []detailRow

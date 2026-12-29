@@ -52,6 +52,17 @@ func (p *page) policy(v screen) {
 	for i, r := range routes {
 		list = append(list, routeRow{r, fmt.Sprintf("%s-%d", r.SourceID, i), ui.NewSignal(opt.Verified[r.ID].Verified)})
 	}
+	// A confirmation only attests to the exact condition shown at the time.
+	ui.Watch(func() [2]string { return [2]string{chosen.Get(), filter.Get()} }, func(next, prev [2]string) {
+		if prev[0] == "" {
+			return
+		}
+		for _, row := range list {
+			if row.confirmed.Peek() {
+				row.confirmed.Set(false)
+			}
+		}
+	})
 	ui.Show(template, func() {
 		ui.Row().Style(bar).Children(func() {
 			kit.Select(chosen, []string{auto, region, carrier, fixed}, kit.WithKey("sub-route-mode"), kit.WithSelectWidth(125), kit.WithAriaLabel("选路条件"))

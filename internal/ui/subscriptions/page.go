@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -186,6 +187,24 @@ func (p *page) current() []byte {
 	return bytes.Clone(p.options.Current())
 }
 
+// The host can finish its modal review while this page remains mounted.
+// Refresh its snapshot before a subsequent operation without discarding the
+// user's current selection or treating a draft as an approval.
+func (p *page) latest(c *sub.Catalog, next func(*sub.Catalog)) {
+	if c.Pending == nil {
+		next(c)
+		return
+	}
+	run(p, "正在核对批准记录", func(context.Context) (*sub.Catalog, error) { return p.lib.Load() }, func(fresh *sub.Catalog) {
+		p.home(fresh)
+		if !reflect.DeepEqual(c.Sources, fresh.Sources) {
+			p.problem.Set(sub.ErrRevision.Error())
+			return
+		}
+		next(fresh)
+	})
+}
+
 func (p *page) prepare(c *sub.Catalog, sources []sub.Source) {
 	if p.options.Current == nil {
 		p.problem.Set("未连接当前配置，无法生成候选")
@@ -282,16 +301,23 @@ func display(name string) string {
 }
 
 func (p *page) sources(c *sub.Catalog) {
+	selected := p.selected
+	edit := func(id string) {
+		p.latest(c, func(fresh *sub.Catalog) { p.show(screen{kind: "editor", catalog: fresh, id: id}) })
+	}
+	prepare := func(sources []sub.Source) {
+		p.latest(c, func(fresh *sub.Catalog) { p.prepare(fresh, sources) })
+	}
 	p.header("订阅来源", nil, func() {
 		p.button("处理历史", "sub-history", kit.ButtonSecondary, func() {
 			run(p, "正在读取历史", func(context.Context) (*sub.Catalog, error) { return p.lib.Load() }, func(fresh *sub.Catalog) { p.show(screen{kind: "history", catalog: fresh}) })
 		})
-		kit.Button("添加订阅", kit.WithKey("sub-add"), kit.WithIcon(kit.IconPlus), kit.WithVariant(kit.ButtonPrimary), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.working), kit.WithOnClick(func() { p.show(screen{kind: "editor", catalog: c}) }))
+		kit.Button("添加订阅", kit.WithKey("sub-add"), kit.WithIcon(kit.IconPlus), kit.WithVariant(kit.ButtonPrimary), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.working), kit.WithOnClick(func() { edit("") }))
 	})
 	count := func() int {
 		n := 0
 		for _, src := range c.Sources {
-			if p.selected[src.ID].Get() {
+			if selected[src.ID].Get() {
 				n++
 			}
 		}
@@ -307,7 +333,7 @@ func (p *page) sources(c *sub.Catalog) {
 			kit.WithKey("sub-all"), kit.WithVariant(kit.ButtonGhost), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.working), kit.WithOnClick(func() {
 				all := ui.Untrack(count) != len(c.Sources)
 				for _, src := range c.Sources {
-					p.selected[src.ID].Set(all)
+					selected[src.ID].Set(all)
 				}
 			}))
 		ui.Text(func() string { return fmt.Sprintf("已选 %d / %d", count(), len(c.Sources)) }).Style(kit.TextMuted, fill, line)
@@ -316,17 +342,17 @@ func (p *page) sources(c *sub.Catalog) {
 			kit.WithDisabled(func() bool { return p.working() || count() == 0 }), kit.WithOnClick(func() {
 				var sources []sub.Source
 				for _, src := range c.Sources {
-					if p.selected[src.ID].Peek() {
+					if selected[src.ID].Peek() {
 						sources = append(sources, src)
 					}
 				}
-				p.prepare(c, sources)
+				prepare(sources)
 			}))
 	})
 	ui.Divider()
 	ui.List(func() []sub.Source { return c.Sources }, func(src sub.Source) string { return src.ID }, func(src sub.Source, _ ui.ListRow) {
 		ui.Row().Style(bar, s.Padding(10, 2)).Children(func() {
-			kit.Checkbox(p.selected[src.ID], "", "sub-choose-"+src.ID).Label("选择 " + src.Name)
+			kit.Checkbox(selected[src.ID], "", "sub-choose-"+src.ID).Label("选择 " + src.Name)
 			ui.Show(func() bool { return !p.compact() }, func() { kit.IconTile(kit.IconServer, kit.ToneAccent, 36) })
 			ui.Column().Style(fill, s.Gap(4)).Children(func() {
 				ui.Text(src.Name).Style(kit.TextSection, line)
@@ -343,15 +369,17 @@ func (p *page) sources(c *sub.Catalog) {
 						label = "下移"
 					}
 					p.button(label, "sub-"+label+"-"+src.ID, kit.ButtonGhost, func() {
-						run(p, "正在调整来源顺序", func(context.Context) (*sub.Catalog, error) {
-							return p.lib.MoveSource(c.Revision, src.ID, delta)
-						}, p.home)
+						p.latest(c, func(fresh *sub.Catalog) {
+							run(p, "正在调整来源顺序", func(context.Context) (*sub.Catalog, error) {
+								return p.lib.MoveSource(fresh.Revision, src.ID, delta)
+							}, p.home)
+						})
 					})
 				}
 			}
-			p.button("预览更新", "sub-preview-"+src.ID, kit.ButtonSecondary, func() { p.prepare(c, []sub.Source{src}) })
+			p.button("预览更新", "sub-preview-"+src.ID, kit.ButtonSecondary, func() { prepare([]sub.Source{src}) })
 			kit.IconButton(kit.IconEdit, "编辑 "+src.Name, kit.WithKey("sub-edit-"+src.ID), kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost), kit.WithDisabled(p.working), kit.WithOnClick(func() {
-				p.show(screen{kind: "editor", catalog: c, id: src.ID})
+				edit(src.ID)
 			}))
 		})
 	}).Style(flex, s.Padding(0)).Key("sub-sources").Label("订阅来源列表")

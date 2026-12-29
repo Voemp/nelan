@@ -184,6 +184,11 @@ func TestOnboardingAndApproval(t *testing.T) {
 	f.click("生成候选")
 	f.wait("没有符合全部条件")
 	f.click("已核实 Osaka")
+	f.typeText("条件值", "X")
+	if f.tt.Checked("已核实 Osaka") {
+		t.Fatal("verification survived a changed criterion")
+	}
+	f.click("已核实 Osaka")
 	f.click("生成候选")
 	f.wait("送至工作区审阅")
 	f.click("来源节点")
@@ -203,6 +208,11 @@ func TestOnboardingAndApproval(t *testing.T) {
 	if err = f.lib.Complete(f.source, f.raw); err != nil {
 		t.Fatal(err)
 	}
+	f.c.Post(func() { f.current.Set(string(f.raw)) })
+	f.tt.Advance(16 * time.Millisecond)
+	f.click("预览更新")
+	f.wait("没有节点变更")
+	f.click("返回")
 	f.click("处理历史")
 	f.wait("已批准")
 	f.click("返回")
@@ -272,5 +282,74 @@ func TestMultiSourceAndConflictFlow(t *testing.T) {
 	f.wait("预览所选")
 	if !bytes.Contains(f.raw, []byte("Tokyo (2)")) || !bytes.Contains(f.raw, []byte("Other")) || !bytes.Contains(f.raw, []byte("{name: Tokyo, type: direct}")) {
 		t.Fatalf("lost nodes: %q", f.raw)
+	}
+}
+
+func TestUnmountCancelsFetchAndDiscardsLateResult(t *testing.T) {
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(cancelled)
+	}))
+	t.Cleanup(server.Close)
+	f := mount(t, "", sub.Source{Name: "待取消", URL: server.URL})
+	f.wait("预览更新")
+	f.click("预览更新")
+	f.waitFor("请求已启动", func() bool {
+		select {
+		case <-started:
+			return true
+		default:
+			return false
+		}
+	})
+	f.c.Post(func() { f.visible.Set(false) })
+	f.waitFor("取消请求", func() bool {
+		select {
+		case <-cancelled:
+			return true
+		default:
+			return false
+		}
+	})
+	f.c.Post(func() { f.visible.Set(true) })
+	f.wait("预览更新")
+	if f.source != "" || f.tt.HasText("送至工作区审阅") {
+		t.Error("stale fetch escaped page lifetime")
+	}
+}
+
+func TestAdvancedPipelineAndManualConflict(t *testing.T) {
+	f := mount(t, "", sub.Source{Name: "示例", Text: pasted})
+	f.tt.Resize(980, 850)
+	f.wait("预览更新")
+	f.click("编辑 示例")
+	f.click("筛选、重命名与分组")
+	f.click("添加步骤")
+	f.click("保存并预览")
+	f.wait("送至工作区审阅")
+	f.click("处理步骤")
+	if !f.tt.HasText("clean") {
+		t.Fatalf("step not applied: %q", f.tt.Texts())
+	}
+	f.click("送至工作区审阅")
+	f.wait("预览更新")
+	if err := f.lib.Complete(f.source, f.raw); err != nil {
+		t.Fatal(err)
+	}
+	local := strings.Replace(string(f.raw), "test.invalid", "hand.invalid", 1)
+	f.c.Post(func() { f.current.Set(local) })
+	f.tt.Advance(32 * time.Millisecond)
+	f.click("预览更新")
+	f.wait("本地节点有手工修改")
+	f.click("处理方式")
+	f.click("采用订阅")
+	f.click("确认此项")
+	f.wait("送至工作区审阅")
+	f.click("送至工作区审阅")
+	f.wait("预览更新")
+	if bytes.Contains(f.raw, []byte("hand.invalid")) || f.current.Peek() != local {
+		t.Fatal("failed to preview, or changed live document")
 	}
 }
