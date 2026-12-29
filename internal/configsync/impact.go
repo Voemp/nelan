@@ -21,33 +21,51 @@ type result struct {
 	unknown bool
 }
 
-func predict(rules []*yaml.Node, host string) result {
+// Parse a rule once for all unresolved examples, even for a large ruleset.
+func predict(rules []*yaml.Node, hosts []string) []result {
+	results := make([]result, len(hosts))
+	pending := len(hosts)
 	for i, n := range rules {
+		if pending == 0 {
+			break
+		}
 		r, ok := readRule(n)
 		pattern := strings.TrimSuffix(strings.ToLower(r.match), ".")
-		match := false
-		switch r.kind {
-		case "DOMAIN":
-			match = host == pattern
-		case "DOMAIN-SUFFIX":
-			match = host == pattern || strings.HasSuffix(host, "."+pattern)
-		case "DOMAIN-KEYWORD":
-			match = strings.Contains(host, pattern)
-		case "MATCH", "FINAL":
-			match = true
-		default:
-			// Process, ports, DNS, remote providers and IP data are not
-			// available. Never skip a potentially higher priority rule.
-			ok = false
-		}
-		if !ok {
-			return result{"需内核推演", i + 1, true}
-		}
-		if match {
-			return result{displayName(r.target), i + 1, false}
+		suffix := "." + pattern
+		for j, host := range hosts {
+			if results[j].index != 0 {
+				continue
+			}
+			match := false
+			switch r.kind {
+			case "DOMAIN":
+				match = host == pattern
+			case "DOMAIN-SUFFIX":
+				match = host == pattern || strings.HasSuffix(host, suffix)
+			case "DOMAIN-KEYWORD":
+				match = strings.Contains(host, pattern)
+			case "MATCH", "FINAL":
+				match = true
+			default:
+				// A higher-priority rule might require process, DNS or provider data.
+				ok = false
+			}
+			if !ok {
+				results[j] = result{"需内核推演", i + 1, true}
+			} else if match {
+				results[j] = result{displayName(r.target), i + 1, false}
+			} else {
+				continue
+			}
+			pending--
 		}
 	}
-	return result{policy: "无匹配"}
+	for i := range results {
+		if results[i].index == 0 {
+			results[i].policy = "无匹配"
+		}
+	}
+	return results
 }
 
 func (p *Plan) impacts(candidate *yaml.Node, ids []int, samples []string) []Impact {
@@ -100,8 +118,9 @@ func (p *Plan) impacts(candidate *yaml.Node, ids []int, samples []string) []Impa
 	collect(old, nil)
 	collect(next, nil)
 	var out []Impact
-	for _, host := range hosts {
-		before, after := predict(old, host), predict(next, host)
+	previous, future := predict(old, hosts), predict(next, hosts)
+	for i, host := range hosts {
+		before, after := previous[i], future[i]
 		if before.policy == after.policy && !before.unknown && !after.unknown {
 			continue
 		}

@@ -18,7 +18,7 @@ func readRule(n *yaml.Node) (rule, bool) {
 	if n == nil || n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" || strings.ContainsAny(n.Value, "\r\n") {
 		return rule{}, false
 	}
-	p := strings.Split(n.Value, ",")
+	p := strings.SplitN(n.Value, ",", 6)
 	for i := range p {
 		p[i] = strings.TrimSpace(p[i])
 		if p[i] == "" {
@@ -72,13 +72,8 @@ func itemName(path string, item *yaml.Node) (string, bool) {
 // a rename and a reorder are indistinguishable and require manual resolution.
 func indexSides(path string, b, l, r *yaml.Node) (side, side, side, error) {
 	var sides [3]side
-	type duplicates struct {
-		counts   [3]int
-		variants [3]map[string]int
-	}
-	dups := map[string]*duplicates{}
+	dups := map[string][3]int{}
 	for i, n := range []*yaml.Node{b, l, r} {
-		s := side{node: n, byID: map[identity]entry{}}
 		step := 1
 		switch n.Kind {
 		case yaml.MappingNode:
@@ -87,6 +82,8 @@ func indexSides(path string, b, l, r *yaml.Node) (side, side, side, error) {
 		default:
 			return side{}, side{}, side{}, errors.New("上游模块结构不支持逐项比较")
 		}
+		count := len(n.Content) / step
+		s := side{node: n, byID: make(map[identity]entry, count), order: make([]identity, 0, count)}
 		for j := 0; j < len(n.Content); j += step {
 			entry := entry{node: n.Content[j+step-1], index: j/step + 1}
 			var name string
@@ -98,37 +95,38 @@ func indexSides(path string, b, l, r *yaml.Node) (side, side, side, error) {
 				name, ok = itemName(path, entry.node)
 				entry.ambiguous = !ok
 			}
-			d := dups[name]
-			if d == nil {
-				d = &duplicates{}
-				dups[name] = d
-			}
-			d.counts[i]++
-			if path == "rules" {
-				if d.variants[i] == nil {
-					d.variants[i] = map[string]int{}
-				}
-				d.variants[i][entry.node.Value]++
-			}
-			id := identity{name, d.counts[i]}
+			counts := dups[name]
+			counts[i]++
+			dups[name] = counts
+			id := identity{name, counts[i]}
 			s.order = append(s.order, id)
 			s.byID[id] = entry
 		}
 		sides[i] = s
 	}
-	for name, d := range dups {
-		if max(d.counts[0], d.counts[1], d.counts[2]) <= 1 {
+	for name, counts := range dups {
+		if max(counts[0], counts[1], counts[2]) <= 1 {
 			continue
 		}
 		exact, ambiguous := false, false
 		switch path {
 		case "rules":
-			variants := map[string]int{}
-			for _, counts := range d.variants {
-				maps.Copy(variants, counts)
+			// Most predicates are unique. Build the more expensive exact
+			// occurrence maps only for the ones that really are repeated.
+			var variants [3]map[string]int
+			var first string
+			for i, s := range sides {
+				variants[i] = make(map[string]int)
+				for j := 1; j <= counts[i]; j++ {
+					raw := s.byID[identity{name, j}].node.Value
+					variants[i][raw]++
+					if first == "" {
+						first = raw
+					}
+					exact = exact || raw != first
+				}
 			}
-			exact = len(variants) > 1
-			ambiguous = exact && (!maps.Equal(d.variants[0], d.variants[1]) || !maps.Equal(d.variants[0], d.variants[2]))
+			ambiguous = exact && (!maps.Equal(variants[0], variants[1]) || !maps.Equal(variants[0], variants[2]))
 		case "proxies", "proxy-groups", "listeners":
 			ambiguous = true
 		}
@@ -138,7 +136,7 @@ func indexSides(path string, b, l, r *yaml.Node) (side, side, side, error) {
 		for i := range sides {
 			s := &sides[i]
 			occurrences := map[string]int{}
-			for j := 1; j <= d.counts[i]; j++ {
+			for j := 1; j <= counts[i]; j++ {
 				id := identity{name, j}
 				v := s.byID[id]
 				if exact && !ambiguous {

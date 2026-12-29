@@ -221,12 +221,16 @@ func (p *Plan) compareSection(path string, b, l, r *yaml.Node, filter, group str
 		if p.NeedsBaseline && rv.node == nil {
 			bv = entry{}
 		}
+		if lv.node != nil && rv.node != nil {
+			p.Matched++
+		}
+		if group == "" && same(bv.node, lv.node) && same(bv.node, rv.node) {
+			// Ordering is handled independently, including for unchanged entries.
+			continue
+		}
 		title := entryTitle(path, id, lv, rv)
 		detail := Change{Path: title, Before: summary(path, lv), After: summary(path, rv), Line: lv.line(), RemoteLine: rv.line(), From: lv.index, To: rv.index}
 		if bv.ambiguous || lv.ambiguous || rv.ambiguous {
-			if same(bv.node, lv.node) && same(bv.node, rv.node) {
-				continue
-			}
 			detail.Kind, detail.Note = Conflict, "重名或重复条件无法唯一对应，请手动核对"
 			if path == "rules" && (detail.Before == "不支持的写法" || detail.After == "不支持的写法") {
 				detail.Note = "复杂规则无法安全合并，请手动核对"
@@ -235,7 +239,6 @@ func (p *Plan) compareSection(path string, b, l, r *yaml.Node, filter, group str
 			continue
 		}
 		if lv.node != nil && rv.node != nil {
-			p.Matched++
 			if bv.node != nil && bv.node.Kind == lv.node.Kind && lv.node.Kind == rv.node.Kind && splitSection(path, id.name, lv.node) {
 				nestedFilter := ""
 				if path == "" && id.name == "proxy-groups" {

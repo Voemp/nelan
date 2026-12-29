@@ -170,6 +170,16 @@ func items(n *yaml.Node) []*yaml.Node {
 
 func (c *checks) dependencies(root *yaml.Node) {
 	names := map[string]bool{"DIRECT": true, "REJECT": true, "REJECT-DROP": true, "PASS": true, "COMPATIBLE": true, "GLOBAL": true}
+	providerNames := func(section string) map[string]bool {
+		result := map[string]bool{}
+		if providers := field(root, section); providers != nil {
+			for i := 0; i < len(providers.Content); i += 2 {
+				result[providers.Content[i].Value] = true
+			}
+		}
+		return result
+	}
+	proxyProviders, ruleProviders := providerNames("proxy-providers"), providerNames("rule-providers")
 	graph := map[string][]string{}
 	for _, section := range []string{"proxies", "proxy-groups"} {
 		for _, node := range items(field(root, section)) {
@@ -197,7 +207,7 @@ func (c *checks) dependencies(root *yaml.Node) {
 				graph[name] = append(graph[name], dialer.Value)
 			}
 			for _, provider := range items(field(node, "use")) {
-				if field(field(root, "proxy-providers"), provider.Value) == nil {
+				if !proxyProviders[provider.Value] {
 					c.add("依赖", "缺少节点提供方 "+displayName(provider.Value), provider.Line, true)
 				}
 			}
@@ -230,10 +240,9 @@ func (c *checks) dependencies(root *yaml.Node) {
 			c.add("规则", "复杂规则的依赖与命中需由内核校验", n.Line, false)
 			continue
 		}
-		if r.kind == "RULE-SET" && field(field(root, "rule-providers"), r.match) == nil {
+		if r.kind == "RULE-SET" && !ruleProviders[r.match] {
 			c.add("依赖", "缺少规则提供方 "+displayName(r.match), n.Line, true)
 		}
 		reference(r.target, n.Line)
 	}
-	return
 }

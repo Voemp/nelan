@@ -123,4 +123,18 @@ func TestConflictingOrderAndMovedBlocks(t *testing.T) {
 	if len(changeIDs(p, Move)) != 3 || !slices.Equal(rulesOf(t, merge(t, p)), reordered) {
 		t.Fatalf("moved block %+v", p.Changes)
 	}
+	partial, err := p.Candidate([]byte(base), []int{changeIDs(p, Move)[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = planFor(t, base, string(partial), ruleDoc(reordered...), "rules")
+	if len(changeIDs(p, Aligned)) != 1 || !slices.Equal(rulesOf(t, merge(t, p)), reordered) {
+		t.Fatalf("partial move lost position %+v", p.Changes)
+	}
+	reversed := slices.Clone(reordered)
+	slices.Reverse(reversed[:3])
+	p = planFor(t, base, ruleDoc(reversed...), ruleDoc(reordered...), "rules")
+	if len(changeIDs(p, Conflict)) == 0 || len(changeIDs(p, Move)) > 0 {
+		t.Fatalf("reversed block marked aligned %+v", p.Changes)
+	}
 }

@@ -75,16 +75,36 @@ func (p *Plan) compareOrder(s *section, path string, base side) {
 		return
 	}
 	ln, rn := neighbors(s.local, base, s.remote, rm), neighbors(s.remote, base, s.local, rm)
-	// Do not try to insert a block between anchors whose order has already
-	// been reversed locally. That would silently undo a third ordering choice.
+	// Matching anchors alone are insufficient: both sides could have moved
+	// the same block to the same place but in opposite internal order.
+	var aligned []identity
 	for _, id := range s.remote.order {
 		if rm[id] && s.local.byID[id].node != nil && ln[id] == rn[id] {
-			delete(rm, id)
-			l, r := s.local.byID[id], s.remote.byID[id]
-			p.append(Change{Kind: Aligned, Order: true, Path: entryTitle(path, id, l, r), Line: l.line(), Before: summary(path, l), After: summary(path, r),
-				RemoteLine: r.line(), From: l.index, To: r.index, Note: "顺序已一致"})
-			delete(lm, id)
+			aligned = append(aligned, id)
 		}
+	}
+	reversed := map[identity]bool{}
+	highest, lowest := 0, len(s.local.order)+1
+	for i, id := range aligned {
+		rev := aligned[len(aligned)-1-i]
+		a, b := s.local.byID[id].index, s.local.byID[rev].index
+		if a < highest {
+			reversed[id] = true
+		}
+		if b > lowest {
+			reversed[rev] = true
+		}
+		highest, lowest = max(highest, a), min(lowest, b)
+	}
+	for _, id := range aligned {
+		if reversed[id] {
+			continue
+		}
+		delete(rm, id)
+		delete(lm, id)
+		l, r := s.local.byID[id], s.remote.byID[id]
+		p.append(Change{Kind: Aligned, Order: true, Path: entryTitle(path, id, l, r), Line: l.line(), Before: summary(path, l), After: summary(path, r),
+			RemoteLine: r.line(), From: l.index, To: r.index, Note: "顺序已一致"})
 	}
 	next := make([]int, len(s.remote.order))
 	before := 0
@@ -111,6 +131,8 @@ func (p *Plan) compareOrder(s *section, path string, base side) {
 			c.Kind, c.Note = Conflict, "本地已删除，上游移动了此项"
 		case l.ambiguous || r.ambiguous || b.ambiguous:
 			c.Kind, c.Note = Conflict, "同名条目的顺序无法可靠合并"
+		case reversed[id]:
+			c.Kind, c.Note = Conflict, "双方移动了同一段，但段内顺序不同"
 		case next[i] != 0 && previous > next[i]:
 			c.Kind, c.Note = Conflict, "目标位置两侧的顺序已在本地反转"
 		case lm[id] || !same(b.node, l.node) && !same(l.node, r.node):
