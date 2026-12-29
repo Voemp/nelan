@@ -1,5 +1,5 @@
-// Command mihomo builds the desktop sidecar from a pinned, verified upstream
-// source archive, independently of nelan's module graph.
+// Command mihomo builds the pinned upstream core and, with -bundle, prepares
+// MyGo's platform resources including nelan's own stdio helper and skills.
 package main
 
 import (
@@ -28,8 +28,10 @@ func main() {
 	target := flag.String("os", runtime.GOOS, "target GOOS")
 	arch := flag.String("arch", runtime.GOARCH, "target GOARCH")
 	output := flag.String("o", "", "output file (default build/mihomo[.exe])")
-	bundle := flag.Bool("bundle", false, "prepare MyGo platform resources including the upstream license")
+	bundle := flag.Bool("bundle", false, "prepare MyGo resources: mihomo, its license, nelan-mcp and skills")
 	flag.Parse()
+	p := platform{*target, *arch}
+	var err error
 	if *bundle {
 		if *output != "" {
 			fmt.Fprintln(os.Stderr, "-bundle and -o cannot be combined")
@@ -45,24 +47,52 @@ func main() {
 			fmt.Fprintln(os.Stderr, "unsupported desktop architecture")
 			os.Exit(2)
 		}
-		*output = filepath.Join("resources", *target+"-"+*arch, "bin", "mihomo")
-		if *target == "windows" {
-			*output += ".exe"
+		err = p.bundle()
+	} else {
+		if *output == "" {
+			*output = filepath.Join("build", p.executable("mihomo"))
 		}
+		err = p.buildCore(*output, "")
 	}
-	if *output == "" {
-		*output = filepath.Join("build", "mihomo")
-		if *target == "windows" {
-			*output += ".exe"
-		}
-	}
-	if err := build(*target, *arch, *output, *bundle); err != nil {
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func build(target, arch, output string, bundle bool) error {
+type platform struct{ goos, goarch string }
+
+func (p platform) executable(name string) string {
+	if p.goos == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
+func (p platform) env() []string {
+	// A nonempty GOFLAGS overrides even flags saved by go env -w. In
+	// particular, the desktop's -H windowsgui must not reach the stdio helper.
+	return append(os.Environ(), "GOFLAGS=-trimpath", "GOWORK=off", "GO111MODULE=on", "CGO_ENABLED=0",
+		"GOOS="+p.goos, "GOARCH="+p.goarch, "GOAMD64=v1", "GOARM64=v8.0")
+}
+
+func (p platform) compile(dir, pkg, out string, flags ...string) error {
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
+	}
+	args := append([]string{"build", "-mod=readonly", "-buildvcs=false", "-o", out}, flags...)
+	cmd := exec.Command("go", append(args, pkg)...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, p.env(), os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("build %s: %w", filepath.Base(out), err)
+	}
+	if p.goos != "windows" {
+		return os.Chmod(out, 0o755)
+	}
+	return nil
+}
+
+func (p platform) buildCore(output, licensePath string) error {
 	out, err := filepath.Abs(output)
 	if err != nil {
 		return err
@@ -73,10 +103,8 @@ func build(target, arch, output string, bundle bool) error {
 	}
 	defer os.RemoveAll(work)
 
-	env := append(os.Environ(), "GOFLAGS=", "GOWORK=off", "GO111MODULE=on", "CGO_ENABLED=0",
-		"GOOS="+target, "GOARCH="+arch)
 	fetch := exec.Command("go", "mod", "download", "-json", module+"@"+version)
-	fetch.Dir, fetch.Env, fetch.Stderr = work, env, os.Stderr
+	fetch.Dir, fetch.Env, fetch.Stderr = work, p.env(), os.Stderr
 	data, err := fetch.Output()
 	var mod struct{ Zip, Error string }
 	if json.Unmarshal(data, &mod) != nil || err != nil || mod.Zip == "" {
@@ -86,26 +114,22 @@ func build(target, arch, output string, bundle bool) error {
 	if err := extract(mod.Zip, work); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-		return err
-	}
-	if bundle {
+	if licensePath != "" {
 		license, err := os.ReadFile(filepath.Join(work, "LICENSE"))
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(out)), "mihomo.LICENSE"), license, 0o644); err != nil {
+		if err := os.WriteFile(licensePath, license, 0o644); err != nil {
 			return err
 		}
 	}
 	// Use upstream's go.mod (including replaces), go.sum and release build tag.
-	cmd := exec.Command("go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
-		"-tags=with_gvisor", "-ldflags=-s -w -buildid= -X "+module+"/constant.Version="+version, "-o", out, ".")
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = work, env, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("build mihomo: %w", err)
+	if err := p.compile(work, ".", out, "-tags=with_gvisor", "-ldflags=-s -w -buildid= -X "+module+"/constant.Version="+version); err != nil {
+		return err
 	}
-	fmt.Printf("Mihomo %s %s/%s -> %s\n", version, target, arch, out)
+	if licensePath == "" {
+		fmt.Printf("Mihomo %s %s/%s -> %s\n", version, p.goos, p.goarch, out)
+	}
 	return nil
 }
 
