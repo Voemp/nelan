@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -24,9 +25,10 @@ const (
 )
 
 type feed struct {
-	kind  string
-	raw   []byte
-	nodes []*yaml.Node
+	kind   string
+	raw    []byte
+	nodes  []*yaml.Node
+	noList bool
 }
 
 func parse(raw []byte) (feed, error) {
@@ -57,13 +59,17 @@ func parse(raw []byte) (feed, error) {
 		list = value(root, "proxies")
 		// Provider metadata alone never turns a node collection into a
 		// complete runtime configuration.
-		for _, k := range []string{"rules", "proxy-groups", "proxy-providers", "rule-providers", "mode", "mixed-port", "port", "socks-port", "tun", "dns", "listeners", "redir-port", "tproxy-port", "sniffer", "inbounds", "external-controller"} {
-			if value(root, k) != nil {
+		for i := 0; i < len(root.Content); i += 2 {
+			switch root.Content[i].Value {
+			case "proxies", "subscription-userinfo", "metadata", "script", "name", "update-time":
+				continue
+			default:
+				// Preserve unknown top-level settings during first import.
 				out.kind = FullConfig
-				break
 			}
 		}
-		if list == nil && out.kind == FullConfig && value(root, "proxy-providers") != nil {
+		if list == nil && (value(root, "proxy-providers") != nil || value(root, "rules") != nil || value(root, "proxy-groups") != nil) {
+			out.noList = true
 			return out, nil
 		}
 	}
@@ -204,21 +210,34 @@ func digest(raw []byte) string {
 }
 
 // fingerprint excludes formatting and comments, without decoding or
-// following aliases. Sequence and field order are significant.
+// following aliases. Sequence order is always significant. Body comparison
+// for deduplication and remote identity ignores mapping order. Local edits
+// still include it so a manually reordered node receives protection.
 func fingerprint(n *yaml.Node, omitName bool) string {
 	h := sha256.New()
-	writeNode(h, n, omitName)
+	writeNode(h, n, omitName, omitName)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func writeNode(h hash.Hash, n *yaml.Node, omitName bool) {
+func writeNode(h hash.Hash, n *yaml.Node, omitName, canonical bool) {
 	fmt.Fprintf(h, "(%d:%q:%q", n.Kind, n.Tag, n.Value)
-	for i := 0; i < len(n.Content); i++ {
-		if omitName && n.Kind == yaml.MappingNode && i%2 == 0 && n.Content[i].Value == "name" {
-			i++
-			continue
+	if canonical && n.Kind == yaml.MappingNode {
+		keys := make([]int, 0, len(n.Content)/2)
+		for i := 0; i < len(n.Content); i += 2 {
+			if omitName && n.Content[i].Value == "name" {
+				continue
+			}
+			keys = append(keys, i)
 		}
-		writeNode(h, n.Content[i], false)
+		slices.SortFunc(keys, func(a, b int) int { return strings.Compare(n.Content[a].Value, n.Content[b].Value) })
+		for _, i := range keys {
+			writeNode(h, n.Content[i], false, true)
+			writeNode(h, n.Content[i+1], false, true)
+		}
+	} else {
+		for _, child := range n.Content {
+			writeNode(h, child, false, canonical)
+		}
 	}
 	h.Write([]byte(")"))
 }

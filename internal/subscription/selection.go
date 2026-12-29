@@ -21,7 +21,11 @@ type Facts struct {
 	Verified        bool
 }
 
-func (p Policy) excluded(name, relay string, facts Facts) string {
+func (p Policy) excluded(name, protocol, relay string, facts Facts) string {
+	switch strings.ToLower(protocol) {
+	case "direct", "reject", "reject-drop", "dns", "pass":
+		return "不是代理节点"
+	}
 	switch {
 	case name == "" || builtin(name):
 		return "不是代理节点"
@@ -54,7 +58,7 @@ func builtin(name string) bool {
 // Observation is a summary of a caller-owned measurement window. No probe or
 // runtime switch is initiated by this package.
 type Observation struct {
-	Name, Relay       string
+	Name, Type, Relay string
 	Facts             Facts
 	Available         bool
 	Latency, Jitter   time.Duration
@@ -83,7 +87,7 @@ func Choose(now time.Time, policy Policy, observations []Observation, previous S
 			return result, errors.New("候选名称重复，无法确定选路身份")
 		}
 		seen[o.Name] = true
-		a := Assessment{Name: o.Name, Excluded: policy.excluded(o.Name, o.Relay, o.Facts)}
+		a := Assessment{Name: o.Name, Excluded: policy.excluded(o.Name, o.Type, o.Relay, o.Facts)}
 		if a.Excluded == "" {
 			switch {
 			case !o.Available:

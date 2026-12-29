@@ -195,6 +195,9 @@ func (b *Batch) Plan(current []byte, baseline []Link, opt PlanOptions) (*Proposa
 		m.byBody[prefix+link.Original] = append(m.byBody[prefix+link.Original], old)
 	}
 	for i, p := range b.feeds {
+		if p.input.noList && slices.ContainsFunc(m.old, func(link *tracked) bool { return link.SourceID == p.source.ID }) {
+			return nil, errors.New("此来源不再包含 proxies 列表，无法确认是否应删除原节点")
+		}
 		for _, step := range b.Reports[i].Steps {
 			if step.Operation == "sort" {
 				m.sorted[p.source.ID] = true
@@ -293,6 +296,10 @@ func (m *merger) paths(name string) []string {
 	return paths
 }
 
+func (m *merger) reserved(name string) bool {
+	return builtin(name) || m.result.Mode == Template && (name == MainGroup || name == AutoGroup)
+}
+
 func (m *merger) resolve(c Conflict) (Decision, error) {
 	d := m.opt.Decisions[c.ID]
 	if d.Action == "" {
@@ -305,7 +312,7 @@ func (m *merger) resolve(c Conflict) (Decision, error) {
 	d.Name = strings.TrimSpace(d.Name)
 	switch d.Action {
 	case Rename:
-		if !validName(d.Name) || builtin(d.Name) || m.byName[d.Name] != nil || m.owners[d.Name] != "" {
+		if !validName(d.Name) || m.reserved(d.Name) || m.byName[d.Name] != nil || m.owners[d.Name] != "" {
 			return Decision{}, errors.New("另存名称无效或已占用")
 		}
 	case Retarget:
@@ -355,7 +362,7 @@ func (m *merger) accept(id string, it item, key string) error {
 		return nil
 	}
 	reserved := m.owners[name] != "" && (old == nil || old.Name != name)
-	collision := m.byName[name] != nil && m.byName[name] != local || builtin(name) || reserved
+	collision := m.byName[name] != nil && m.byName[name] != local || m.reserved(name) || reserved
 	if collision {
 		reason = "与已有节点、组或保留名称重名"
 	}
@@ -393,6 +400,7 @@ func (m *merger) accept(id string, it item, key string) error {
 	}
 	change := Change{SourceID: id, Name: name, Previous: previous, From: m.originalOrder[previous], References: m.paths(previous)}
 	if local != nil {
+		alignMappingOrder(local, desired)
 		changed := !equal(local, desired)
 		if changed && (anchored(local) || anchored(desired)) {
 			return errLayout

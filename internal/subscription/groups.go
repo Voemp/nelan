@@ -126,7 +126,7 @@ func (m *merger) template() error {
 			return errors.New("节点与模板组重名，请在处理脚本中重命名")
 		}
 		facts := m.opt.Verified[routeID(m.owners[name], n)]
-		if reason := policy.excluded(name, field(n, "dialer-proxy"), facts); reason != "" {
+		if reason := policy.excluded(name, field(n, "type"), field(n, "dialer-proxy"), facts); reason != "" {
 			if strings.Contains(reason, "未知") {
 				unknown++
 			}

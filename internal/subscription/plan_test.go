@@ -187,3 +187,31 @@ func TestReferenceValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestPreserveUnknownModulesAndMappingOrder(t *testing.T) {
+	raw := "custom-module: {field: keep}\nproxies:\n  - {name: X, type: ss, server: example, port: 443} # keep\n"
+	first := plan(t, prepare(t, local(raw)), "", nil, PlanOptions{})
+	if string(first.Raw) != raw || first.Mode != Initialize {
+		t.Fatalf("unknown module lost: %s", first.Raw)
+	}
+	reordered := "proxies: [{port: 443, server: example, type: ss, name: X}]\n"
+	fresh := plan(t, prepare(t, local(reordered)), raw, first.Links, PlanOptions{})
+	if len(fresh.Changes) != 0 || string(fresh.Raw) != raw {
+		t.Fatalf("cosmetic reordering made a change: %s", fresh.Raw)
+	}
+	if _, err := prepare(t, local("rules: [\"MATCH,DIRECT\"]")).Plan(first.Raw, first.Links, PlanOptions{}); err == nil {
+		t.Error("omitted list silently erased nodes")
+	}
+}
+
+func TestTemplateRejectsDirectAsProxyAndHandlesReservedNames(t *testing.T) {
+	b := prepare(t, local("proxies: [{name: 本机, type: direct}]"))
+	if _, err := b.Plan(nil, nil, PlanOptions{}); err == nil {
+		t.Fatal("direct treated as a proxy")
+	}
+	b = prepare(t, local("proxies: [{name: 自动选择, type: ss, server: a, port: 443}]"))
+	p := plan(t, b, "", nil, PlanOptions{})
+	if len(p.Conflicts) != 1 || p.Conflicts[0].Name != AutoGroup {
+		t.Fatalf("missing group collision: %+v", p.Conflicts)
+	}
+}

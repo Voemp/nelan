@@ -11,6 +11,40 @@ import (
 
 var errLayout = errors.New("无法安全地局部编辑这种 YAML 写法，请在编辑器中检查锚点、别名或多行值")
 
+// Preserve the order of local fields when a publisher merely reordered
+// their mapping. New fields append in source order. Never reorder arrays.
+func alignMappingOrder(local, next *yaml.Node) {
+	if local.Kind != next.Kind {
+		return
+	}
+	switch local.Kind {
+	case yaml.MappingNode:
+		index := make(map[string]int, len(next.Content)/2)
+		for i := 0; i < len(next.Content); i += 2 {
+			index[next.Content[i].Value] = i
+		}
+		aligned := make([]*yaml.Node, 0, len(next.Content))
+		for i := 0; i < len(local.Content); i += 2 {
+			key := local.Content[i].Value
+			if j, ok := index[key]; ok {
+				alignMappingOrder(local.Content[i+1], next.Content[j+1])
+				aligned = append(aligned, next.Content[j], next.Content[j+1])
+				delete(index, key)
+			}
+		}
+		for j := 0; j < len(next.Content); j += 2 {
+			if _, ok := index[next.Content[j].Value]; ok {
+				aligned = append(aligned, next.Content[j], next.Content[j+1])
+			}
+		}
+		next.Content = aligned
+	case yaml.SequenceNode:
+		for i := range min(len(local.Content), len(next.Content)) {
+			alignMappingOrder(local.Content[i], next.Content[i])
+		}
+	}
+}
+
 // A desired sequence entry keeps the coordinates of its local counterpart.
 // A new entry has zero coordinates. Only changed tokens or changed sequence
 // spans are emitted. Everything else comes directly from the original bytes.
