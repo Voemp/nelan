@@ -31,7 +31,7 @@ enum CoreChecks {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let core = NelanCore()
         defer {
-            core.stop()
+            if core.revision != nil { core.stop() }
             try? FileManager.default.removeItem(at: home)
         }
         let start = try command("start", source)
@@ -77,6 +77,9 @@ enum CoreChecks {
         pump.stop()
         let actual = try core.message(command("snapshot"))
         precondition(actual["revision"] as? String == next.revision)
+        core.stop()
+        var buffer = [UInt8](repeating: 0, count: PacketPump.mtu)
+        precondition(NelanReadPacket(&buffer, Int32(PacketPump.mtu), 0) == -1)
         print("Swift to Mihomo C archive and in-memory DNS checks passed")
     }
 }

@@ -70,7 +70,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private static func networkSettings() -> NEPacketTunnelNetworkSettings {
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "198.18.0.2")
+        // The packet endpoint is local. Keep its control-plane address
+        // separate from the DNS destination, which must enter packetFlow.
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         let ipv4 = NEIPv4Settings(addresses: ["198.18.0.1"], subnetMasks: ["255.255.255.252"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
         settings.ipv4Settings = ipv4
