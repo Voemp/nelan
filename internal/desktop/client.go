@@ -33,10 +33,18 @@ type runtimeOptions struct {
 }
 
 func clientTrayText(c *workspace.ClientOptions) string {
-	s := c.Manager.State()
+	return trayConnection(c.Manager.State(), c.Mesh)
+}
+
+func trayConnection(s *client.State, mesh *device.Service) string {
 	switch {
+	case s.TerminalRecovery != 0:
+		return "nelan · 系统代理待恢复"
 	case s.Terminal:
-		if c.Mesh == nil || c.Mesh.Snapshot().Blocked {
+		if mesh == nil {
+			return "nelan · 设备出口已暂停"
+		}
+		if status := mesh.Snapshot(); status.Blocked || status.Mode != device.Remote {
 			return "nelan · 设备出口已暂停"
 		}
 		return "nelan · 设备出口"

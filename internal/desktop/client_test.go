@@ -10,7 +10,28 @@ import (
 
 	"nelan/internal/app"
 	"nelan/internal/client"
+	"nelan/internal/device"
 )
+
+func TestTrayShowsRecoveryBeforeTerminalState(t *testing.T) {
+	mesh, err := device.New(device.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mesh.Close()
+	s := &client.State{Terminal: true, TerminalRecovery: 1, Problem: "pending", Proxy: true}
+	if got := trayConnection(s, mesh); got != "nelan · 系统代理待恢复" {
+		t.Fatal(got)
+	}
+	s.TerminalRecovery = 0
+	if got := trayConnection(s, mesh); got != "nelan · 设备出口已暂停" {
+		t.Fatal(got)
+	}
+	s.Terminal = false
+	if got := trayConnection(s, mesh); got != "nelan · 需要检查" {
+		t.Fatal(got)
+	}
+}
 
 func TestOpenClientStartsNoServicesOrDefaultProfile(t *testing.T) {
 	dir := t.TempDir()
