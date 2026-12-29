@@ -44,6 +44,13 @@ type Report struct {
 	Reachability, LastConfirmed, FirstFailure string
 	Facts, Hypotheses, Unknowns, Next         []string
 	Experiment                                string
+	Codes                                     Codes
+}
+
+// Codes is the fixed vocabulary for a separately reviewed, redacted tool
+// result. Only codes derived from this record are included, never free text.
+type Codes struct {
+	Facts, Hypotheses, Unknowns, Next []string
 }
 
 func source(r traffic.Record) Source {
@@ -78,15 +85,21 @@ func Analyze(r traffic.Record, expected string) Report {
 	}
 	if r.ID == "" {
 		p.Route = route(traffic.Record{}, expected)
+		p.Codes.Unknowns = []string{"entry", "route", "target"}
+		p.Codes.Next = []string{"check_scope"}
 		p.Unknowns = []string{"未取得所选连接，无法确认入口、分流和响应。"}
 		p.Next = []string{"从连接列表重新选择记录，或选择正在运行的本机应用。"}
 		return p
 	}
 	p.LastConfirmed = "内核已记录这次连接或尝试"
+	p.Codes.Facts = []string{"request_observed"}
+	p.Codes.Unknowns = []string{"delivery"}
 	p.Facts = append(p.Facts, p.LastConfirmed)
 	if r.Entry != "" {
 		p.LastConfirmed = "内核已记录入口"
+		p.Codes.Facts = append(p.Codes.Facts, "entry_observed")
 	} else {
+		p.Codes.Unknowns = append(p.Codes.Unknowns, "entry")
 		p.Unknowns = append(p.Unknowns, "入口未记录，无法确认应用使用的接管方式。")
 	}
 	if r.Version == "" {
@@ -99,18 +112,24 @@ func Analyze(r traffic.Record, expected string) Report {
 	if p.Route.Rule != "" {
 		p.LastConfirmed = "内核已记录命中规则"
 	} else {
+		p.Codes.Unknowns = append(p.Codes.Unknowns, "route")
 		p.Unknowns = append(p.Unknowns, "缺少实际命中规则。")
 	}
 	if p.Route.Node != "" {
 		p.LastConfirmed = "内核已选择出口"
+		p.Codes.Facts = append(p.Codes.Facts, "exit_selected")
 		p.Facts = append(p.Facts, "已记录出口选择，选中出口本身不能证明目标可达。")
 	} else {
+		p.Codes.Unknowns = append(p.Codes.Unknowns, "exit")
 		p.Unknowns = append(p.Unknowns, "缺少实际出口链。")
 	}
 	switch p.Route.Verdict {
 	case NoExpectation:
+		p.Codes.Unknowns = append(p.Codes.Unknowns, "expectation")
 		p.Unknowns = append(p.Unknowns, "尚未表达预期，不能判定分流有误。")
 	case RouteDiffers:
+		p.Codes.Facts = append(p.Codes.Facts, "route_mismatch")
+		p.Codes.Next = append(p.Codes.Next, "compare_rules")
 		p.Facts = append(p.Facts, "实际出口链未包含预期项。")
 		p.Hypotheses = append(p.Hypotheses, "可能有更靠前的规则命中，或预期条件未满足。")
 		p.Next = append(p.Next, "核对当时版本的规则顺序和适用条件，预览同一目标的前后命中。")
@@ -127,11 +146,13 @@ func Analyze(r traffic.Record, expected string) Report {
 		p.Reachability = ReturnObserved
 		p.Facts = append(p.Facts, "有回传记录，尚不能确认业务成功。")
 	} else {
+		p.Codes.Unknowns = append(p.Codes.Unknowns, "target", "return_path")
 		p.Unknowns = append(p.Unknowns, "无回传证据，可能仍在等待、采样遗漏或请求失败。")
 	}
 	if r.State == traffic.Failed {
 		p.failure(r.Reason)
 	} else if len(p.Next) == 0 {
+		p.Codes.Next = append(p.Codes.Next, "check_delivery")
 		p.Next = append(p.Next, "核对原应用同一操作的结果、返回记录和设备交付情况。")
 	}
 	return p
@@ -145,11 +166,17 @@ func (p *Report) failure(reason string) {
 	case s == "dns", s == "nxdomain", strings.HasSuffix(s, "no such host"),
 		strings.HasSuffix(s, "dns resolve failed"), strings.Contains(s, "解析失败"):
 		p.FirstFailure = "域名解析失败"
+		p.Codes.Facts = append(p.Codes.Facts, "dns_failed")
+		p.Codes.Unknowns = append(p.Codes.Unknowns, "dns")
+		p.Codes.Next = append(p.Codes.Next, "check_dns")
 		p.Unknowns = append(p.Unknowns, "解析器、查询对象和缓存来源需另行核实。")
 		p.Next = append(p.Next, "在执行设备核对同一目标的解析来源、缓存和 DNS 策略。")
 	case s == "timeout", strings.HasSuffix(s, "i/o timeout"), strings.HasSuffix(s, "timed out"),
 		strings.HasSuffix(s, "deadline exceeded"), strings.HasSuffix(s, "超时"):
 		p.FirstFailure = "超时"
+		p.Codes.Unknowns = append(p.Codes.Unknowns, "cause")
+		p.Codes.Hypotheses = append(p.Codes.Hypotheses, "dns", "exit", "target")
+		p.Codes.Next = append(p.Codes.Next, "ask_user_to_retest")
 		if strings.HasPrefix(s, "dial tcp ") || s == "连接超时" || s == "建连超时" {
 			p.FirstFailure = "建连超时"
 		} else {
@@ -157,17 +184,32 @@ func (p *Report) failure(reason string) {
 		}
 		p.Hypotheses = append(p.Hypotheses, "解析、出口链路或目标响应都可能影响耗时，无法据此认定服务器宕机。")
 		p.Next = append(p.Next, "先核对最后一处记录，再确认是否对同一目标复测一次。节点测速无法验证原目标。")
-	case strings.HasSuffix(s, "connection refused"), strings.HasSuffix(s, "连接被拒绝"):
+	case s == "refused", strings.HasSuffix(s, "connection refused"), strings.HasSuffix(s, "连接被拒绝"):
 		p.FirstFailure = "连接被拒绝"
+		p.Codes.Unknowns = append(p.Codes.Unknowns, "cause")
+		p.Codes.Next = append(p.Codes.Next, "check_scope")
 		p.Unknowns = append(p.Unknowns, "拒绝发生的位置和执行者未知。")
 		p.Next = append(p.Next, "核对目标端口、监听地址族和同一次连接的系统拒绝事件。")
 	case s == "安全接入会话失效" || s == "access session expired":
 		p.FirstFailure = "安全接入会话失效"
+		p.Codes.Facts = append(p.Codes.Facts, "session_expired")
+		p.Codes.Next = []string{"check_authorization"}
 		p.Next = []string{"在原设备重新认证，保留受保护目标的限制，禁止回落到普通出口。"}
 		p.Experiment = "只恢复原会话后验证原操作。资源未变化时无需修改 YAML。"
 	default:
-		p.FirstFailure = "内核报告连接失败"
-		p.Unknowns = append(p.Unknowns, "没有可定位的错误类型或故障阶段。")
+		switch s {
+		case "unreachable", "目标不可达":
+			p.FirstFailure = "内核报告目标不可达"
+		case "reset", "连接被重置":
+			p.FirstFailure = "连接被重置"
+		case "dial", "拨号失败":
+			p.FirstFailure = "拨号失败"
+		default:
+			p.FirstFailure = "内核报告连接失败"
+		}
+		p.Codes.Unknowns = append(p.Codes.Unknowns, "cause")
+		p.Codes.Next = append(p.Codes.Next, "check_exit")
+		p.Unknowns = append(p.Unknowns, "没有足以定位故障原因的关联证据。")
 		p.Next = append(p.Next, "查看同一连接的时序和原应用报错，先确认最早出现错误的位置。")
 	}
 	p.Facts = append(p.Facts, p.FirstFailure)
