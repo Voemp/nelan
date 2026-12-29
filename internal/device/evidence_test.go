@@ -192,7 +192,8 @@ func TestEvidencePrivacyAndIndependentReturn(t *testing.T) {
 	must(t, a.SetPermissions("B", Permissions{Exit: true, Diagnostics: true}))
 	must(t, b.Check(t.Context()))
 	r = b.Snapshot().Forwarded[0]
-	if r.Details.Rule != "DomainSuffix" || r.Details.InboundPort == 0 || r.Details.SourcePort == 0 || r.Details.TrackerID != "" {
+	if r.Details.Rule != "DomainSuffix" || r.Details.InboundPort == 0 || r.Details.SourcePort == 0 ||
+		r.Details.TrackerID != "" || !exitRef.MatchString(r.Details.ExitRef) {
 		t.Fatalf("bad diagnostic projection: %+v", r)
 	}
 	res, err := b.exchange(t.Context(), "A", opInspect, "", id)
@@ -430,5 +431,73 @@ func TestSessionExportRechecksAccessWhenReadinessReturns(t *testing.T) {
 	if !res.Ready || res.Details || len(res.data) == 0 || bytes.Contains(res.data, []byte("DomainSuffix")) ||
 		bytes.Contains(res.data, []byte("SourcePort")) {
 		t.Fatalf("export crossed a revoked diagnostic grant: %s", res.data)
+	}
+}
+
+func TestAutomaticRefreshAndScopedExitLabels(t *testing.T) {
+	var p capturedPolicy
+	n := newLoopNet()
+	a := n.start(t, "A", p.options(t))
+	must(t, a.SetSharing(true))
+	b, c := n.start(t, "B", Options{}), n.start(t, "C", Options{})
+	for _, terminal := range []*Service{b, c} {
+		must(t, a.SetPermissions(terminal.Snapshot().Self.ID, Permissions{Exit: true, Diagnostics: true}))
+		must(t, terminal.UseRemote(t.Context(), "A", acceptSwitch))
+	}
+	for _, terminal := range []*Service{b, b, c} {
+		conn, err := terminal.DialContext(t.Context(), "tcp", "same.test:443")
+		must(t, err)
+		defer conn.Close()
+		transferred(t, conn)
+	}
+	// Nothing on B or C explicitly requests a refresh after the dials.
+	bRows := waitEvidence(t, b, func(st Snapshot) bool {
+		return len(st.Forwarded) == 2 && st.Forwarded[0].Verified() && st.Forwarded[1].Verified()
+	}).Forwarded
+	cRows := waitEvidence(t, c, func(st Snapshot) bool {
+		return len(st.Forwarded) == 1 && st.Forwarded[0].Verified()
+	}).Forwarded
+	ref := bRows[0].Details.ExitRef
+	if !exitRef.MatchString(ref) || ref != bRows[1].Details.ExitRef || ref == cRows[0].Details.ExitRef ||
+		ref == a.live.proxyRef("A", "B", "different proxy") {
+		t.Fatal("proxy leaf labels did not respect the authenticated device boundary")
+	}
+	must(t, a.SetEnabled(false))
+	must(t, a.SetEnabled(true))
+	must(t, a.Check(t.Context()))
+	if ref == a.live.proxyRef("A", "B", "user:private-credential@node") {
+		t.Fatal("a proxy label survived the host's mesh lifetime")
+	}
+}
+
+func TestRealMihomoShortSessionKeepsIndependentBytes(t *testing.T) {
+	opts, target := localCore(t)
+	a, b := startPair(t, opts, Permissions{Exit: true, Diagnostics: true})
+	long, err := b.DialContext(t.Context(), "tcp", target)
+	must(t, err)
+	defer long.Close()
+	transferred(t, long)
+	held := waitEvidence(t, a, func(st Snapshot) bool {
+		return len(st.Hosted) == 1 && st.Hosted[0].Matched
+	}).Hosted[0]
+	short, err := b.DialContext(t.Context(), "tcp", target)
+	must(t, err)
+	transferred(t, short)
+	must(t, short.Close())
+	rows := waitEvidence(t, b, func(st Snapshot) bool {
+		return len(st.Forwarded) == 2 && st.Forwarded[0].Closed && st.Forwarded[0].HostBytes > 0
+	}).Forwarded
+	got := rows[0]
+	if got.SessionID == held.SessionID || got.Details.TrackerID == held.Details.TrackerID ||
+		got.TerminalBytes != got.HostBytes || got.HostBytes != int64(len("bytes travel both ways\x00")) {
+		t.Fatalf("short stream inherited its longer neighbour's proof: %+v", got)
+	}
+	// A live snapshot may legitimately miss a very short tracker.
+	if got.Matched {
+		if !got.Verified() || got.Details.TrackerID == "" || got.Details.Rule != "Domain" {
+			t.Fatalf("incomplete short stream match: %+v", got)
+		}
+	} else if got.Verified() || got.Outcome != Unknown || got.Details != (Details{}) {
+		t.Fatalf("claimed a route with no tracker: %+v", got)
 	}
 }

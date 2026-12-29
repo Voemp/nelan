@@ -82,6 +82,7 @@ func (p *page) sessionEvidence(hosting bool) {
 			sessionReturn(current.Get, hosting)
 			sessionMetadata(current.Get)
 			if !hosting {
+				ui.Text("B 实收为终端从隧道读取的字节，应用是否收到仍需单独确认。").Style(kit.TextCaption, s.Width(s.Fill))
 				ui.Show(func() bool {
 					return !p.state.Get().Exit.Details && current.Get().Outcome != device.HostSecure
 				}, func() { ui.Text("查看规则类型和端口需要 A 授予诊断权限。").Style(kit.TextCaption) })
@@ -160,6 +161,9 @@ func sessionMetadata(current func() device.Evidence) {
 			return "终端 " + e.TerminalID + "  →  主机 " + e.HostID
 		}).Style(kit.TextCaption, s.MaxWidth(s.Fill))
 		ui.Text(func() string { return "会话 " + current().SessionID }).Style(kit.TextCaption, s.MaxWidth(s.Fill))
+		ui.Show(func() bool { return current().Details.ExitRef != "" }, func() {
+			ui.Text(func() string { return "出口代号 " + current().Details.ExitRef }).Style(kit.TextCaption, s.MaxWidth(s.Fill))
+		})
 	})
 	ui.Show(func() bool { return current().Details.InboundPort != 0 }, func() {
 		ui.Row().Style(row, s.Wrap(true), s.Gap(12)).Children(func() {

@@ -31,6 +31,7 @@ func evidenceFixture() *fakeController {
 	second.SessionID, second.Target = "TK545YEMRADNZR5ETVGAHBVIC2", "assets.example.org:443"
 	second.Outcome, second.Closed, second.TerminalBytes = device.HostProxy, true, 0
 	second.Details.SourcePort, second.Details.Rule = 54461, "Match"
+	second.Details.ExitRef = "ba5ef10044e265c2"
 	second.Details.TrackerID = "11223344-abcd-4021-8899-0123456789ab"
 	other := first
 	other.SessionID, other.TerminalID, other.Target = "CPEPUMXLH76RNN56QSWMZGOVDZ", "node-C", "unrelated.test:443"
@@ -54,7 +55,7 @@ func TestSessionEvidenceSelectionReceiptsAndRevocation(t *testing.T) {
 		t.Fatal("another device's request appeared in the selector")
 	}
 	click(t, tt, "assets.example.org:443 · TK545YEM")
-	if !tt.HasExactText("经 A 的代理出口") || !tt.HasText("B 尚未确认收到") || !tt.HasText("已结束") ||
+	if !tt.HasExactText("经 A 的代理出口") || !tt.HasText("出口代号 ba5ef10044e265c2") || !tt.HasText("B 尚未确认收到") || !tt.HasText("已结束") ||
 		tt.HasText("由 A 分流") || tt.HasText("54462") || tt.HasText("已确认回程") {
 		t.Fatalf("mixed evidence after selection: %v", tt.Texts())
 	}
@@ -64,7 +65,7 @@ func TestSessionEvidenceSelectionReceiptsAndRevocation(t *testing.T) {
 		st.Exit.Details = false // even a stale detail object must disappear
 	})
 	waitFor(t, tt, func() bool { return tt.HasText("B 实收 81 字节") })
-	if !tt.HasText("B 已收到部分回程数据") || !tt.HasText("需要 A 授予诊断权限") || tt.HasText("SOCKS5") || tt.HasText("11223344-") || tt.HasText("命中 Match") {
+	if !tt.HasText("B 已收到部分回程数据") || !tt.HasText("需要 A 授予诊断权限") || tt.HasText("SOCKS5") || tt.HasText("11223344-") || tt.HasText("命中 Match") || tt.HasText("出口代号") {
 		t.Fatalf("stale diagnostic grant: %v", tt.Texts())
 	}
 	click(t, tt, "选择设备 手机")

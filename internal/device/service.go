@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"net"
 	"slices"
@@ -120,6 +121,7 @@ type session struct {
 	wg              sync.WaitGroup
 	check           sync.Mutex
 	sample, refresh chan struct{}
+	exitKey         [32]byte
 }
 
 // Service owns a single tsnet session. The mode outlives a session so that
@@ -251,6 +253,7 @@ func (s *Service) SetEnabled(on bool) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	live := &session{mesh: m, listener: ln, ctx: ctx, cancel: cancel,
 		sample: make(chan struct{}, 1), refresh: make(chan struct{}, 1)}
+	rand.Read(live.exitKey[:])
 	s.mu.Lock()
 	s.live = live
 	s.state.Enabled = true

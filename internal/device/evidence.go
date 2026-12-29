@@ -2,7 +2,10 @@ package device
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"regexp"
 	"slices"
@@ -45,6 +48,7 @@ const (
 // rule payload, chain names, process data, logs or configuration cross over.
 type Details struct {
 	Rule, TrackerID         string
+	ExitRef                 string `json:",omitempty"` // per-peer alias of the actual proxy leaf
 	SourcePort, InboundPort uint16
 }
 
@@ -60,6 +64,7 @@ const recentLimit = 32
 var (
 	sessionID   = regexp.MustCompile(`^[A-Z2-7]{26,40}$`)
 	trackerUUID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+	exitRef     = regexp.MustCompile(`^[0-9a-f]{16}$`)
 )
 
 // A record is owned by exactly one side of a stream. Its metadata is guarded
@@ -155,7 +160,8 @@ func (s *Service) mergeLocked(ids []string, rows []Evidence) {
 			return true
 		}
 		d := match.Details
-		if !exit.Details || ruleKind(d.Rule) != d.Rule || d.TrackerID != "" && !trackerUUID.MatchString(d.TrackerID) {
+		if !exit.Details || ruleKind(d.Rule) != d.Rule || d.TrackerID != "" && !trackerUUID.MatchString(d.TrackerID) ||
+			d.ExitRef != "" && (match.Outcome != HostProxy || !exitRef.MatchString(d.ExitRef)) {
 			d = Details{}
 		}
 		r.Outcome, r.Matched, r.HostBytes = match.Outcome, match.Matched, match.HostBytes
@@ -235,12 +241,24 @@ func (s *Service) observe(live *session) {
 				f.record.tracker = c.ID
 				f.record.Outcome = exitOutcome(snapshot, c)
 				f.record.Details = diagnosticDetails(c)
+				if f.record.Outcome == HostProxy {
+					f.record.Details.ExitRef = live.proxyRef(f.owner, f.peer, c.Chains[0])
+				}
 				f.record.Matched = f.record.Details.Rule != ""
 				s.changedLocked()
 			}
 			s.mu.Unlock()
 		}
 	}
+}
+
+// The leaf name may contain credentials. Use a display-only alias so two
+// peers cannot correlate their histories, even when they use the same host.
+// The random key is discarded with this mesh session.
+func (live *session) proxyRef(owner, peer, leaf string) string {
+	mac := hmac.New(sha256.New, live.exitKey[:])
+	mac.Write([]byte(owner + "\x00" + peer + "\x00" + leaf))
+	return hex.EncodeToString(mac.Sum(nil)[:8])
 }
 
 func diagnosticDetails(c mihomo.Connection) Details {
