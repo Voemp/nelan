@@ -220,6 +220,9 @@ func (d *document) check() error {
 	if (forward != 0) != (d.port != 0) || d.moved {
 		return ErrStale
 	}
+	if forward != 0 {
+		return d.isolateGroups(true, false)
+	}
 	return nil
 }
 
@@ -261,6 +264,11 @@ func (d *document) render(raw []byte, p policy, port int, uninstall bool) (Draft
 	for _, ref := range d.foreign {
 		if !uninstall || !ref.block() {
 			return draft, ref.problem()
+		}
+	}
+	if d.port != 0 || port != 0 {
+		if err := d.isolateGroups(port != 0, true); err != nil {
+			return draft, err
 		}
 	}
 	if len(p) != 0 {

@@ -39,7 +39,21 @@ func TestBridgeThroughMihomo(t *testing.T) {
 		t.Fatal(err)
 	}
 	inbound := held.Addr().String()
-	config := fmt.Sprintf("socks-port: %d\nbind-address: 127.0.0.1\nallow-lan: false\nmode: rule\nlog-level: error\nfind-process-mode: off\ngeo-auto-update: false\ndns: {enable: false}\nproxies:\n  - {name: ordinary, type: socks5, server: 127.0.0.1, port: %d}\nrules:\n  - MATCH,ordinary\n",
+	config := fmt.Sprintf(`socks-port: %d
+bind-address: 127.0.0.1
+allow-lan: false
+mode: rule
+log-level: error
+find-process-mode: off
+geo-auto-update: false
+dns: {enable: false}
+proxies:
+  - {name: ordinary, type: socks5, server: 127.0.0.1, port: %d}
+proxy-groups:
+  - {name: general, type: select, include-all-proxies: true}
+rules:
+  - MATCH,general
+`,
 		held.Addr().(*net.TCPAddr).Port, ln.Addr().(*net.TCPAddr).Port)
 	if err := held.Close(); err != nil {
 		t.Fatal(err)

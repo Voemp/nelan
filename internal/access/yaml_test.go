@@ -288,3 +288,47 @@ func TestAliasReferencesCannotSurviveUninstall(t *testing.T) {
 		}
 	}
 }
+
+func TestAutomaticGroupsExcludeAccessOnlyWhileInstalled(t *testing.T) {
+	p := examplePolicy(t)
+	base := []byte("mode: rule\nproxy-groups:\n  - {name: auto, type: select, include-all: true}\n  - name: existing\n    type: select\n    include-all-proxies: true\n    exclude-filter: 'original`second' # personal\n  - name: hand-edited\n    type: select\n    include-all: true\n    exclude-filter: '^NELAN-ACCESS$' # personal\n  - name: dynamic\n    type: select\n    include-all-providers: true\nrules: [\"MATCH,auto\"]\n")
+	installed := renderFixture(t, base, p, false)
+	doc, err := readDocument(installed.YAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := field(doc.root, "proxy-groups").Content
+	if field(groups[0], "exclude-filter").Value != excludeAccess || field(groups[1], "exclude-filter").Value != "original`second`"+excludeAccess || field(groups[3], "exclude-filter") != nil {
+		t.Fatalf("bad group filters\n%s", installed.YAML)
+	}
+	unsafe := bytes.ReplaceAll(installed.YAML, []byte(excludeAccess), []byte("other"))
+	if edited, err := readDocument(unsafe); err == nil && edited.check() == nil {
+		t.Fatal("allowing an automatic group to take the VPN node")
+	}
+	off, _ := compile(app.AccessScope{}, p, true)
+	blocked := renderFixture(t, installed.YAML, off, true)
+	doc, err = readDocument(blocked.YAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups = field(doc.root, "proxy-groups").Content
+	existing := field(groups[1], "exclude-filter")
+	if field(groups[0], "exclude-filter") != nil || existing.Value != "original`second" || existing.LineComment != "# personal" || field(groups[2], "exclude-filter").Value != excludeAccess || field(groups[3], "exclude-filter") != nil {
+		t.Fatalf("uninstall changed user's filters\n%s", blocked.YAML)
+	}
+}
+
+func TestAutomaticGroupPreservesLaterFilterEdits(t *testing.T) {
+	p := examplePolicy(t)
+	base := []byte("proxy-groups:\n  - {name: auto, type: select, include-all: true}\nrules: ['MATCH,auto']\n")
+	installed := renderFixture(t, base, p, false)
+	edited := bytes.Replace(installed.YAML, []byte(excludeAccess), []byte("before`"+excludeAccess+"`after"), 1)
+	off, err := compile(app.AccessScope{}, p, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := renderFixture(t, edited, off, true)
+	if !bytes.Contains(blocked.YAML, []byte("before`after")) || bytes.Contains(blocked.YAML, []byte(ProxyName)) {
+		t.Fatalf("lost user edits or left exclusion behind: %s", blocked.YAML)
+	}
+}

@@ -76,8 +76,10 @@ func scanReferences(root *yaml.Node) ([]reference, error) {
 				kind = "proxy"
 			case key == "proxies" && n.Value == ProxyName:
 				kind = "member"
-			case (key == "dialer-proxy" || key == "proxy") && n.Value == ProxyName:
+			case (key == "dialer-proxy" || key == "proxy" || key == "empty-fallback") && n.Value == ProxyName:
 				kind = "chain"
+			case key == "exclude-filter":
+				return nil
 			case n.Value == ProxyName || strings.Contains(n.Value, "#"+ProxyName):
 				kind = "other"
 			}
