@@ -98,3 +98,37 @@ func TestSystemProxyKeepsListenerUntilRestore(t *testing.T) {
 		t.Fatal("系统设置已恢复，本地监听仍在运行")
 	}
 }
+
+func TestMixedPortOwnershipAndRestore(t *testing.T) {
+	ctx := t.Context()
+	settings := &fakeSystemProxy{}
+	mode := app.NewProxyMode(settings, nil)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.Addr().String()
+	for _, invalid := range []string{"", "192.0.2.1:80", "127.0.0.1:0", "localhost:8080", "[::1%en0]:80"} {
+		if mode.PointAt(ctx, invalid) == nil || mode.Active() || settings.address != "" {
+			t.Fatalf("invalid endpoint accepted: %q", invalid)
+		}
+	}
+	if err := mode.PointAt(ctx, addr); err != nil || mode.Target() != addr || settings.address != addr {
+		t.Fatalf("did not use external listener: %v", err)
+	}
+	if mode.Set(ctx, true) == nil || mode.PointAt(ctx, "127.0.0.1:1") == nil {
+		t.Fatal("replaced active endpoint without restore")
+	}
+	settings.restore = errors.New("in use")
+	if !errors.Is(mode.Set(ctx, false), settings.restore) || mode.Target() != addr {
+		t.Fatal("lost ownership after restore failure")
+	}
+	settings.restore = nil
+	if err := mode.Close(ctx); err != nil || mode.Active() || settings.address != "" {
+		t.Fatalf("restore: %v", err)
+	}
+	if err := settings.Enable(ctx, addr); err != nil {
+		t.Fatalf("proxy closed someone else's listener: %v", err)
+	}
+}

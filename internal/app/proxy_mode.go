@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -22,6 +23,7 @@ type ProxyMode struct {
 	dial     network.Dial
 	peer     Mode
 	listener *network.HTTPProxy
+	address  string
 	logs     *LogStore
 	closed   bool
 }
@@ -38,6 +40,32 @@ func (m *ProxyMode) WithLogger(logs *LogStore) {
 }
 
 func (m *ProxyMode) Set(ctx context.Context, enabled bool) error {
+	return m.set(ctx, enabled, "")
+}
+
+// PointAt uses a loopback HTTP or mixed listener owned by another part of
+// nelan. Going directly to the core preserves the requesting process identity.
+// The caller keeps that listener alive until Disable has restored the journal.
+func (m *ProxyMode) PointAt(ctx context.Context, address string) error {
+	endpoint, err := netip.ParseAddrPort(address)
+	if err != nil || !endpoint.Addr().IsLoopback() || endpoint.Port() == 0 || endpoint.Addr().Zone() != "" {
+		return errors.New("系统代理只能使用本机回环地址和有效端口")
+	}
+	return m.set(ctx, true, endpoint.String())
+}
+
+// Target returns the external loopback endpoint in use, or the empty string
+// for the built-in security access proxy and for the disabled state.
+func (m *ProxyMode) Target() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.listener != nil {
+		return ""
+	}
+	return m.address
+}
+
+func (m *ProxyMode) set(ctx context.Context, enabled bool, address string) error {
 	if enabled && m.enableMu != nil {
 		m.enableMu.Lock()
 		defer m.enableMu.Unlock()
@@ -50,33 +78,40 @@ func (m *ProxyMode) Set(ctx context.Context, enabled bool) error {
 	if !enabled {
 		return m.disable(ctx)
 	}
-	if m.listener != nil {
+	if m.address != "" {
+		if address != m.address && (address != "" || m.listener == nil) {
+			return errors.New("请先还原当前系统代理，再更换代理入口")
+		}
 		return nil
 	}
 	if m.peer != nil && m.peer.Active() {
 		return errors.New("TUN 正在使用，请先关闭 TUN 再启用系统代理")
 	}
-	listener, err := network.ListenHTTPProxy(m.dial)
-	if err != nil {
-		m.logs.Addf(LogError, "启用系统代理失败：%v", err)
-		return err
+	if address == "" {
+		listener, err := network.ListenHTTPProxy(m.dial)
+		if err != nil {
+			m.logs.Addf(LogError, "启用系统代理失败：%v", err)
+			return err
+		}
+		m.listener = listener
+		address = listener.Address()
 	}
-	m.listener = listener
-	if err := m.settings.Enable(ctx, listener.Address()); err != nil {
+	m.address = address
+	if err := m.settings.Enable(ctx, address); err != nil {
 		// Keep the listener available if rollback cannot yet restore the setting.
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		m.logs.Addf(LogError, "写入系统代理设置失败：%v", err)
 		return errors.Join(err, m.disable(rollback))
 	}
-	m.logs.Addf(LogInfo, "系统代理已启用：%s", listener.Address())
+	m.logs.Addf(LogInfo, "系统代理已启用：%s", address)
 	return nil
 }
 
 func (m *ProxyMode) Active() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.listener != nil
+	return m.address != ""
 }
 
 func (m *ProxyMode) Close(ctx context.Context) error {
@@ -87,15 +122,19 @@ func (m *ProxyMode) Close(ctx context.Context) error {
 }
 
 func (m *ProxyMode) disable(ctx context.Context) error {
-	if m.listener == nil {
+	if m.address == "" {
 		return nil
 	}
 	if err := m.settings.Disable(ctx); err != nil {
 		m.logs.Addf(LogError, "还原系统代理失败：%v", err)
 		return err
 	}
-	err := m.listener.Close()
-	m.listener = nil
+	m.address = ""
+	var err error
+	if m.listener != nil {
+		err = m.listener.Close()
+		m.listener = nil
+	}
 	if err != nil {
 		m.logs.Addf(LogWarn, "关闭系统代理监听时出现错误：%v", err)
 	} else {
