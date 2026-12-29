@@ -61,7 +61,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Prepare verified Mihomo resources for each architecture
+      - name: Prepare verified Mihomo, nelan-mcp and skills for each architecture
         shell: bash
         env:
           TARGETS: ${{ matrix.platform }}
@@ -70,9 +70,9 @@ jobs:
             go run ./scripts/mihomo -bundle -os "${platform%/*}" -arch "${platform#*/}"
           done
 
-      - name: Install NSIS, for the Windows installers
+      - name: Install NSIS and 7-Zip to build and inspect Windows installers
         if: matrix.name == 'Windows'
-        run: sudo apt-get update && sudo apt-get install -y nsis
+        run: sudo apt-get update && sudo apt-get install -y nsis 7zip
 
       - name: Compile macOS tests without running them
         if: matrix.name == 'macOS'
@@ -100,6 +100,9 @@ jobs:
             test -x "$dir/nelan.app/Contents/MacOS/nelan"
             tar -czf "$dir/nelan-darwin-$arch.tar.gz" -C "$dir" nelan.app
           done
+
+      - name: Check packaged desktop resources
+        run: bash scripts/mihomo/check-packages.sh "${{ matrix.platform }}"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7

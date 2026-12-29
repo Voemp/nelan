@@ -149,7 +149,7 @@ jobs:
           go tool mygo vet ./internal/ui
           go tool mygo vet ./internal/ui/kit
 
-      - name: Prepare verified Mihomo resources for each architecture
+      - name: Prepare verified Mihomo, nelan-mcp and skills for each architecture
         shell: bash
         env:
           TARGETS: ${{ matrix.platform }}
@@ -169,7 +169,7 @@ jobs:
           # Reusable TUN grants accept only the exact hardened executable.
           # Leave an explicit Developer ID or custom signing setup in control.
           if jq -e '(.macos.signingIdentity // "") == "" and (.macos.signCommand // "") == ""' mygo.json >/dev/null; then
-            jq '.macos.signCommand = "/usr/bin/codesign --force --sign - --options runtime %1 && /usr/bin/codesign --verify --strict %1"' mygo.json > mygo.signed.json
+            jq '.macos.signCommand = "bash scripts/mihomo/sign-macos.sh %1"' mygo.json > mygo.signed.json
             mv mygo.signed.json mygo.json
           fi
 
