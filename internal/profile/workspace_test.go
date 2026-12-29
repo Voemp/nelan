@@ -430,3 +430,146 @@ func TestRestoreInvalidExternalSourceAndCheckHistoryIntegrity(t *testing.T) {
 	}
 	assertDisk(t, w, v2)
 }
+
+func TestConcurrentWriterCannotCommitOverPendingActivation(t *testing.T) {
+	w := fresh(t)
+	save(t, w, v1, Hooks{Apply: okHook})
+	p := preview(t, w, v2)
+	other := mustOpen(t, w.dir)
+	second := preview(t, other, v3)
+	entered, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.Apply(t.Context(), p, Hooks{Apply: func(ctx context.Context, raw []byte) error {
+			if string(raw) != v2 {
+				return nil
+			}
+			close(entered)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("activation stopped before callback: %v", err)
+	case <-entered:
+	}
+	if _, err := other.Apply(t.Context(), second, Hooks{}); !errors.Is(err, ErrBusy) {
+		t.Error("second writer entered during activation", err)
+	}
+	if _, err := Open(w.dir); !errors.Is(err, ErrBusy) {
+		t.Error("Open mistook ongoing activation for interrupted operation", err)
+	}
+	good, err := other.LastGood()
+	if err != nil || string(good.Raw) != v1 {
+		t.Error("pending candidate marked good before callback returned")
+	}
+	close(release)
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = other.Apply(t.Context(), second, Hooks{}); !errors.Is(err, ErrStale) {
+		t.Error("outdated preview accepted", err)
+	}
+	assertDisk(t, w, v2)
+}
+
+func TestCanceledCommitAndStorageFailureCompensate(t *testing.T) {
+	for _, stage := range []string{"before", "check", "apply", "snapshot"} {
+		t.Run(stage, func(t *testing.T) {
+			w := fresh(t)
+			save(t, w, v1, Hooks{Apply: okHook})
+			p := preview(t, w, v2)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if stage == "before" {
+				cancel()
+			}
+			var activations []string
+			_, err := w.Apply(ctx, p, Hooks{
+				Check: func(context.Context, []byte) error {
+					if stage == "check" {
+						cancel()
+					}
+					return nil
+				},
+				Apply: func(ctx context.Context, raw []byte) error {
+					activations = append(activations, versionOf(raw))
+					if string(raw) == v1 {
+						if ctx.Err() != nil {
+							t.Error("canceled recovery")
+						}
+						assertDisk(t, w, v1)
+						return nil
+					}
+					switch stage {
+					case "apply":
+						cancel()
+					case "snapshot":
+						if e := os.Mkdir(filepath.Join(w.historyDir(), p.Version+".snapshot"), 0700); e != nil {
+							t.Fatal(e)
+						}
+					}
+					return nil
+				},
+			})
+			if stage == "snapshot" {
+				if !errors.Is(err, errUnsafeFile) {
+					t.Error("snapshot failure was ignored", err)
+				}
+			} else if !errors.Is(err, context.Canceled) {
+				t.Error("cancellation ignored", err)
+			}
+			if stage == "before" || stage == "check" {
+				if len(activations) != 0 {
+					t.Error("activated canceled candidate")
+				}
+			} else if len(activations) != 2 || activations[0] != p.Version || activations[1] != p.BaseVersion {
+				t.Error("did not restore runtime")
+			}
+			assertDisk(t, mustOpen(t, w.dir), v1)
+			if history, e := w.History(); e != nil || len(history) != 0 {
+				t.Error("unsuccessful change entered history")
+			}
+			if good, e := w.LastGood(); e != nil || good.Version != p.BaseVersion {
+				t.Error("unsuccessful change marked good")
+			}
+		})
+	}
+}
+
+func TestAtomicWriteRefusedAtLastCheck(t *testing.T) {
+	w := fresh(t)
+	writeExternal(t, w.Path(), v1)
+	err := atomicWrite(w.Path(), []byte(v2), func() error {
+		writeExternal(t, w.Path(), v3)
+		return ErrStale
+	})
+	if !errors.Is(err, ErrStale) {
+		t.Fatal("late check failure ignored", err)
+	}
+	assertDisk(t, w, v3)
+	if entries, e := os.ReadDir(w.dir); e != nil || len(entries) != 1 {
+		t.Error("temporary file left after refused rename")
+	}
+}
+
+func TestDamagedHistoryNeverOverwritesActiveFile(t *testing.T) {
+	for _, data := range []string{"[", `{"LastGood":"../invalid"}`, `{"History":[{"Version":"../invalid"}]}`, `{"Pending":{"After":"../invalid"}}`} {
+		w := fresh(t)
+		save(t, w, v1, Hooks{Apply: okHook})
+		writeExternal(t, w.index(), data)
+		if _, err := Open(w.dir); !errors.Is(err, ErrHistory) {
+			t.Fatal("invalid index accepted", err)
+		}
+		if _, err := w.Apply(t.Context(), preview(t, w, v2), Hooks{}); !errors.Is(err, ErrHistory) {
+			t.Fatal("wrote through damaged index", err)
+		}
+		assertDisk(t, w, v1)
+	}
+}
