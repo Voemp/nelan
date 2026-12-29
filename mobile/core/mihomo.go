@@ -126,6 +126,17 @@ func compile(r *reviewed, previous *configuration) (result *configuration, err e
 	}
 	if d := cfg.DNS; d.Enable {
 		ip6 := d.IPv6 && cfg.General.IPv6
+		// The upstream DNS cache can retry asynchronously after cancellation.
+		// Route its direct sockets through this configuration's guarded DIRECT
+		// adapter. A stale retry must never use a later session's socket hook.
+		for _, list := range [][]dns.NameServer{d.NameServer, d.DefaultNameserver, d.ProxyServerNameserver, d.DirectNameServer} {
+			for i := range list {
+				if list[i].ProxyName != "" || list[i].ProxyAdapter != nil {
+					return nil, errYAML
+				}
+				list[i].ProxyAdapter = cfg.Proxies["DIRECT"]
+			}
+		}
 		state.resolvers = dns.NewResolver(dns.Config{
 			Main: d.NameServer, Default: d.DefaultNameserver, IPv6: ip6, IPv6Timeout: d.IPv6Timeout,
 			ProxyServer: d.ProxyServerNameserver, DirectServer: d.DirectNameServer, DirectFollowPolicy: d.DirectFollowPolicy,

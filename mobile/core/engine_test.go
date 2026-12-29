@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -384,6 +385,38 @@ rules: ["DOMAIN,echo.test,choice", "MATCH,REJECT"]
 	out := control(t, Request{Op: "snapshot"})
 	if len(out.Connections) != 1 || !slices.Equal(out.Connections[0].Chains, []string{"relay", "choice"}) || out.Rules[0].Hits != 1 {
 		t.Fatal("relay or group missing from live tunnel snapshot")
+	}
+}
+
+func TestHTTPConnectAndRecursiveMixedPortRejection(t *testing.T) {
+	target, port := echoServer(t), freePort(t)
+	startLoopback(t, loopYAML(port))
+	c, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_, err = fmt.Fprintf(c, "CONNECT echo.test:%d HTTP/1.1\r\nHost: echo.test:%d\r\n\r\n", target, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT response %v", err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	mustEcho(t, c)
+	if out := control(t, Request{Op: "snapshot"}); len(out.Connections) != 1 || out.Connections[0].Host != "echo.test" {
+		t.Fatal("CONNECT lost its target name")
+	}
+	// echo.test resolves to loopback. A dial to this very listener must be
+	// rejected before another mixed-port handshake can start.
+	if err := roundTrip(socksDial(t, port, port)); err == nil {
+		t.Fatal("accepted a recursive proxy connection")
+	}
+	if out := control(t, Request{Op: "snapshot"}); out.BlockedSockets == 0 {
+		t.Fatal("recursive dial was not blocked in the socket hook")
 	}
 }
 

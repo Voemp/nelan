@@ -158,7 +158,7 @@ func mobileDial(t *testing.T, ip *stack.Stack, network string, addr netip.AddrPo
 	return c
 }
 
-func resolveMobile(t *testing.T, ip *stack.Stack, network string) netip.Addr {
+func queryMobile(t *testing.T, ip *stack.Stack, network string) netip.Addr {
 	t.Helper()
 	c := mobileDial(t, ip, network, dnsEndpoint)
 	defer c.Close()
@@ -198,10 +198,78 @@ func resolveMobile(t *testing.T, ip *stack.Stack, network string) netip.Addr {
 		t.Fatalf("unexpected DNS response %v, %v", msg, err)
 	}
 	ip4, ok := netip.AddrFromSlice(msg.Answer[0].(*dns.A).A.To4())
-	if !ok || !netip.MustParsePrefix("198.18.0.0/16").Contains(ip4) || tunnelNetwork.Contains(ip4) {
+	if !ok {
+		t.Fatal("expected IPv4 DNS answer")
+	}
+	return ip4
+}
+
+func resolveMobile(t *testing.T, ip *stack.Stack, network string) netip.Addr {
+	t.Helper()
+	ip4 := queryMobile(t, ip, network)
+	if !netip.MustParsePrefix("198.18.0.0/16").Contains(ip4) || tunnelNetwork.Contains(ip4) {
 		t.Fatalf("unexpected fake IP %v", ip4)
 	}
 	return ip4
+}
+
+func TestProtectedLoopbackDNSAndRevokedRetry(t *testing.T) {
+	sock, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sock.Close()
+	go func() {
+		b := make([]byte, 2048)
+		for {
+			n, peer, err := sock.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			var question dns.Msg
+			if question.Unpack(b[:n]) != nil || len(question.Question) != 1 || question.Question[0].Name != "echo.test." {
+				continue
+			}
+			reply := new(dns.Msg).SetReply(&question)
+			reply.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: "echo.test.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.IPv4(127, 0, 0, 1)}}
+			data, _ := reply.Pack()
+			_, _ = sock.WriteTo(data, peer)
+		}
+	}()
+	var calls atomic.Int32
+	SetProtect(func(int) bool { calls.Add(1); return true })
+	t.Cleanup(func() { Call(Request{Op: "stop"}); SetProtect(nil) })
+	source := fmt.Sprintf(`ipv6: false
+dns:
+  enable: true
+  use-system-hosts: false
+  nameserver: ['%s']
+  default-nameserver: ['%s']
+rules: ["MATCH,REJECT"]
+`, sock.LocalAddr(), sock.LocalAddr())
+	req := Request{Op: "start", Mode: "packet", YAML: source, Revision: digest(source), Home: t.TempDir()}
+	control(t, req)
+	ip := mobileClient(t, nil)
+	if dst := queryMobile(t, ip, "udp"); !dst.IsLoopback() || calls.Load() == 0 {
+		t.Fatal("DNS query did not use the protected loopback upstream")
+	}
+	if out := control(t, Request{Op: "snapshot"}); len(out.Connections) != 0 || out.Rules[0].Hits != 0 {
+		t.Fatal("internal DNS appeared as business traffic")
+	}
+	service.Lock()
+	stale := service.active.config.DNS.NameServer[0].ProxyAdapter
+	service.Unlock()
+	if stale == nil {
+		t.Fatal("DNS lacks a session-bound adapter")
+	}
+	control(t, Request{Op: "stop"})
+	control(t, req)
+	before := calls.Load()
+	dst := sock.LocalAddr().(*net.UDPAddr).AddrPort()
+	pc, err := stale.ListenPacketContext(t.Context(), &C.Metadata{NetWork: C.UDP, Type: C.INNER, DstIP: dst.Addr(), DstPort: dst.Port()})
+	if pc != nil || err == nil || calls.Load() != before {
+		t.Fatal("a revoked DNS worker consumed a later session's socket callback")
+	}
 }
 
 func startPackets(t *testing.T) Request {
