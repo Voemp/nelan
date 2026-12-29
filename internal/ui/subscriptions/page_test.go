@@ -218,6 +218,10 @@ func TestOnboardingAndApproval(t *testing.T) {
 	f.click("返回")
 	f.wait("已跟踪 2 个节点")
 	f.screenshot("sources")
+	f.typeText("查找节点归属", "osa")
+	if !f.tt.HasExactText("Osaka") || f.tt.HasExactText("Tokyo") {
+		t.Fatal("offline provenance search mismatch")
+	}
 	f.click("编辑 常用线路")
 	f.click("移除来源")
 	f.click("取消")

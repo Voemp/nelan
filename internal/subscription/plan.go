@@ -15,6 +15,7 @@ import (
 type Link struct {
 	SourceID, Remote, Name, Alias  string
 	Endpoint, Original, Hash, Body string
+	Position                       int // One-based position in the last approved proxies sequence.
 }
 
 func endpointID(n *yaml.Node) string {

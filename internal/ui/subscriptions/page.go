@@ -53,6 +53,7 @@ type page struct {
 	dedupe        *ui.Signal[bool]
 	selected      map[string]*ui.Signal[bool]
 	compact       func() bool
+	height        func() float32
 	cancel        context.CancelFunc
 }
 
@@ -75,6 +76,7 @@ func Page(opts Options) {
 	root := ui.Column().Key("subscriptions").Style(flex, s.Gap(14), s.Overflow(s.Clip))
 	size := root.Size()
 	p.compact = func() bool { return size.Get().Width < 660 }
+	p.height = func() float32 { return size.Get().Height }
 	root.Children(func() {
 		ui.Show(func() bool { return p.problem.Get() != "" }, func() {
 			ui.Row().Style(bar, s.Background(kit.Tokens.DangerSoft), s.Padding(8, 12), s.Radius(8)).Children(func() {
@@ -309,6 +311,9 @@ func (p *page) sources(c *sub.Catalog) {
 		p.latest(c, func(fresh *sub.Catalog) { p.prepare(fresh, sources) })
 	}
 	p.header("订阅来源", nil, func() {
+		if c.Pending != nil {
+			kit.IconButton(kit.IconRefresh, "刷新批准记录", kit.WithKey("sub-refresh-approval"), kit.WithVariant(kit.ButtonGhost), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.working), kit.WithOnClick(p.load))
+		}
 		p.button("处理历史", "sub-history", kit.ButtonSecondary, func() {
 			run(p, "正在读取历史", func(context.Context) (*sub.Catalog, error) { return p.lib.Load() }, func(fresh *sub.Catalog) { p.show(screen{kind: "history", catalog: fresh}) })
 		})
@@ -350,7 +355,7 @@ func (p *page) sources(c *sub.Catalog) {
 			}))
 	})
 	ui.Divider()
-	ui.List(func() []sub.Source { return c.Sources }, func(src sub.Source) string { return src.ID }, func(src sub.Source, _ ui.ListRow) {
+	list := ui.List(func() []sub.Source { return c.Sources }, func(src sub.Source) string { return src.ID }, func(src sub.Source, _ ui.ListRow) {
 		ui.Row().Style(bar, s.Padding(10, 2)).Children(func() {
 			kit.Checkbox(selected[src.ID], "", "sub-choose-"+src.ID).Label("选择 " + src.Name)
 			ui.Show(func() bool { return !p.compact() }, func() { kit.IconTile(kit.IconServer, kit.ToneAccent, 36) })
@@ -383,7 +388,64 @@ func (p *page) sources(c *sub.Catalog) {
 			}))
 		})
 	}).Style(flex, s.Padding(0)).Key("sub-sources").Label("订阅来源列表")
+	if len(c.Links) > 0 {
+		list.Style(s.MaxHeight(func() float32 { return min(float32(len(c.Sources))*74, max(74, p.height()*.40)) }))
+		p.provenance(c, selected)
+	}
 	ui.Text("按列表顺序聚合。仅在你预览时读取来源，批准后才会写入当前配置。").Style(kit.TextCaption, s.NoShrink(true))
+}
+
+// Show the approved associations without fetching any subscription. These
+// are historical positions, deliberately distinct from live or draft state.
+func (p *page) provenance(c *sub.Catalog, selected map[string]*ui.Signal[bool]) {
+	query := ui.NewSignal("")
+	labels := make(map[string]string, len(c.Sources))
+	for _, src := range c.Sources {
+		labels[src.ID] = src.Name
+	}
+	filtered := ui.NewMemoFunc(func() []sub.Link {
+		check := map[string]bool{}
+		for id, sig := range selected {
+			if sig.Get() {
+				check[id] = true
+			}
+		}
+		q := strings.ToLower(strings.TrimSpace(query.Get()))
+		var out []sub.Link
+		for _, link := range c.Links {
+			if len(check) != 0 && !check[link.SourceID] {
+				continue
+			}
+			if q != "" && !strings.Contains(strings.ToLower(display(link.Name)+" "+display(link.Remote)+" "+labels[link.SourceID]), q) {
+				continue
+			}
+			out = append(out, link)
+		}
+		return out
+	}, nil)
+	ui.Divider()
+	ui.Row().Style(bar).Children(func() {
+		ui.Text("上次批准的节点").Style(kit.TextSection, line)
+		ui.Text(func() string { return fmt.Sprintf("%d / %d", len(filtered.Get()), len(c.Links)) }).Style(kit.TextCaption, line)
+		kit.TextField(query, kit.WithKey("sub-origin-filter"), kit.WithInputSize(kit.SizeSM), kit.WithAriaLabel("查找节点归属"), kit.WithPlaceholder("按名称、原名或来源查找"), kit.WithLeadingIcon(kit.IconSearch), kit.WithStyle(fill))
+	})
+	ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
+		ui.Text("所选来源中没有匹配的节点。").Style(kit.TextMuted)
+	})
+	ui.List(filtered, func(link sub.Link) string { return link.SourceID + "\x00" + link.Name }, func(link sub.Link, _ ui.ListRow) {
+		ui.Row().Style(bar, s.Height(34), s.PaddingX(4)).Children(func() {
+			pos := "—"
+			if link.Position > 0 {
+				pos = fmt.Sprint(link.Position)
+			}
+			ui.Text(pos).Style(kit.TextCaption, s.Width(38), s.FontFeatures("tnum"))
+			ui.Text(display(link.Name)).Style(kit.TextBody, fill, line)
+			if link.Name != link.Remote {
+				ui.Text("原名 "+display(link.Remote)).Style(kit.TextCaption, fill, line)
+			}
+			ui.Text(labels[link.SourceID]).Style(kit.TextMuted, s.MaxWidth(148), line)
+		})
+	}).RowHeight(34).Style(flex, s.Padding(0)).Key("sub-origins").Label("已批准的节点归属")
 }
 
 func summary(c *sub.Catalog, src sub.Source) string {

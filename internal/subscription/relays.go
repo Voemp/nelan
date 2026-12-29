@@ -48,7 +48,13 @@ func (m *merger) bindRelays() error {
 // report them as manual edits, nor claim unrelated user edits as ours.
 func (m *merger) finalizeLinks(orig *yaml.Node) {
 	before, _ := definitions(orig)
+	positions := map[string]int{}
+	nodes, _ := sequenceField(m.root, "proxies")
+	for i, n := range nodes {
+		positions[field(n, "name")] = i + 1
+	}
 	for i, link := range m.result.Links {
+		m.result.Links[i].Position = positions[link.Name]
 		n := m.byName[link.Name]
 		if n == nil {
 			continue
@@ -59,6 +65,7 @@ func (m *merger) finalizeLinks(orig *yaml.Node) {
 		m.result.Links[i].Hash = fingerprint(n, false)
 		m.result.Links[i].Body = fingerprint(n, true)
 	}
+	slices.SortStableFunc(m.result.Links, func(a, b Link) int { return a.Position - b.Position })
 	m.result.Changes = slices.DeleteFunc(m.result.Changes, func(c Change) bool {
 		return c.Kind == "修改" && c.Name == c.Previous && c.From == c.To && equal(before[c.Name], m.byName[c.Name])
 	})
