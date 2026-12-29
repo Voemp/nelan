@@ -17,9 +17,15 @@ typedef int (*NelanProtect)(int fd);
 void NelanSetProtect(NelanProtect callback);
 
 /* Packet mode only. One raw IPv4 datagram per call, no address family prefix.
- * Return byte count, 0 for a read timeout or a negative value on error.
- * Use a buffer of at least 1400 bytes and read off the main queue. */
+ * Write returns length when submitted to the stack, 0 for a policy drop
+ * (unsupported protocol, reserved destination or paused ingress), -1 when
+ * stopped, -2 for invalid arguments, malformed framing or a source other
+ * than 198.18.0.1. A policy drop does not end the packetFlow read loop. */
 int NelanWritePacket(const uint8_t *packet, int length);
+
+/* Read returns the packet length, 0 on timeout, -1 when stopped and -2 for
+ * invalid arguments. Use capacity >= 1400, timeoutMS in 0..60000 (0 polls).
+ * Read off the main queue. Stop wakes blocked readers. */
 int NelanReadPacket(uint8_t *packet, int capacity, int timeoutMS);
 
 #ifdef __cplusplus
