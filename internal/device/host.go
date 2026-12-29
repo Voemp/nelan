@@ -140,16 +140,24 @@ func (s *Service) handle(live *session, client net.Conn) {
 			reject(client, ErrUnavailable)
 			return
 		}
-		dial := s.opts.DialContext
+		var target net.Conn
 		if protected {
 			if !s.secureReady() {
 				reject(client, ErrProtected)
 				return
 			}
-			dial = s.opts.DialProtected
+			if s.opts.DialPeer != nil {
+				target, err = s.opts.DialPeer(handshake, f.peer, "tcp", addr)
+			} else {
+				target, err = s.opts.DialProtected(handshake, "tcp", addr)
+			}
+		} else {
+			target, err = s.opts.DialContext(handshake, "tcp", addr)
 		}
-		target, err := dial(handshake, "tcp", addr)
 		if err != nil || target == nil {
+			if target != nil {
+				_ = target.Close()
+			}
 			if protected {
 				reject(client, ErrProtected)
 			} else {

@@ -80,6 +80,52 @@ func TestLoopbackSOCKSUsesHostPolicyAndRevokesLiveAccess(t *testing.T) {
 	}
 }
 
+func TestProtectedDialBindsAuthenticatedPeerWithoutFallback(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "peer only"
+		if legacy {
+			name = "peer takes precedence"
+		}
+		t.Run(name, func(t *testing.T) {
+			n, h := newLoopNet(), newEcho(t)
+			dial := h.DialProtected
+			h.DialProtected = nil
+			if legacy {
+				h.DialProtected = func(context.Context, string, string) (net.Conn, error) {
+					t.Error("protected request fell back to the legacy dialer")
+					return nil, ErrProtected
+				}
+			}
+			h.DialPeer = func(ctx context.Context, id, network, address string) (net.Conn, error) {
+				if id != "B" || network != "tcp" || address != "protected.test:443" {
+					return nil, errors.New("private provider rejection")
+				}
+				return dial(ctx, network, address)
+			}
+			a := n.start(t, "A", h.Options)
+			must(t, a.SetSharing(true))
+			b, c := n.start(t, "B", Options{}), n.start(t, "C", Options{})
+			for _, terminal := range []*Service{b, c} {
+				must(t, a.SetPermissions(terminal.Snapshot().Self.ID, Permissions{Exit: true, Secure: true}))
+				must(t, terminal.UseRemote(t.Context(), "A", acceptSwitch))
+				if !terminal.Snapshot().Exit.SecureReady {
+					t.Fatal("peer-aware provider was not advertised")
+				}
+			}
+			conn, err := b.DialContext(t.Context(), "tcp", "PrOtEcTeD.test.:443")
+			must(t, err)
+			defer conn.Close()
+			transferred(t, conn)
+			if _, err := c.DialContext(t.Context(), "tcp", "protected.test:443"); err != ErrProtected {
+				t.Fatalf("other terminal obtained access or a private error: %v", err)
+			}
+			must(t, a.SetPermissions("B", Permissions{Exit: true}))
+			expectClosed(t, conn)
+			h.expect(t, nil, []string{"protected.test:443"})
+		})
+	}
+}
+
 func TestSeparateReadOnlyExportsAndPersistentScope(t *testing.T) {
 	n := newLoopNet()
 	var cfg, diag atomic.Int32

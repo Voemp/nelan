@@ -37,8 +37,11 @@ type Options struct {
 	Ready       func(context.Context) bool
 	IsProtected func(address string) bool
 
-	// DialProtected must recheck current resource availability. Call
-	// InvalidateAccess when the provider's approved resources change.
+	// DialPeer receives the authenticated terminal ID for protected targets.
+	// DialProtected is used only when DialPeer is absent, never on failure.
+	// Both must recheck availability. Call InvalidateAccess when the
+	// provider's approved resources change.
+	DialPeer      func(ctx context.Context, peerID, network, address string) (net.Conn, error)
 	DialProtected network.Dial
 	SecureReady   func() bool
 
@@ -297,7 +300,7 @@ func (s *Service) hostReady(ctx context.Context) bool {
 }
 
 func (s *Service) secureReady() bool {
-	return s.opts.DialProtected != nil && s.opts.SecureReady != nil && s.opts.SecureReady()
+	return (s.opts.DialPeer != nil || s.opts.DialProtected != nil) && s.opts.SecureReady != nil && s.opts.SecureReady()
 }
 
 // Check refreshes the local network and, when already in terminal mode,
