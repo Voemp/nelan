@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -12,12 +13,21 @@ import (
 )
 
 type socketGuard struct {
-	port    int
-	blocked *atomic.Uint64
-	protect func(int) bool
+	callbacks sync.RWMutex
+	port      int
+	blocked   *atomic.Uint64
+	protect   func(int) bool
 }
 
 var egress atomic.Pointer[socketGuard]
+
+func (g *socketGuard) revoke() {
+	// The native service can release its JNI reference after stop returns.
+	// Join even callbacks issued by background DNS or health check jobs.
+	egress.CompareAndSwap(g, nil)
+	g.callbacks.Lock()
+	g.callbacks.Unlock()
+}
 
 func init() {
 	// The upstream variable itself is not atomic. Keep the hook installed
@@ -39,6 +49,11 @@ func protectSocket(_ string, address string, c syscall.RawConn) error {
 		}
 	}
 	if g.protect != nil {
+		g.callbacks.RLock()
+		defer g.callbacks.RUnlock()
+		if egress.Load() != g {
+			return deny()
+		}
 		protected := false
 		if err := c.Control(func(fd uintptr) { protected = g.protect(int(fd)) }); err != nil || !protected {
 			return deny()

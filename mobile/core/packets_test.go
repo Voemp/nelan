@@ -311,3 +311,32 @@ func TestNoImplicitTunnelOrPlatformFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceEOFRevokesSessionAndAllowsRecovery(t *testing.T) {
+	req := startPackets(t)
+	dev, kernel := net.Pipe()
+	service.Lock()
+	s := service.active
+	s.packets.device = dev
+	revoked := make(chan struct{})
+	s.packets.pump(func() {
+		defer close(revoked)
+		s.deviceFailed()
+	})
+	service.Unlock()
+	_ = kernel.Close()
+	select {
+	case <-revoked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("device EOF did not stop the core")
+	}
+	if out := Call(Request{Op: "snapshot"}); out.OK || out.Running || out.Error == "" || egress.Load() != nil {
+		t.Fatal("lost device was reported as a running tunnel")
+	}
+	req.Op = "recover"
+	control(t, req)
+	s.deviceFailed() // A stale error must never stop the new session.
+	if !control(t, Request{Op: "snapshot"}).Running {
+		t.Fatal("stale EOF revoked the new session")
+	}
+}

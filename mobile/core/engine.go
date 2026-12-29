@@ -229,7 +229,7 @@ func (s *session) pause() {
 	if s.packets != nil {
 		s.packets.gate.Store(nil)
 	}
-	egress.Store(nil)
+	s.guard.revoke()
 	tunnel.OnSuspend()
 	if s.mixed != nil {
 		s.mixed.gate.Store(nil)

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -291,4 +292,54 @@ func TestSelectionConcurrentWithTraffic(t *testing.T) {
 		_ = c.Close()
 	}
 	wg.Wait()
+}
+
+func TestStopJoinsNativeSocketCallbacks(t *testing.T) {
+	l := listener(t)
+	raw, err := l.(*net.TCPListener).SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	SetProtect(func(int) bool {
+		close(entered)
+		<-release
+		return true
+	})
+	startLoopback(t, loopYAML(freePort(t)))
+	defer resume()
+	// A background worker can be in a callback without owning an inbound
+	// connection. It must still be joined before the service releases JNI.
+	dialed := make(chan error, 1)
+	go func() { dialed <- protectSocket("tcp", l.Addr().String(), raw) }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("callback not invoked")
+	}
+	done := make(chan Response, 1)
+	go func() { done <- Call(Request{Op: "stop"}) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for egress.Load() != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("socket guard was not revoked")
+		}
+		runtime.Gosched()
+	}
+	select {
+	case <-done:
+		t.Fatal("stop returned while the JNI callback was still running")
+	default:
+	}
+	resume()
+	if err := <-dialed; err == nil {
+		t.Fatal("socket allowed after revocation")
+	}
+	if out := <-done; !out.OK || out.Running {
+		t.Fatal("stop failed")
+	}
+	if err := protectSocket("tcp", l.Addr().String(), raw); err == nil {
+		t.Fatal("post-stop dial accepted")
+	}
 }

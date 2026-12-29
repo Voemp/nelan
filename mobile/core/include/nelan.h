@@ -12,7 +12,8 @@ char *NelanCall(const char *request);
 void NelanFree(char *response);
 
 /* Android only. Keep this function valid until stop returns, then clear it.
- * It runs on Go worker threads. Return 1 only if VpnService.protect succeeded. */
+ * It runs synchronously on Go worker threads. Never call NelanCall or
+ * NelanSetProtect from it. Return 1 only if VpnService.protect succeeded. */
 typedef int (*NelanProtect)(int fd);
 void NelanSetProtect(NelanProtect callback);
 
