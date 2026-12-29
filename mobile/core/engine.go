@@ -217,6 +217,7 @@ func (s *session) resume() {
 	s.gate = newIngress()
 	s.config.activate()
 	egress.Store(s.guard)
+	s.config.dials.Store(s.gate)
 	if s.packets != nil {
 		s.packets.gate.Store(s.gate)
 	}
@@ -229,6 +230,7 @@ func (s *session) pause() {
 	if s.packets != nil {
 		s.packets.gate.Store(nil)
 	}
+	s.config.dials.Store(nil)
 	s.guard.revoke()
 	tunnel.OnSuspend()
 	if s.mixed != nil {

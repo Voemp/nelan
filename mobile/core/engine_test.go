@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"runtime"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/transport/socks5"
 	"github.com/metacubex/mihomo/tunnel"
 	"github.com/metacubex/mihomo/tunnel/statistic"
 	"golang.org/x/net/proxy"
@@ -342,4 +345,90 @@ func TestStopJoinsNativeSocketCallbacks(t *testing.T) {
 	if err := protectSocket("tcp", l.Addr().String(), raw); err == nil {
 		t.Fatal("post-stop dial accepted")
 	}
+}
+
+func TestSOCKSOutboundPreservesDomainAndProtectsSocket(t *testing.T) {
+	relay := listener(t)
+	target := make(chan string, 1)
+	go func() {
+		c, err := relay.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		dst, cmd, _, err := socks5.ServerHandshake(c, nil)
+		if err != nil || cmd != socks5.CmdConnect {
+			return
+		}
+		target <- dst.String()
+		_, _ = io.Copy(c, c)
+	}()
+	var protected atomic.Int32
+	SetProtect(func(int) bool { protected.Add(1); return true })
+	port := freePort(t)
+	source := fmt.Sprintf(`mixed-port: %d
+ipv6: false
+dns: {enable: true, nameserver: [rcode://refused]}
+proxies:
+  - {name: relay, type: socks5, server: 127.0.0.1, port: %d}
+proxy-groups:
+  - {name: choice, type: select, proxies: [relay, REJECT]}
+rules: ["DOMAIN,echo.test,choice", "MATCH,REJECT"]
+`, port, relay.Addr().(*net.TCPAddr).Port)
+	startLoopback(t, source)
+	mustEcho(t, socksDial(t, port, 32123))
+	if dst := <-target; dst != "echo.test:32123" || protected.Load() != 1 {
+		t.Fatalf("relay target=%q protected=%d", dst, protected.Load())
+	}
+	out := control(t, Request{Op: "snapshot"})
+	if len(out.Connections) != 1 || !slices.Equal(out.Connections[0].Chains, []string{"relay", "choice"}) || out.Rules[0].Hits != 1 {
+		t.Fatal("relay or group missing from live tunnel snapshot")
+	}
+}
+
+func autoYAML(port int, url string) string {
+	return fmt.Sprintf(`mixed-port: %d
+ipv6: false
+hosts: {echo.test: 127.0.0.1}
+proxy-groups:
+  - {name: auto, type: fallback, url: '%s', interval: 60, proxies: [REJECT, DIRECT]}
+rules: ["DOMAIN,echo.test,auto", "MATCH,REJECT"]
+`, port, url)
+}
+
+func TestRealFallbackGroupHealth(t *testing.T) {
+	var probes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "HEAD" {
+			probes.Add(1)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	target, port := echoServer(t), freePort(t)
+	source := autoYAML(port, srv.URL)
+	control(t, Request{Op: "review", YAML: source})
+	if probes.Load() != 0 {
+		t.Fatal("review dialed health URL")
+	}
+	startLoopback(t, source)
+	awaitSnapshot(t, func(out Response) bool {
+		return probes.Load() > 0 && out.Groups[0].Now == "DIRECT"
+	})
+	mustEcho(t, socksDial(t, port, target))
+	out := Call(Request{Op: "select", Group: "auto", Node: "REJECT"})
+	if out.OK || out.Groups[0].Now != "DIRECT" || out.Rules[0].Hits != 1 || len(out.Connections) != 1 ||
+		!slices.Equal(out.Connections[0].Chains, []string{"DIRECT", "auto"}) {
+		t.Fatal("automatic fallback was overridden or did not use a live node")
+	}
+}
+
+func TestImmediateStopWithPendingHealthCheck(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	startLoopback(t, autoYAML(freePort(t), srv.URL))
+	control(t, Request{Op: "stop"})
 }

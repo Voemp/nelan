@@ -56,6 +56,7 @@ type configuration struct {
 	*config.Config
 	preview Response
 	choices map[string]*selector
+	dials   atomic.Pointer[ingress]
 }
 
 // Call only after all old ingress has quiesced. Upstream parses its own raw
@@ -109,6 +110,15 @@ func compile(r *reviewed) (result *configuration, err error) {
 			// *adapter.Proxy. Replace its adapter before anything can dial.
 			proxy.ProxyAdapter = s
 			state.choices[g.Name] = s
+		}
+	}
+	for _, p := range cfg.Proxies {
+		proxy, ok := p.(*adapter.Proxy)
+		if !ok {
+			return nil, errYAML
+		}
+		if _, group := proxy.Adapter().(outboundgroup.ProxyGroup); !group {
+			proxy.ProxyAdapter = &guardedAdapter{proxy.Adapter(), &state.dials}
 		}
 	}
 	return state, nil
