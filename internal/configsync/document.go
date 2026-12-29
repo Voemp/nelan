@@ -109,6 +109,35 @@ func value(n *yaml.Node, name string) string {
 	return ""
 }
 
+func payloadFor(raw []byte, module string, replacing bool) ([]byte, error) {
+	root, err := parse(raw)
+	if err != nil || module == "" {
+		return raw, err
+	}
+	name, group, one := strings.Cut(module, "/")
+	v := field(root, name)
+	if v == nil || one && (name != "proxy-groups" || group == "") {
+		return nil, errors.New("文件中没有指定模块，请核对上传范围或另选文件")
+	}
+	if replacing && (len(root.Content) != 2 || one && len(v.Content) != 1) {
+		return nil, errors.New("远端文件还包含其他模块或策略组，请为分段备份选择独立文件")
+	}
+	if one {
+		var selected []*yaml.Node
+		for _, item := range v.Content {
+			if value(item, "name") == group {
+				selected = append(selected, item)
+			}
+		}
+		if len(selected) != 1 {
+			return nil, errors.New("指定策略组缺失或重名，无法单独上传")
+		}
+		v = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: selected}
+	}
+	k := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}
+	return encode(&yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{k, v}})
+}
+
 func encode(n *yaml.Node) ([]byte, error) {
 	var buf bytes.Buffer
 	e := yaml.NewEncoder(&buf)

@@ -206,6 +206,10 @@ func (g GitHub) Pull(ctx context.Context, r Repository) (Remote, error) {
 	if err != nil {
 		return Remote{}, err
 	}
+	return g.decodeFile(ctx, a, f)
+}
+
+func (g GitHub) decodeFile(ctx context.Context, a *request, f fileInfo) (Remote, error) {
 	if f.Encoding == "none" {
 		var blob fileInfo
 		if err := a.do(ctx, "/git/blobs/"+f.SHA, nil, &blob); err != nil {
@@ -222,7 +226,7 @@ func (g GitHub) Pull(ctx context.Context, r Repository) (Remote, error) {
 	}
 	encrypted := bytes.HasPrefix(raw, []byte(header))
 	if encrypted {
-		key, err := g.read(g.key("backup", r.Source(), ""))
+		key, err := g.read(g.key("backup", a.repo.Source(), ""))
 		if err != nil {
 			return Remote{}, err
 		}
@@ -244,6 +248,8 @@ type Upload struct {
 	target                      Repository
 	id                          int64
 	sha                         string
+	module                      string
+	size                        int
 	rawHash, tokenHash, keyHash [32]byte
 	encrypted                   bool
 	used                        atomic.Bool
@@ -252,10 +258,19 @@ type Upload struct {
 func (u *Upload) CreatesFile() bool  { return u.sha == "" }
 func (u *Upload) Encrypted() bool    { return u.encrypted }
 func (u *Upload) Target() Repository { return u.target }
+func (u *Upload) Module() string     { return u.module }
+func (u *Upload) Size() int          { return u.size }
 
 // PrepareUpload checks scope and snapshots the remote revision with GETs only.
 func (g GitHub) PrepareUpload(ctx context.Context, r Repository, raw []byte, encrypted bool) (*Upload, error) {
-	if _, err := parse(raw); err != nil {
+	return g.PrepareScopedUpload(ctx, r, raw, "", encrypted)
+}
+
+// PrepareScopedUpload publishes a module as a standalone YAML file. Refuse to
+// replace a mixed remote file with a fragment, even if its SHA still matches.
+func (g GitHub) PrepareScopedUpload(ctx context.Context, r Repository, current []byte, module string, encrypted bool) (*Upload, error) {
+	raw, err := payloadFor(current, module, false)
+	if err != nil {
 		return nil, err
 	}
 	a, err := g.authorize(r)
@@ -280,8 +295,17 @@ func (g GitHub) PrepareUpload(ctx context.Context, r Repository, raw []byte, enc
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	return &Upload{client: g, target: r, id: id, sha: f.SHA, encrypted: encrypted,
-		rawHash: sha256.Sum256(raw), tokenHash: sha256.Sum256(a.token), keyHash: sha256.Sum256(key)}, nil
+	if module != "" && f.SHA != "" {
+		existing, err := g.decodeFile(ctx, a, f)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := payloadFor(existing.Raw, module, true); err != nil {
+			return nil, err
+		}
+	}
+	return &Upload{client: g, target: r, id: id, sha: f.SHA, encrypted: encrypted, size: len(raw), module: module,
+		rawHash: sha256.Sum256(current), tokenHash: sha256.Sum256(a.token), keyHash: sha256.Sum256(key)}, nil
 }
 
 // Approve is the only operation that issues a PUT. A stale, failed or consumed
@@ -304,13 +328,16 @@ func (u *Upload) Approve(ctx context.Context, current []byte) error {
 	if sha256.Sum256(key) != u.keyHash {
 		return ErrChanged
 	}
-	payload := current
+	payload, err := payloadFor(current, u.module, false)
+	if err != nil {
+		return err
+	}
 	if u.encrypted {
 		c, err := backupCipher(key)
 		if err != nil {
 			return err
 		}
-		payload = c.Seal([]byte(header), nil, current, []byte(header))
+		payload = c.Seal([]byte(header), nil, payload, []byte(header))
 	}
 	id, err := a.private(ctx)
 	if err != nil {

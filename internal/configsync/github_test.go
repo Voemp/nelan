@@ -259,6 +259,34 @@ func TestPortableEncryptedBackup(t *testing.T) {
 	}
 }
 
+func TestScopedUploadIsStandaloneAndProtectsOtherModules(t *testing.T) {
+	m := &mockRepo{file: content}
+	g := loopback(t, m.handler(t))
+	ctx := t.Context()
+	if _, err := g.PrepareScopedUpload(ctx, target, content, "rules", false); err == nil || m.writes != 0 {
+		t.Fatal("would replace remote nodes with a rule fragment")
+	}
+	m.file = []byte("rules: []\n")
+	a, err := g.PrepareScopedUpload(ctx, target, content, "rules", false)
+	if err != nil || a.Module() != "rules" {
+		t.Fatalf("prepare: %v", err)
+	}
+	if err := a.Approve(ctx, content); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.file) != a.Size() || bytes.Contains(m.file, []byte("superprivate")) || !bytes.Contains(m.file, []byte("MATCH,One")) {
+		t.Fatal("scoped upload leaked unrelated nodes")
+	}
+	groups := []byte("proxy-groups: [{name: A, proxies: [One]}, {name: B, proxies: [Two]}]\n")
+	got, err := payloadFor(groups, GroupModule("B"), false)
+	if err != nil || bytes.Contains(got, []byte("One")) || !bytes.Contains(got, []byte("Two")) {
+		t.Fatalf("wrong group: %s %v", got, err)
+	}
+	if _, err := payloadFor(groups, GroupModule("B"), true); err == nil {
+		t.Fatal("would remove another group")
+	}
+}
+
 func TestRefusePublicRepoRedirectAndStaleApproval(t *testing.T) {
 	m := &mockRepo{public: true}
 	ctx := t.Context()
