@@ -171,6 +171,12 @@ func TestExpiryAndRevocationOfIncompleteCall(t *testing.T) {
 	if callDesktop(key, request{Name: InspectConnection}).Outcome != denied || c.Credential() != "" || len(c.State().Shared) > 0 {
 		t.Fatal("expired grant accessible before timer")
 	}
+	if _, err := os.Stat(filepath.Dir(socketPath(key))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expired endpoint remained open", err)
+	}
+	if err := c.Authorize(p, []string{InspectConnection}); err != nil || c.Credential() == key {
+		t.Fatal("expired grant blocked a new session", err)
+	}
 }
 
 func TestBoundedAuditDuringConcurrentUse(t *testing.T) {

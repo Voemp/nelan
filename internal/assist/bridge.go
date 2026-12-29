@@ -66,7 +66,9 @@ func listen(p Preview) (*grant, error) {
 		os.Remove(dir)
 		return nil, err
 	}
-	return &grant{key: key, preview: p, listener: l, expires: time.Now().Add(GrantTTL)}, nil
+	// Use wall time for the visible deadline, even where the monotonic
+	// clock stops while a laptop sleeps. The independent timer is a backstop.
+	return &grant{key: key, preview: p, listener: l, expires: time.Now().Add(GrantTTL).Round(0)}, nil
 }
 
 // Authenticate both directions. Each reader supplies a new random challenge,

@@ -31,7 +31,7 @@
 
 ## 三份独立 Skill
 
-将需要的目录作为独立 Skill 提供给支持 `SKILL.md` 的宿主。只需连接本机 MCP，不需要把任何凭据写进 Skill。文件里的 JSONL 是按需逐次调用的参数，不是批量请求。
+将需要的目录作为独立 Skill 提供给支持 `SKILL.md` 的宿主。只需连接本机 MCP，不需要把任何凭据写进 Skill。文件里的 JSONL 每行对应一次调用的参数，使用时按需逐条发送。
 
 - [为什么走这条路](../skills/nelan-explain-route/SKILL.md)核对历史命中、当前推演和用户预期。
 - [为什么连不上](../skills/nelan-diagnose-connection/SKILL.md)区分已知事件、可能原因和缺失证据。

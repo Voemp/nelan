@@ -52,7 +52,7 @@ func (c *Controller) State() State {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state := State{Calls: slices.Clone(c.calls)}
-	if g := c.active; g != nil && time.Now().Before(g.expires) {
+	if g := c.liveLocked(); g != nil {
 		state.ExpiresAt, state.Shared = g.expires, g.preview.Sections()
 	}
 	return state
@@ -63,7 +63,7 @@ func (c *Controller) State() State {
 func (c *Controller) Credential() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if g := c.active; g != nil && time.Now().Before(g.expires) {
+	if g := c.liveLocked(); g != nil {
 		return g.key
 	}
 	return ""
@@ -85,7 +85,7 @@ func (c *Controller) Authorize(p Preview, selected []string) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.active != nil {
+	if c.liveLocked() != nil {
 		return errors.New("请先撤销已有授权")
 	}
 	g, err := listen(shared)
@@ -107,10 +107,21 @@ func (c *Controller) Revoke() {
 func (c *Controller) stop(expected *grant) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	g := c.active
-	if g == nil || (expected != nil && g != expected) {
-		return
+	if g := c.active; g != nil && (expected == nil || g == expected) {
+		c.stopLocked(g)
 	}
+}
+
+// A desktop can resume after the displayed deadline before its timer fires.
+// Close stale listeners on use so they neither serve data nor block a new grant.
+func (c *Controller) liveLocked() *grant {
+	if g := c.active; g != nil && !time.Now().Before(g.expires) {
+		c.stopLocked(g)
+	}
+	return c.active
+}
+
+func (c *Controller) stopLocked(g *grant) {
 	c.active = nil
 	g.timer.Stop()
 	if g.peer != nil {
@@ -149,8 +160,7 @@ func (c *Controller) serve(g *grant) {
 func (c *Controller) dispatch(g *grant, req request) reply {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := time.Now()
-	if c.active != g || !now.Before(g.expires) {
+	if c.liveLocked() != g {
 		return reply{Outcome: denied}
 	}
 	t, known := findTool(req.Name)
@@ -162,8 +172,8 @@ func (c *Controller) dispatch(g *grant, req request) reply {
 		data := g.preview.results[t.name]
 		if req.Guard != "" {
 			var fields map[string]json.RawMessage
-			var allowed string
-			if json.Unmarshal([]byte(data), &fields) != nil || json.Unmarshal(fields[t.guard], &allowed) != nil || req.Guard != allowed {
+			var expected string
+			if json.Unmarshal([]byte(data), &fields) != nil || json.Unmarshal(fields[t.guard], &expected) != nil || req.Guard != expected {
 				result.Outcome = mismatch
 				break
 			}
@@ -177,6 +187,6 @@ func (c *Controller) dispatch(g *grant, req request) reply {
 	if len(c.calls) == maxCalls {
 		c.calls = slices.Delete(c.calls, 0, 1)
 	}
-	c.calls = append(c.calls, Call{c.sequence, now, t.name, result.Outcome})
+	c.calls = append(c.calls, Call{c.sequence, time.Now(), t.name, result.Outcome})
 	return result
 }
