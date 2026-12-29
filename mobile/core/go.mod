@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/metacubex/mihomo v1.19.36
+	golang.org/x/net v0.65.0
 	nelan v0.0.0
 )
 
@@ -132,7 +133,6 @@ require (
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001 // indirect
-	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/term v0.49.0 // indirect

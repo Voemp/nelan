@@ -1,0 +1,294 @@
+package core
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/tunnel"
+	"github.com/metacubex/mihomo/tunnel/statistic"
+	"golang.org/x/net/proxy"
+)
+
+// Even a configuration regression must not cause a test to dial an external
+// service. UDP listeners have wildcard bind addresses and an ephemeral port.
+func TestMain(m *testing.M) {
+	dialer.DefaultSocketHook = func(network, address string, c syscall.RawConn) error {
+		host, port, _ := net.SplitHostPort(address)
+		ip, _ := netip.ParseAddr(host)
+		if !ip.IsLoopback() && !(strings.HasPrefix(network, "udp") && (port == "0" || address == "")) {
+			return errors.New("non-loopback dial refused in test")
+		}
+		return protectSocket(network, address, c)
+	}
+	os.Exit(m.Run())
+}
+
+func control(t *testing.T, req Request) Response {
+	t.Helper()
+	out := Call(req)
+	if !out.OK {
+		t.Fatalf("%s: %s", req.Op, out.Error)
+	}
+	return out
+}
+
+func startLoopback(t *testing.T, source string) string {
+	t.Helper()
+	home := t.TempDir()
+	p := control(t, Request{Op: "review", YAML: source})
+	out := control(t, Request{Op: "start", Mode: "loopback", YAML: source, Home: home, Revision: p.Revision})
+	t.Cleanup(func() { Call(Request{Op: "stop"}); SetProtect(nil) })
+	if !out.Running || out.Revision != p.Revision || tunnel.Status() != tunnel.Running {
+		t.Fatal("not running")
+	}
+	return home
+}
+
+func listener(t *testing.T) net.Listener {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return l
+}
+func freePort(t *testing.T) int {
+	l := listener(t)
+	p := l.Addr().(*net.TCPAddr).Port
+	_ = l.Close()
+	return p
+}
+func echoServer(t *testing.T) int {
+	l := listener(t)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func loopYAML(port int) string {
+	return fmt.Sprintf(`# Keep order, including the nested reference
+mixed-port: %d
+mode: rule
+ipv6: false
+hosts: {echo.test: 127.0.0.1}
+proxy-groups:
+  - {name: Path, type: select, proxies: [Choice, REJECT]}
+  - {name: Choice, type: select, proxies: [DIRECT, REJECT]}
+rules:
+  - DOMAIN,echo.test,Path
+  - MATCH,REJECT
+`, port)
+}
+
+func socksDial(t *testing.T, port, target int) net.Conn {
+	t.Helper()
+	d, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), nil, &net.Dialer{Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := d.Dial("tcp", fmt.Sprintf("echo.test:%d", target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+func roundTrip(c net.Conn) error {
+	sent := []byte("nelan-loopback")
+	if _, err := c.Write(sent); err != nil {
+		return err
+	}
+	got := make([]byte, len(sent))
+	if _, err := io.ReadFull(c, got); err != nil {
+		return err
+	}
+	if !bytes.Equal(sent, got) {
+		return errors.New("payload mismatch")
+	}
+	return nil
+}
+func mustEcho(t *testing.T, c net.Conn) {
+	t.Helper()
+	if err := roundTrip(c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An echo may reach the client just before the upstream relay publishes
+// its accounting callback. Wait for evidence, never synthesize the counts.
+func awaitSnapshot(t *testing.T, ready func(Response) bool) Response {
+	t.Helper()
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(3 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		out := control(t, Request{Op: "snapshot"})
+		if ready(out) {
+			return out
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("missing tracker evidence, connections=%d up=%d down=%d", len(out.Connections), out.UploadTotal, out.DownloadTotal)
+		case <-tick.C:
+		}
+	}
+}
+
+func TestRealMihomoSelectionAndTracker(t *testing.T) {
+	target, port := echoServer(t), freePort(t)
+	source := loopYAML(port)
+	home := startLoopback(t, source)
+	c := socksDial(t, port, target)
+	mustEcho(t, c)
+	out := awaitSnapshot(t, func(out Response) bool {
+		return len(out.Connections) == 1 && out.Connections[0].Upload > 0 && out.Connections[0].Download > 0
+	})
+	conn := out.Connections[0]
+	if conn.ID == "" || conn.Host != "echo.test" || int(conn.DestinationPort) != target || conn.Rule != "Domain" || conn.RulePayload != "echo.test" ||
+		conn.Revision != digest(source) || conn.Upload == 0 || conn.Download == 0 ||
+		!slices.Equal(conn.Chains, []string{"DIRECT", "Choice", "Path"}) {
+		t.Fatalf("unexpected projection %+v", conn)
+	}
+	if out.Rules[0].Hits != 1 || out.Rules[1].Hits != 0 || out.UploadTotal == 0 || out.DownloadTotal == 0 {
+		t.Fatal("missing live match/byte counters")
+	}
+	out = control(t, Request{Op: "select", Group: "Choice", Node: "REJECT", Base: digest(source)})
+	if out.Groups[1].Now != "REJECT" || out.Revision != digest(source) || out.Connections[0].ID != conn.ID {
+		t.Fatal("select changed YAML or old tracker")
+	}
+	mustEcho(t, c)
+	rejected := socksDial(t, port, target)
+	if err := roundTrip(rejected); err == nil {
+		t.Fatal("new stream used old selection")
+	}
+	if out := Call(Request{Op: "select", Group: "Choice", Node: "unknown"}); out.OK || out.Groups[1].Now != "REJECT" {
+		t.Fatal("invalid choice changed runtime")
+	}
+	control(t, Request{Op: "select", Group: "Choice", Node: "DIRECT"})
+	mustEcho(t, socksDial(t, port, target))
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatal("core created a second persisted configuration")
+	}
+	if out := control(t, Request{Op: "stop"}); out.Running || tunnel.Status() != tunnel.Suspend || statistic.DefaultManager.Get(conn.ID) != nil {
+		t.Fatal("resources survived stop")
+	}
+	if err := roundTrip(c); err == nil {
+		t.Fatal("stopped connection still usable")
+	}
+	control(t, Request{Op: "stop"})
+	control(t, Request{Op: "recover", Mode: "loopback", YAML: source, Home: home, Revision: digest(source)})
+	mustEcho(t, socksDial(t, port, target))
+}
+
+func TestReviewMismatchAndFailedReloadKeepApprovedRevision(t *testing.T) {
+	target, port := echoServer(t), freePort(t)
+	source := loopYAML(port)
+	req := Request{Op: "start", Mode: "loopback", YAML: source + "# edited", Revision: digest(source), Home: t.TempDir()}
+	if out := Call(req); out.OK || out.Running || out.Error != errRevision.Error() {
+		t.Fatal("started unreviewed bytes")
+	}
+	startLoopback(t, source)
+	baseline := socksDial(t, port, target)
+	mustEcho(t, baseline)
+	blocked := listener(t)
+	invalidPort := loopYAML(blocked.Addr().(*net.TCPAddr).Port)
+	for _, bad := range []string{"rules: [", invalidPort, "allow-lan: true\n" + source} {
+		out := Call(Request{Op: "reload", Base: digest(source), Revision: digest(bad), YAML: bad})
+		if out.OK || out.Revision != digest(source) || !out.Running {
+			t.Fatal("failed validation replaced known-good service")
+		}
+		mustEcho(t, baseline)
+	}
+	// Valid static document, invalid option detected by the pinned compiler.
+	bad := strings.Replace(source, "type: select", "type: select, expected-status: broken", 1)
+	out := Call(Request{Op: "reload", Base: digest(source), Revision: digest(bad), YAML: bad})
+	if out.OK || !out.Running || out.Revision != digest(source) {
+		t.Fatal("upstream parse failure did not restore service")
+	}
+	mustEcho(t, socksDial(t, port, target))
+	next := loopYAML(freePort(t)) + "# new\n"
+	out = control(t, Request{Op: "reload", Base: digest(source), Revision: digest(next), YAML: next})
+	if out.Revision != digest(next) || out.Rules[0].Hits != 0 || out.MixedPort == port {
+		t.Fatal("wrong generation")
+	}
+	mustEcho(t, socksDial(t, out.MixedPort, target))
+	if Call(Request{Op: "reload", Base: digest(source), Revision: digest(source), YAML: source}).OK {
+		t.Fatal("stale reload succeeded")
+	}
+	if Call(Request{Op: "select", Base: digest(source), Group: "Choice", Node: "REJECT"}).OK {
+		t.Fatal("stale selection succeeded")
+	}
+}
+
+func TestStopClosesPendingHandshakeAndProtectionFailsClosed(t *testing.T) {
+	var called atomic.Bool
+	SetProtect(func(int) bool { called.Store(true); return false })
+	target, port := echoServer(t), freePort(t)
+	startLoopback(t, loopYAML(port))
+	c := socksDial(t, port, target)
+	if err := roundTrip(c); err == nil || !called.Load() {
+		t.Fatal("denied protection still dialed")
+	}
+	if out := control(t, Request{Op: "snapshot"}); out.BlockedSockets == 0 {
+		t.Fatal("denied socket was not reported")
+	}
+	pending, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pending.Close()
+	_ = pending.SetDeadline(time.Now().Add(time.Second))
+	_, _ = pending.Write([]byte{5, 1, 0})
+	if _, err := io.ReadFull(pending, make([]byte, 2)); err != nil {
+		t.Fatal(err)
+	}
+	control(t, Request{Op: "stop"})
+	if _, err := pending.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("pending handshake not closed")
+	}
+}
+
+func TestSelectionConcurrentWithTraffic(t *testing.T) {
+	target, port := echoServer(t), freePort(t)
+	source := strings.Replace(loopYAML(port), "[DIRECT, REJECT]", "[DIRECT, alt]", 1) + "proxies: [{name: alt, type: direct}]\n"
+	startLoopback(t, source)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 80 {
+			out := Call(Request{Op: "select", Group: "Choice", Node: []string{"DIRECT", "alt"}[i%2]})
+			if !out.OK {
+				t.Error(out.Error)
+				return
+			}
+		}
+	})
+	for range 12 {
+		c := socksDial(t, port, target)
+		mustEcho(t, c)
+		_ = c.Close()
+	}
+	wg.Wait()
+}
