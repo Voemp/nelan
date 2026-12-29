@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"debug/elf"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -29,6 +30,8 @@ const (
 type target struct {
 	os, arch, sdk, mode, file, dir string
 	cc                             string
+	appleClang                     string
+	appleFlags                     []string
 }
 
 func main() {
@@ -137,8 +140,13 @@ func (t *target) compiler(api int) error {
 		targetPlatform = "ios-simulator"
 	}
 	arch := map[string]string{"arm64": "arm64", "amd64": "x86_64"}[t.arch]
-	t.cc = fmt.Sprintf("%s -arch %s -isysroot %s -m%s-version-min=15.0 -fapplication-extension",
-		quoted(strings.TrimSpace(string(clang))), arch, quoted(strings.TrimSpace(string(sdkPath))), targetPlatform)
+	t.appleClang = strings.TrimSpace(string(clang))
+	t.appleFlags = []string{"-arch", arch, "-isysroot", strings.TrimSpace(string(sdkPath)),
+		"-m" + targetPlatform + "-version-min=15.0", "-fapplication-extension"}
+	t.cc = quoted(t.appleClang)
+	for _, flag := range t.appleFlags {
+		t.cc += " " + quoted(flag)
+	}
 	return nil
 }
 
@@ -190,6 +198,49 @@ func verifiedSource() (string, error) {
 	return source.Dir, nil
 }
 
+func (t target) verifyLibrary(path string) error {
+	if t.os == "ios" {
+		// Link the public-header consumer against the exact SDK and archive.
+		// This is a link check only. Do not sign, install or run anything.
+		args := append(slices.Clone(t.appleFlags), "-std=c11", "-Iinclude", "cmd/nelan/testdata/smoke.c",
+			path, "-framework", "CoreFoundation", "-framework", "Security", "-lresolv",
+			"-o", filepath.Join(filepath.Dir(path), "link-check"))
+		clang := exec.Command(t.appleClang, args...)
+		clang.Stderr = os.Stderr
+		return clang.Run()
+	}
+	f, err := elf.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	expected := map[string]elf.Machine{"arm64": elf.EM_AARCH64, "amd64": elf.EM_X86_64}[t.arch]
+	if f.Type != elf.ET_DYN || f.Class != elf.ELFCLASS64 || f.Machine != expected {
+		return errors.New("wrong Android shared library architecture or format")
+	}
+	soname, err := f.DynString(elf.DT_SONAME)
+	if err != nil || !slices.Equal(soname, []string{t.file}) {
+		return errors.New("unexpected Android SONAME")
+	}
+	for _, p := range f.Progs {
+		if p.Type == elf.PT_LOAD && (p.Align < 16384 || p.Vaddr%16384 != p.Off%16384) {
+			return errors.New("Android ELF load segment lacks 16 KiB alignment")
+		}
+	}
+	symbols, err := f.DynamicSymbols()
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"NelanCall", "NelanFree", "NelanSetProtect", "NelanReadPacket", "NelanWritePacket"} {
+		if !slices.ContainsFunc(symbols, func(s elf.Symbol) bool {
+			return s.Name == name && s.Section != elf.SHN_UNDEF && elf.ST_BIND(s.Info) == elf.STB_GLOBAL
+		}) {
+			return fmt.Errorf("missing Android ABI export %s", name)
+		}
+	}
+	return nil
+}
+
 func (t target) build(out string) error {
 	if out == "" {
 		out = t.dir
@@ -219,6 +270,9 @@ func (t target) build(out string) error {
 	cmd.Stdout = os.Stdout
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("link mobile library: %w", err)
+	}
+	if err := t.verifyLibrary(filepath.Join(stage, t.file)); err != nil {
+		return fmt.Errorf("verify mobile library: %w", err)
 	}
 	for dst, src := range map[string]string{"nelan.h": "include/nelan.h", "mihomo.LICENSE": filepath.Join(source, "LICENSE")} {
 		data, err := os.ReadFile(src)
