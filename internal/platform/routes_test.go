@@ -456,7 +456,7 @@ func TestInstallSatisfiesRouteManager(t *testing.T) {
 
 func TestRoutesSupported(t *testing.T) {
 	switch runtime.GOOS {
-	case "windows", "darwin":
+	case "windows", "darwin", "linux":
 		if !RoutesSupported() {
 			t.Fatalf("%s 应支持系统路由", runtime.GOOS)
 		}
