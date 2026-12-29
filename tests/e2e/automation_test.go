@@ -351,6 +351,7 @@ func TestE2EAutomationLiveWindow(t *testing.T) {
 	procDone := make(chan error, 1)
 	go func() {
 		procDone <- cmd.Wait()
+		close(procDone)
 	}()
 
 	t.Cleanup(func() {
@@ -359,6 +360,9 @@ func TestE2EAutomationLiveWindow(t *testing.T) {
 		}
 		select {
 		case <-procDone:
+			if t.Failed() {
+				t.Log(stderrBuf.String())
+			}
 		case <-time.After(5 * time.Second):
 		}
 	})
@@ -470,18 +474,15 @@ func TestE2EAutomationLiveWindow(t *testing.T) {
 
 	// Record expanded sidebar & nav/logo/toggle bounds before collapsing.
 	sidebarExpanded := findNodeByKey(t, homeTree, "sidebar")
-	assertNear(t, "expanded sidebar.Width", sidebarExpanded.Bounds.Width, 212, 0.5)
+	assertNear(t, "expanded sidebar.Width", sidebarExpanded.Bounds.Width, 248, 0.5)
 	stablePosKeys := []string{
 		"sidebar-logo",
 		"sidebar-logo-image",
 		"nav-home",
-		"nav-apps",
-		"nav-override",
-		"nav-logs",
-		"sidebar-toggle",
+		"nav-proxies", "nav-connections", "nav-rules", "nav-subscriptions", "nav-devices", "nav-diagnostics", "sidebar-toggle",
 		"nav-settings",
 	}
-	for _, iconKey := range []string{"nav-home-icon", "nav-apps-icon", "nav-override-icon", "nav-logs-icon", "sidebar-toggle-icon", "nav-settings-icon"} {
+	for _, iconKey := range []string{"nav-home-icon", "nav-proxies-icon", "nav-connections-icon", "nav-rules-icon", "nav-subscriptions-icon", "nav-devices-icon", "nav-diagnostics-icon", "sidebar-toggle-icon", "nav-settings-icon"} {
 		if _, ok := tryFindNodeByKey(homeTree, iconKey); ok {
 			stablePosKeys = append(stablePosKeys, iconKey)
 		}
@@ -496,7 +497,7 @@ func TestE2EAutomationLiveWindow(t *testing.T) {
 	client.idle(t, winID)
 	collapsedTree := client.tree(t, winID)
 	sidebarCollapsed := findNodeByKey(t, collapsedTree, "sidebar")
-	assertNear(t, "collapsed sidebar.Width", sidebarCollapsed.Bounds.Width, 68, 0.5)
+	assertNear(t, "collapsed sidebar.Width", sidebarCollapsed.Bounds.Width, 64, 0.5)
 	sidebarLogoCollapsed := findNodeByKey(t, collapsedTree, "sidebar-logo")
 	sidebarToggleCollapsed := findNodeByKey(t, collapsedTree, "sidebar-toggle")
 	if sidebarToggleCollapsed.Label != "展开侧边栏" {
@@ -525,7 +526,7 @@ func TestE2EAutomationLiveWindow(t *testing.T) {
 	client.idle(t, winID)
 	expandedTree := client.tree(t, winID)
 	sidebarReexpanded := findNodeByKey(t, expandedTree, "sidebar")
-	assertNear(t, "re-expanded sidebar.Width", sidebarReexpanded.Bounds.Width, 212, 0.5)
+	assertNear(t, "re-expanded sidebar.Width", sidebarReexpanded.Bounds.Width, 248, 0.5)
 	for _, k := range stablePosKeys {
 		got := findNodeByKey(t, expandedTree, k)
 		want := expandedPos[k]
@@ -812,6 +813,7 @@ func TestE2ECancelAutoLoginLiveWindow(t *testing.T) {
 		procDone := make(chan error, 1)
 		go func() {
 			procDone <- cmd.Wait()
+			close(procDone)
 		}()
 		t.Cleanup(func() {
 			if cmd.Process != nil {
@@ -950,7 +952,10 @@ func TestE2ECleanQuitExitsWithoutCrashOrHang(t *testing.T) {
 		t.Fatalf("start e2e binary: %v", err)
 	}
 	procDone := make(chan error, 1)
-	go func() { procDone <- cmd.Wait() }()
+	go func() {
+		procDone <- cmd.Wait()
+		close(procDone)
+	}()
 	defer func() {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()

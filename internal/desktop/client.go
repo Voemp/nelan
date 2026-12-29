@@ -32,6 +32,31 @@ type runtimeOptions struct {
 	guard       client.Guard
 }
 
+func clientTrayText(c *workspace.ClientOptions) string {
+	s := c.Manager.State()
+	switch {
+	case s.Terminal:
+		if c.Mesh == nil || c.Mesh.Snapshot().Blocked {
+			return "nelan · 设备出口已暂停"
+		}
+		return "nelan · 设备出口"
+	case s.Problem != "":
+		return "nelan · 需要检查"
+	case s.Tun:
+		return "nelan · TUN"
+	case s.Proxy:
+		if s.ProxyTarget == "" {
+			return "nelan · 安全接入系统代理"
+		}
+		return "nelan · 系统代理"
+	case s.Running:
+		return "nelan · 内核运行中"
+	case s.Document != nil:
+		return "nelan · 内核已停止"
+	}
+	return ""
+}
+
 func newClient(o runtimeOptions) (*workspace.ClientOptions, error) {
 	dir := filepath.Join(o.dir, "mihomo")
 	engine := mihomo.New(filepath.Join(dir, "resources"), o.binary)

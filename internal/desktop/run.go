@@ -1,3 +1,5 @@
+//go:build !android && !ios
+
 package desktop
 
 import (
@@ -18,6 +20,7 @@ import (
 	"nelan/internal/app"
 	"nelan/internal/assets"
 	"nelan/internal/desktop/updater"
+	"nelan/internal/device"
 	"nelan/internal/network/tun"
 	"nelan/internal/platform"
 	"nelan/internal/store"
@@ -27,6 +30,12 @@ import (
 
 // systemSecrets keeps MyGo's default access policy for unattended logins.
 type systemSecrets struct{ mygo.SecretsModule }
+
+// Native tests replace these at process initialization, before any recovery
+// journal, OS keychain or file picker can be touched.
+var isolatedDesktop bool
+var secretBackend = func() store.Secrets { return systemSecrets{mygo.Secrets} }
+var configureDesktop = func(*runtimeOptions, *workspace.ClientOptions) {}
 
 func (s systemSecrets) Set(key string, value []byte) error {
 	return s.SecretsModule.Set(key, value)
@@ -71,14 +80,14 @@ func runMain() bool {
 	var options workspace.NetworkOptions
 	var startupErrors []string
 
-	if platform.ProxySupported() {
+	if !isolatedDesktop && platform.ProxySupported() {
 		var err error
 		settings, err = platform.OpenProxy(filepath.Join(appDir, "system-proxy.json"))
 		if err != nil {
 			startupErrors = append(startupErrors, "系统代理恢复失败："+err.Error())
 		}
 	}
-	if tun.Supported() && platform.RoutesSupported() {
+	if !isolatedDesktop && tun.Supported() && platform.RoutesSupported() {
 		var err error
 		routes, err = platform.OpenRoutes(filepath.Join(appDir, "tun-routes.json"))
 		if err != nil {
@@ -90,7 +99,7 @@ func runMain() bool {
 		logger.Print(problem)
 	}
 
-	secrets := store.NewSecretStore(systemSecrets{mygo.Secrets}, filepath.Join(appDir, "secrets"))
+	secrets := store.NewSecretStore(secretBackend(), filepath.Join(appDir, "secrets"))
 	service, err := app.Open(filepath.Join(appDir, "config.json"), secrets, nil)
 	if err != nil {
 		logger.Fatal(err)
@@ -141,7 +150,7 @@ func runMain() bool {
 		quitting.Store(true)
 		mygo.App.Quit()
 	}
-	if platform.CanElevate() && !platform.IsElevated() {
+	if !isolatedDesktop && platform.CanElevate() && !platform.IsElevated() {
 		options.RelaunchAsAdmin = func() error {
 			if err := platform.RelaunchElevated(os.Getpid()); err != nil {
 				return err
@@ -181,6 +190,11 @@ func runMain() bool {
 
 	var win *mygo.Window
 	var tray *mygo.Tray
+	defer func() {
+		if err := closeClient(options.Client); err != nil {
+			logger.Printf("关闭客户端或恢复系统设置失败：%v", err)
+		}
+	}()
 	trayIcons := &trayIconState{}
 	if runtime.GOOS == "windows" {
 		options.SetTrayIcon = func(monochrome bool) error {
@@ -235,8 +249,45 @@ func runMain() bool {
 	})
 
 	mygo.App.WhenReady(func() {
-		options.OpenAtLogin = mygo.App.OpenAtLogin
-		options.SetOpenAtLogin = mygo.App.SetOpenAtLogin
+		if !isolatedDesktop {
+			options.OpenAtLogin = mygo.App.OpenAtLogin
+			options.SetOpenAtLogin = mygo.App.SetOpenAtLogin
+		}
+		applyTheme(service.Appearance().Theme)
+		resources, _ := mygo.App.Path(mygo.PathResources)
+		run := runtimeOptions{dir: appDir, binary: helperExecutable(resources, "mihomo", mygo.App.IsPackaged()),
+			secrets: secrets, service: service, modes: options, guard: newGuard(appDir),
+			notify: func(ev device.Notification) {
+				if isolatedDesktop || !mygo.NotificationsSupported() {
+					return
+				}
+				handle := func() { showMainWindow(); ctrl.ShowDevices() }
+				n := mygo.NewNotification(mygo.NotificationOptions{
+					ID: "nelan-remote-offline", Title: ev.Title, Body: ev.Body, Image: assets.WindowIconPNG,
+					Actions: []mygo.NotificationAction{
+						{ID: "check", Title: ev.Actions[0], Foreground: true},
+						{ID: "direct", Title: ev.Actions[1], Foreground: true},
+					},
+				})
+				n.OnClick(handle)
+				// Both actions open the handling panel. Direct access always
+				// requires a second confirmation in the current device state.
+				n.OnAction(func(string) { handle() })
+				if err := n.Show(); err != nil {
+					service.Log(app.LogWarn, "设备状态通知发送失败，请在设备页查看")
+				}
+			},
+		}
+		configureDesktop(&run, nil)
+		desktopClient, openErr := newClient(run)
+		if openErr != nil {
+			service.Log(app.LogError, "无法打开代理配置工作区")
+			options.StartupError = strings.TrimSpace(options.StartupError + "\n代理配置工作区不可用：" + openErr.Error())
+		} else {
+			attachDialogs(desktopClient, func() *mygo.Window { return win })
+			configureDesktop(&run, desktopClient)
+			options.Client = desktopClient
+		}
 		startHidden := service.SilentStartup() && mygo.App.WasOpenedAtLogin()
 		area := mygo.Screen.PrimaryDisplay().WorkArea
 		width, height := initialSize(area.Width, area.Height)
@@ -272,7 +323,18 @@ func runMain() bool {
 			}
 		})
 
-		initialTip := trayToolTipText(service.State())
+		status := func(menu bool) string {
+			if c := options.Client; c != nil {
+				if text := clientTrayText(c); text != "" {
+					return text
+				}
+			}
+			if menu {
+				return trayMenuStatusText(service.State())
+			}
+			return trayToolTipText(service.State())
+		}
+		initialTip := status(false)
 		t, err := mygo.NewTray(trayOptionsWithBadge(runtime.GOOS, initialTip, service.MonochromeTray(), false))
 		if err != nil {
 			logger.Printf("创建系统托盘失败：%v", err)
@@ -289,7 +351,7 @@ func runMain() bool {
 			tray.OnRightClick(func() {
 				items := []*mygo.MenuItem{
 					{
-						Label:    trayMenuStatusText(service.State()),
+						Label:    status(true),
 						Disabled: true,
 					},
 					{
@@ -305,6 +367,10 @@ func runMain() bool {
 							Type:    mygo.MenuItemCheckbox,
 							Checked: options.Proxy.Active(),
 							Click: func(*mygo.MenuItem, *mygo.Window) {
+								if options.Client != nil {
+									ctrl.ToggleProxy()
+									return
+								}
 								if !proxyToggleBusy.CompareAndSwap(false, true) {
 									return
 								}
@@ -355,27 +421,25 @@ func runMain() bool {
 				ch, unsub := service.Subscribe()
 				defer unsub()
 				lastTip := initialTip
-				if tip := trayToolTipText(service.State()); tip != lastTip {
-					lastTip = tip
-					t.SetToolTip(tip)
-				}
+				tick := time.NewTicker(time.Second)
+				defer tick.Stop()
 				for {
 					select {
 					case <-ch:
-						tip := trayToolTipText(service.State())
-						if tip != lastTip {
-							lastTip = tip
-							t.SetToolTip(tip)
-						}
+					case <-tick.C:
 					case <-trayCtx.Done():
 						return
+					}
+					if tip := status(false); tip != lastTip {
+						lastTip = tip
+						t.SetToolTip(tip)
 					}
 				}
 			}()
 		}
 
 		sendNotification := func(id, title, body string, onClick func()) {
-			if !mygo.NotificationsSupported() {
+			if isolatedDesktop || !mygo.NotificationsSupported() {
 				service.Log(app.LogWarn, "当前环境不支持系统通知，已跳过通知发送")
 				return
 			}
