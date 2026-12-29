@@ -134,8 +134,10 @@ func (v *view) queryBar() {
 		},
 			kit.WithVariant(kit.ButtonGhost), kit.WithKey("rules-more"), kit.WithOnClick(func() { f.more.Set(true) }))
 		kit.Button("规则推演", kit.WithVariant(kit.ButtonPrimary), kit.WithKey("rules-run"), kit.WithOnClick(v.run))
-		v.targetPicker(f.expected, true)
-		button("收藏目标", "rules-save-favorite", kit.ButtonSecondary, v.saveFavorite, kit.WithDisabled(func() bool { return v.busy.Get() || v.favoriteErr != nil }))
+		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+			v.targetPicker(f.expected, true)
+			button("收藏目标", "rules-save-favorite", kit.ButtonSecondary, v.saveFavorite, kit.WithDisabled(func() bool { return v.busy.Get() || v.favoriteErr != nil }))
+		})
 	})
 	kit.Modal(f.more, 540, v.conditions, kit.WithModalTitle("补充匹配条件"),
 		kit.WithModalStyle(style.Padding(18), style.Gap(9), style.MaxHeight(style.Fill), style.Overflow(style.Scroll)))
@@ -326,7 +328,7 @@ func (v *view) result() {
 				if len(r.Path) > 1 {
 					summary += " → " + strings.Join(r.Path[1:], " → ")
 				}
-				ui.Text("当前推演  ·  "+q.Address()+" "+q.Network+"  ·  "+summary).Style(kit.TextSection, line, style.TextColor(kit.Tokens.AccentFg)).Key("rules-prediction").TooltipTruncated()
+				ui.Text("当前推演  ·  "+q.Address()+" "+q.Network+"  ·  "+summary).Style(kit.TextSection, style.MaxLines(2), style.TextColor(kit.Tokens.AccentFg)).Key("rules-prediction").TooltipTruncated()
 				detail := d.Reason
 				if !r.Certain {
 					detail = "证据不足，无法确定出口。请补充匹配条件或查看内核实际记录。"

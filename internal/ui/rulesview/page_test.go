@@ -213,3 +213,47 @@ func TestLargeListFilterAndLocate(t *testing.T) {
 		t.Fatal("keyboard activation", line)
 	}
 }
+
+func TestDarkNarrowPageAndDrag(t *testing.T) {
+	var previews []string
+	tt := ui.NewTesterWith(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12), style.Background(kit.Tokens.CardBg)).Children(func() {
+			Page(Options{Current: func() []byte { return []byte(config) }, Expected: "开发", Query: preset,
+				History: &History{Query: preset, Target: "DIRECT", Rule: "DOMAIN-SUFFIX,example.org,DIRECT", Version: "旧版 v1"},
+				Preview: func(_ string, data []byte) { previews = append(previews, string(data)) },
+				Locate:  func(int) {}, Upstream: func() {}, Connections: func(string) {}, Group: func(string) {},
+			})
+		})
+	}, 615, 548, ui.TesterOptions{Dark: true})
+	defer tt.Close()
+	defer assertCleanReactiveGraph(t, tt)
+	shown(t, tt, "预览对调")
+	screenshot(t, tt, "narrow-dark")
+	for _, name := range []string{"按文件顺序排列的规则", "推演目标", "期望策略", "查看命中", "预览对调", "删除"} {
+		r, ok := tt.Find(name)
+		if !ok || r.W <= 0 || r.H <= 0 || r.X < 0 || r.Y < 0 || r.X+r.W > 616 || r.Y+r.H > 549 {
+			t.Errorf("invalid bounds for %s: %+v", name, r)
+		}
+	}
+	drag := func() {
+		t.Helper()
+		from, ok := tt.Find("docs.example.org")
+		to, ok2 := tt.Find("example.org")
+		if !ok || !ok2 {
+			t.Fatal(tt.Texts())
+		}
+		tt.Drag(from.Center(), ui.Point{X: to.Center().X, Y: to.Y + 1})
+		tt.Advance(200 * time.Millisecond)
+	}
+	drag()
+	until(t, tt, "drag preview", func() bool { return len(previews) > 0 })
+	if len(previews) != 1 || !strings.Contains(previews[0], "开发 # 文档\n  - DOMAIN-SUFFIX") {
+		t.Fatal(previews)
+	}
+	input(t, tt, "搜索规则或策略", "example.org")
+	drag()
+	shown(t, tt, "筛选中不能拖动排序")
+	if len(previews) != 1 {
+		t.Fatal("filtered index was interpreted as a file index")
+	}
+}
