@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -17,7 +16,7 @@ import (
 const operationTimeout = 30 * time.Second
 
 var (
-	ErrBusy       = errors.New("Mihomo 正在应用配置")
+	ErrBusy       = errors.New("Mihomo 正在校验或应用配置")
 	ErrNotRunning = errors.New("Mihomo 未运行")
 	ErrExited     = errors.New("Mihomo 意外退出")
 	ErrRollback   = errors.New("Mihomo 未能恢复先前配置，已停止内核")
@@ -109,6 +108,12 @@ func (e *Engine) Version(ctx context.Context) (string, error) {
 // Apply preflights the exact bytes before starting a child or hot-reloading it.
 // The request context controls the operation, not the life of a running core.
 func (e *Engine) Apply(ctx context.Context, raw []byte) error {
+	return e.configure(ctx, raw, true)
+}
+
+// Serialize validation and mutation of a shared resource directory. Stop can
+// cancel a standalone Check just as it can interrupt the preflight of Apply.
+func (e *Engine) configure(ctx context.Context, raw []byte, apply bool) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	op := &operation{cancel: cancel, done: make(chan struct{})}
@@ -128,7 +133,7 @@ func (e *Engine) Apply(ctx context.Context, raw []byte) error {
 	}()
 
 	want, err := e.check(ctx, raw)
-	if err != nil {
+	if err != nil || !apply {
 		return err
 	}
 	if s == nil {
@@ -208,28 +213,12 @@ func (e *Engine) spawn(s *session, raw []byte) error {
 		return err
 	}
 	cmd.Env = append(cmd.Env, "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX="+s.socket)
-	stdin, err := cmd.StdinPipe()
+	release, err := startGuarded(cmd, raw)
 	if err != nil {
-		return ErrExecutable
-	}
-	if err := cmd.Start(); err != nil {
-		stdin.Close()
-		return ErrExecutable
-	}
-	release, err := guardProcess(cmd.Process)
-	if err != nil {
-		cmd.Process.Kill()
-		stdin.Close()
-		cmd.Wait()
-		return ErrController
+		return err
 	}
 	s.cmd = cmd
 	s.observe()
-	// Do not initiate parsing until the platform parent-death guard is active.
-	go func() {
-		io.Copy(stdin, bytes.NewReader(raw))
-		stdin.Close()
-	}()
 	go func() {
 		cmd.Wait()
 		release()

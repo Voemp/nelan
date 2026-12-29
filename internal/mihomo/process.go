@@ -49,3 +49,33 @@ func (e *Engine) command(ctx context.Context, args ...string) (*exec.Cmd, error)
 	configureProcess(cmd)
 	return cmd, nil
 }
+
+// Both -t and a long-lived core can be busy parsing external resources. Guard
+// them before delivering any configuration, then join the writer after Wait.
+func startGuarded(cmd *exec.Cmd, raw []byte) (func(), error) {
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, ErrExecutable
+	}
+	if err := cmd.Start(); err != nil {
+		in.Close()
+		return nil, ErrExecutable
+	}
+	release, err := guardProcess(cmd.Process)
+	if err != nil {
+		cmd.Process.Kill()
+		in.Close()
+		cmd.Wait()
+		return nil, ErrController
+	}
+	sent := make(chan struct{})
+	go func() {
+		in.Write(raw)
+		in.Close()
+		close(sent)
+	}()
+	return func() {
+		release()
+		<-sent
+	}, nil
+}

@@ -60,8 +60,7 @@ func inspect(raw []byte) (inbounds, error) {
 // running core's configuration. Referenced resources must be approved
 // by the caller before passing the configuration to Mihomo, even for -t.
 func (e *Engine) Check(ctx context.Context, raw []byte) error {
-	_, err := e.check(ctx, raw)
-	return err
+	return e.configure(ctx, raw, false)
 }
 
 func (e *Engine) check(ctx context.Context, raw []byte) (inbounds, error) {
@@ -72,14 +71,20 @@ func (e *Engine) check(ctx context.Context, raw []byte) (inbounds, error) {
 	if err != nil {
 		return inbounds{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
-	defer cancel()
 	cmd, err := e.command(ctx, "-t", "-f", "-")
 	if err != nil {
 		return inbounds{}, err
 	}
-	cmd.Stdin = bytes.NewReader(raw)
-	if err := cmd.Run(); err != nil {
+	release, err := startGuarded(cmd, raw)
+	if err != nil {
+		if ctx.Err() != nil {
+			return inbounds{}, ctx.Err()
+		}
+		return inbounds{}, err
+	}
+	err = cmd.Wait()
+	release()
+	if err != nil {
 		if ctx.Err() != nil {
 			return inbounds{}, ctx.Err()
 		}

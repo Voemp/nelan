@@ -1,6 +1,7 @@
 package mihomo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -145,6 +147,49 @@ func TestRealConcurrentStop(t *testing.T) {
 	}
 	if e.Status().Running {
 		t.Fatal("still marked running")
+	}
+}
+
+func TestRealStopDuringPreflight(t *testing.T) {
+	e := realEngine(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	// Long, inert comment keeps parsing in flight without depending on a remote
+	// resource or introducing a special test binary.
+	raw := append([]byte("#"), bytes.Repeat([]byte("x"), 1<<20)...)
+	raw = append(raw, []byte("\nmode: rule\n")...)
+	result := make(chan error, 1)
+	go func() { result <- e.Check(ctx, raw) }()
+	for {
+		e.mu.Lock()
+		pending := e.pending
+		e.mu.Unlock()
+		if pending != nil {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("preflight already completed: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		default:
+			runtime.Gosched()
+		}
+	}
+	if err := e.Apply(ctx, raw); !errors.Is(err, ErrBusy) {
+		t.Fatal("overlapping operation accepted", err)
+	}
+	if err := e.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatal("standalone preflight not canceled", err)
+	}
+	if e.Status().Running || e.Done() != nil {
+		t.Fatal("canceled operation started a core")
+	}
+	if err := e.Check(ctx, []byte("mode: rule\n")); err != nil {
+		t.Fatal("not reusable after Stop", err)
 	}
 }
 
