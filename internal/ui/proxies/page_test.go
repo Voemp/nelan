@@ -383,3 +383,30 @@ func TestReportOnlyObservedSelectionWithinRevision(t *testing.T) {
 		t.Fatal("cross-run switch", w.Texts())
 	}
 }
+
+func TestRosterReusedUntilMembersChange(t *testing.T) {
+	w := mount(t, document(t, fixture), snapshot(), nil)
+	order := w.model.order.Peek()
+	live := snapshot()
+	b := live["B"]
+	b.Delay = 62
+	live["B"] = b
+	g := live["Work"]
+	g.Now = "B"
+	live["Work"] = g
+	w.live.Set(live)
+	w.Advance(time.Second)
+	if order != w.model.order.Peek() || !w.Checked("Work · B") || !w.HasText("62 ms") {
+		t.Fatal("ordinary sample rebuilt the roster or left visible values stale", w.Texts())
+	}
+	next := maps.Clone(live)
+	g.All = slices.Clone(g.All)
+	g.All[0] = "New"
+	next["Work"] = g
+	w.live.Set(next)
+	w.Advance(time.Second)
+	if order == w.model.order.Peek() {
+		t.Fatal("a same-length provider refresh reused the old member names")
+	}
+	w.box("Work · New")
+}

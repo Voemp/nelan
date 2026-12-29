@@ -41,7 +41,7 @@ type Model struct {
 	Options
 	lineName, route, relay *ui.Signal[string]
 	filtering              *ui.Signal[bool]
-	data                   *ui.Memo[*catalog]
+	order, data            *ui.Memo[*catalog]
 	query, view            *ui.Signal[string]
 	byDelay, jump          *ui.Signal[bool]
 	folded                 *ui.Set[string]
@@ -91,12 +91,34 @@ func New(o Options) *Model {
 		}
 		return nil
 	})
-	m.data = ui.NewMemo(func() *catalog {
+	current := ui.NewMemoFunc(func() map[string]mihomo.Proxy {
 		d := o.Document()
 		if snap := live.Get(); snap != nil && d != nil && snap.version == d.Version {
-			return indexDocument(d, snap.proxies)
+			return snap.proxies
 		}
-		return indexDocument(d, nil)
+		return nil
+	}, nil)
+	// Projection and row identity depend only on the file and the roster.
+	// A new delay or Now value should update only the visible bindings.
+	roster := ui.NewMemoFunc(func() map[string]mihomo.Proxy {
+		d := o.Document()
+		if d == nil {
+			return nil
+		}
+		all := current.Get()
+		out := make(map[string]mihomo.Proxy, len(d.Groups))
+		for _, g := range d.Groups {
+			out[g.Name] = mihomo.Proxy{All: all[g.Name].All}
+		}
+		return out
+	}, func(a, b map[string]mihomo.Proxy) bool {
+		return maps.EqualFunc(a, b, func(x, y mihomo.Proxy) bool { return slices.Equal(x.All, y.All) })
+	})
+	m.order = ui.NewMemo(func() *catalog { return indexDocument(o.Document(), roster.Get()) })
+	m.data = ui.NewMemo(func() *catalog {
+		c := *m.order.Get()
+		c.live = current.Get()
+		return &c
 	})
 	ui.Watch(m.data.Get, m.observe)
 	return m
@@ -270,7 +292,11 @@ func (p *page) list() {
 		if p.byDelay.Get() {
 			f.delay = p.latency
 		}
-		return p.data.Get().rows(f)
+		c := p.order.Get()
+		if f.query != "" {
+			c = p.data.Get() // a provider's reported type is searchable
+		}
+		return c.rows(f)
 	}, slices.Equal)
 	first := true
 	type search struct {
