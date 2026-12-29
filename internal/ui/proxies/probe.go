@@ -24,6 +24,7 @@ type sample struct {
 	at       time.Time
 	target   string
 	reported bool
+	summary  string // non-empty for a multi-sample selection window
 }
 
 func (p *page) latency(name string) time.Duration {
@@ -40,6 +41,8 @@ func (p *page) delayText(name string) string {
 			return "未返回"
 		case v.delay <= 0:
 			return "未成功"
+		case v.summary != "":
+			return fmt.Sprintf("%d ms · 选路", v.delay.Round(time.Millisecond).Milliseconds())
 		default:
 			return fmt.Sprintf("%d ms · 手测", v.delay.Milliseconds())
 		}
@@ -52,6 +55,9 @@ func (p *page) delayText(name string) string {
 
 func (p *page) basis(name string) string {
 	if v, ok := p.samples.Get()[name]; ok {
+		if v.summary != "" {
+			return fmt.Sprintf("本机选路实测 · %s · %s · %s", v.at.Local().Format("15:04:05"), v.target, v.summary)
+		}
 		return fmt.Sprintf("本机手动测试 · %s · %s · %s", v.at.Local().Format("15:04:05"), v.target, p.delayText(name))
 	}
 	if d := p.latency(name); d > 0 {
@@ -243,7 +249,7 @@ func (p *page) record(plan *probePlan, address string, at time.Time, results map
 	success, missing := 0, 0
 	for _, name := range plan.members {
 		d, ok := results[name]
-		next[name] = sample{d, at, target, ok}
+		next[name] = sample{delay: d, at: at, target: target, reported: ok}
 		if !ok {
 			missing++
 		} else if d > 0 {

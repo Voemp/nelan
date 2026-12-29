@@ -228,6 +228,7 @@ func (p *page) details() {
 						kit.Button("选择此线路", kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonSoftAccent),
 							kit.WithDisabled(p.switchBusy), kit.WithOnClick(func() { p.activate(id) }))
 					})
+					p.autoAction(id.group, false)
 					p.undoAction(id.group, false)
 				}
 			})

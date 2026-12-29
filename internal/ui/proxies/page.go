@@ -42,6 +42,7 @@ type Model struct {
 	lineName, route, relay *ui.Signal[string]
 	region, carrier        *ui.Signal[string]
 	facts                  *ui.Signal[localFacts]
+	reports                *ui.Signal[map[string]*autoReport]
 	filtering              *ui.Signal[bool]
 	order, data            *ui.Memo[*catalog]
 	query, view            *ui.Signal[string]
@@ -81,6 +82,7 @@ func New(o Options) *Model {
 		folded: ui.NewSet[string](), inspected: ui.NewSignal[*item](nil), scroll: ui.NewScrollState(),
 		samples: ui.NewSignalFunc(map[string]sample{}, nil), latest: ui.NewSignalFunc(map[string]switchRecord{}, maps.Equal),
 		pending: ui.NewSignal[*switchRequest](nil),
+		reports: ui.NewSignalFunc(map[string]*autoReport{}, maps.Equal),
 	}
 	// A document can arrive before its first controller snapshot. Stamp
 	// each live sample once, so a config-only change cannot reassign it.
@@ -149,6 +151,9 @@ func (m *Model) observe(c, prev *catalog) {
 		if len(m.latest.Peek()) != 0 {
 			m.latest.Set(map[string]switchRecord{})
 		}
+		if len(m.reports.Peek()) != 0 {
+			m.reports.Set(map[string]*autoReport{})
+		}
 		return
 	}
 	request := m.pending.Peek()
@@ -176,6 +181,11 @@ func (m *Model) observe(c, prev *catalog) {
 		reason := "原因未报告"
 		if request != nil && request.group == g.Name && request.from == before.Now && request.matches(c, now.Now) && request.to == now.Now {
 			reason, rec.request = request.reason, request
+			if report := m.reports.Peek()[g.Name]; report != nil && report.request == request {
+				confirmed := *report
+				confirmed.confirmed = true
+				m.saveReport(g.Name, &confirmed)
+			}
 		}
 		candidates := strings.Join(now.All[:min(len(now.All), 6)], "、")
 		if len(now.All) > 6 {
@@ -221,13 +231,14 @@ func (m *Model) Reveal(group, node string) {
 
 type page struct {
 	*Model
-	size    ui.Reader[ui.Size]
-	counts  *ui.Memo[map[string]int]
-	compact *ui.Memo[bool]
-	chosen  *ui.Memo[item]
-	probe   *ui.Signal[*probePlan]
-	tuning  *ui.Signal[*toleranceRequest]
-	editing *ui.Signal[*profile.Proxy]
+	size      ui.Reader[ui.Size]
+	counts    *ui.Memo[map[string]int]
+	compact   *ui.Memo[bool]
+	chosen    *ui.Memo[item]
+	probe     *ui.Signal[*probePlan]
+	tuning    *ui.Signal[*toleranceRequest]
+	editing   *ui.Signal[*profile.Proxy]
+	automatic *ui.Signal[*autoRequest]
 }
 
 var (
@@ -241,7 +252,7 @@ var (
 func (m *Model) Page() {
 	root := ui.Column().Key("proxies-page").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MinWidth(0))
 	p := &page{Model: m, size: root.Size(), probe: ui.NewSignal[*probePlan](nil), tuning: ui.NewSignal[*toleranceRequest](nil),
-		editing: ui.NewSignal[*profile.Proxy](nil)}
+		editing: ui.NewSignal[*profile.Proxy](nil), automatic: ui.NewSignal[*autoRequest](nil)}
 	p.compact = ui.NewMemo(func() bool { return m.view.Get() == "列表" })
 	p.counts = ui.NewMemoFunc(func() map[string]int {
 		if !m.Running() {
@@ -273,6 +284,11 @@ func (m *Model) Page() {
 		kit.ModalFor(p.editing, 480, p.factsDialog, kit.WithModalTitle("核实节点属性"))
 		if m.Delay != nil {
 			kit.ModalFor(p.probe, 500, p.probeDialog, kit.WithModalTitle("延迟测试"))
+			if m.Select != nil {
+				size := ui.Current().Size()
+				kit.ModalFor(p.automatic, 680, p.autoDialog, kit.WithModalTitle("自动选择线路"),
+					kit.WithModalStyle(s.Gap(12), s.Padding(18), s.Height(func() float32 { return min(600, size.Get().Height-48) })))
+			}
 		}
 		if m.Preview != nil {
 			kit.ModalFor(p.tuning, 480, p.toleranceDialog, kit.WithModalTitle("自动选择容差"))
@@ -462,6 +478,7 @@ func (p *page) header(name string, handle ui.ListRow) {
 				}).Style(kit.TextCaption, clip, s.Grow(1), s.When(func() bool { return current() != "" }, s.TextColor(kit.Tokens.AccentFg))).Tooltip(current)
 			})
 			p.connections(name)
+			p.autoAction(name, true)
 			p.undoAction(name, true)
 			if p.Delay != nil {
 				ui.DynamicOn(func() bool { return p.data.Get().usesOwnTarget(name) }, func(currentOnly bool) {
