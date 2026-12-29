@@ -3,6 +3,7 @@ package diagnosis
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -54,7 +55,7 @@ func application(ctx context.Context, pid int32) (Application, error) {
 		return Application{}, ErrInstance
 	}
 	return Application{
-		Name: filepath.Base(windows.UTF16ToString(buf[:size])),
+		Name: strings.Clone(filepath.Base(windows.UTF16ToString(buf[:size]))),
 		PID:  pid, Created: born.Nanoseconds() / int64(time.Millisecond),
 	}, nil
 }
