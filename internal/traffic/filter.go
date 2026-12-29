@@ -23,7 +23,7 @@ func (f Filter) Records(all []Record) []Record {
 		}
 		if q != "" {
 			found := false
-			for _, field := range []string{r.App, r.Host, r.IP, r.SourceIP, r.Port, r.Target(), r.Device, r.Entry, r.Match(), strings.Join(r.Chain, " ")} {
+			for _, field := range []string{r.App, r.Host, r.IP, r.SourceIP, r.Port, r.Target(), r.Device, r.Entry, r.Match(), r.DialPolicy, strings.Join(r.Chain, " ")} {
 				if strings.Contains(strings.ToLower(field), q) {
 					found = true
 					break

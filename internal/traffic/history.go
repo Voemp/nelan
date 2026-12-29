@@ -32,6 +32,9 @@ type Record struct {
 	Chain                                   []string // Mihomo order, from final node back to outer group.
 	Up, Down                                int64
 	Reason                                  string
+	// DialPolicy is the value in a warning. It can be a group, not the
+	// actual final node. A failed attempt has no proven successful chain.
+	DialPolicy string
 }
 
 func (r Record) Target() string {
@@ -71,7 +74,7 @@ func (r Record) Time() time.Time {
 }
 
 func (r Record) Touches(name string) bool {
-	return name != "" && slices.Contains(r.Chain, name)
+	return name != "" && (r.DialPolicy == name || slices.Contains(r.Chain, name))
 }
 
 type Rate struct {

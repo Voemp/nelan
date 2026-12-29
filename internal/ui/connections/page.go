@@ -132,7 +132,7 @@ func (m *Model) Page() {
 					failed++
 				}
 			}
-			return fmt.Sprintf("%d 活跃   %d 已结束   %d 失败", active, len(all)-active-failed, failed)
+			return fmt.Sprintf("%d 活跃   %d 已结束   %d 次拨号失败", active, len(all)-active-failed, failed)
 		}).Style(kit.TextCaption, single, s.Grow(1))
 		kit.Button("应用连不上", kit.WithIcon(kit.IconAlert), kit.WithKey("connections-app"), kit.WithSize(kit.SizeSM), kit.WithOnClick(m.AppProblem))
 		kit.IconButton(kit.IconDownload, "导出筛选结果", kit.WithKey("connections-export"), kit.WithSize(kit.SizeSM), kit.WithDisabled(func() bool { return len(ids.Get()) == 0 }), kit.WithOnClick(func() { m.Export(filtered.Peek()) }))
@@ -323,7 +323,7 @@ func (m *Model) detail(get func() traffic.Record) {
 			note := func() string {
 				r := get()
 				if r.Reason != "" {
-					return r.Reason
+					return "拨号事件  ·  " + cmp.Or(r.DialPolicy, "策略未知") + "  ·  " + r.Reason + "，同一请求可能重试多次"
 				}
 				return "内核记录  " + r.CoreID + "   ·   " + cmp.Or(r.Device, "设备未知") + "   ·   " + r.Match()
 			}
