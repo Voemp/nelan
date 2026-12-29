@@ -122,6 +122,18 @@ func TestSPAManifestCancellationIgnoresCache(t *testing.T) {
 	}
 }
 
+func TestSPAProbeSameTick(t *testing.T) {
+	missing := spaProbeResult{}
+	fast := spaProbeResult{reachable: true}
+	slow := spaProbeResult{reachable: true, score: time.Millisecond}
+	if !fast.betterThan(missing) || !fast.betterThan(slow) {
+		t.Fatal("a successful zero-duration probe must remain eligible")
+	}
+	if missing.betterThan(fast) || missing.betterThan(missing) || slow.betterThan(fast) || fast.betterThan(fast) {
+		t.Fatal("failed probes and ties must not replace the current best node")
+	}
+}
+
 func TestSPATunnelSelectsReachableNodes(t *testing.T) {
 	node := startSignedTunnelNode(t, nil, requireSPATLS(t))
 	transport, err := newGatewayTransport("127.0.0.1")

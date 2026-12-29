@@ -145,14 +145,25 @@ func spaNodeAddress(address, controller string) string {
 	return net.JoinHostPort(host, port)
 }
 
+// A successful local handshake can finish in the same clock tick. Duration
+// alone cannot distinguish that case from an unreachable node.
+type spaProbeResult struct {
+	score     time.Duration
+	reachable bool
+}
+
+func (p spaProbeResult) betterThan(other spaProbeResult) bool {
+	return p.reachable && (!other.reachable || p.score < other.score)
+}
+
 // Keep the upstream preference for low latency and penalize missed probes.
 // Limit concurrent handshakes without letting one batch exhaust the next.
 func (s *Session) probeSPANodes(ctx context.Context, nodes []string) string {
 	var best string
-	var bestScore time.Duration
+	var bestScore spaProbeResult
 	for batch := range slices.Chunk(nodes, 8) {
 		var probes sync.WaitGroup
-		scores := make([]time.Duration, len(batch))
+		scores := make([]spaProbeResult, len(batch))
 		for i, node := range batch {
 			probes.Go(func() {
 				scores[i] = s.spaNodeScore(ctx, node, len(nodes) == 1)
@@ -163,7 +174,7 @@ func (s *Session) probeSPANodes(ctx context.Context, nodes []string) string {
 			return ""
 		}
 		for i, score := range scores {
-			if score > 0 && (best == "" || score < bestScore) {
+			if score.betterThan(bestScore) {
 				best, bestScore = batch[i], score
 			}
 		}
@@ -171,7 +182,7 @@ func (s *Session) probeSPANodes(ctx context.Context, nodes []string) string {
 	return best
 }
 
-func (s *Session) spaNodeScore(ctx context.Context, node string, onlyNode bool) time.Duration {
+func (s *Session) spaNodeScore(ctx context.Context, node string, onlyNode bool) spaProbeResult {
 	const attempts = 3
 	const timeout = time.Second
 	var total time.Duration
@@ -180,7 +191,7 @@ func (s *Session) spaNodeScore(ctx context.Context, node string, onlyNode bool) 
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return 0
+				return spaProbeResult{}
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
@@ -194,15 +205,16 @@ func (s *Session) spaNodeScore(ctx context.Context, node string, onlyNode bool) 
 		}
 		_ = conn.Close()
 		if onlyNode {
-			return elapsed
+			return spaProbeResult{score: elapsed, reachable: true}
 		}
 		total += elapsed
 		successes++
 	}
 	if successes == 0 {
-		return 0
+		return spaProbeResult{}
 	}
-	return total/time.Duration(successes) + time.Duration(attempts-successes)*timeout
+	score := total/time.Duration(successes) + time.Duration(attempts-successes)*timeout
+	return spaProbeResult{score: score, reachable: true}
 }
 
 func (s *Session) requestSPAVIP(ctx context.Context, node string) (net.IP, error) {
