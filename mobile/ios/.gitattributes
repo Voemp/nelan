@@ -1,0 +1,6 @@
+*.sh text eol=lf
+*.swift text eol=lf
+*.pbxproj text eol=lf
+*.plist text eol=lf
+*.xcprivacy text eol=lf
+*.entitlements text eol=lf
