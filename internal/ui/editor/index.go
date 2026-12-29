@@ -122,10 +122,12 @@ func (d *outline) add(at, value *yaml.Node, path string, owner uint64) point {
 	} else if !f.Sensitive {
 		// Ignore list indices so an unambiguous moved rule still resolves.
 		// A node's name distinguishes identical fields on different nodes.
-		p.ref.id = maphash.Comparable(referenceSeed, struct {
-			Path, Value string
-			Owner       uint64
-		}{f.Path, value.Value, owner})
+		if content, ok := contentID(value); ok {
+			p.ref.id = maphash.Comparable(referenceSeed, struct {
+				Path           string
+				Content, Owner uint64
+			}{f.Path, content, owner})
+		}
 		if f.Path == "rules[]" {
 			kind, _, _ := strings.Cut(value.Value, ",")
 			p.rule = strings.Clone(fields.ExplainRule(strings.TrimSpace(kind), "").RuleType)
@@ -133,6 +135,27 @@ func (d *outline) add(at, value *yaml.Node, path string, owner uint64) point {
 	}
 	d.points = append(d.points, p)
 	return p
+}
+
+// Collections have an empty Value. Include their ordered children and YAML
+// types, but ignore formatting, comments and source positions. An alias may
+// refer to different content in a different version, so decline to resolve it.
+func contentID(n *yaml.Node) (uint64, bool) {
+	if n.Kind == yaml.AliasNode {
+		return 0, false
+	}
+	id := maphash.Comparable(referenceSeed, struct {
+		Kind       yaml.Kind
+		Tag, Value string
+	}{n.Kind, n.Tag, n.Value})
+	for _, child := range n.Content {
+		v, ok := contentID(child)
+		if !ok {
+			return 0, false
+		}
+		id = maphash.Comparable(referenceSeed, [2]uint64{id, v})
+	}
+	return id, true
 }
 
 // at also handles flow maps and lists on a single line. Indentation and the

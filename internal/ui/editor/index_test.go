@@ -104,3 +104,36 @@ func TestReferenceTracksOnlyUnambiguousMoves(t *testing.T) {
 		t.Error("empty reference matched")
 	}
 }
+
+func TestReferenceChecksValueTypesAndCollectionContents(t *testing.T) {
+	for _, tc := range []struct {
+		name, original, changed string
+		line                    int
+	}{
+		{"section", "tun:\n  enable: true", "tun:\n  enable: false", 1},
+		{"sequence", "rules: [a, b]", "rules: [b, a]", 1},
+		{"named node", "proxies:\n  - name: A\n    port: 443", "proxies:\n  - name: A\n    port: 80", 2},
+		{"scalar type", "mixed-port: 7890", "mixed-port: \"7890\"", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := ReferenceAt(tc.original, tc.line, 1)
+			if ref == (Reference{}) {
+				t.Fatal("expected a unique reference")
+			}
+			if _, ok := indexYAML(tc.changed).resolve(ref); ok {
+				t.Fatal("changed content still resolved")
+			}
+			if p, ok := indexYAML("# 说明\n" + tc.original).resolve(ref); !ok || p.line != tc.line+1 {
+				t.Fatal("moving unchanged content lost the reference")
+			}
+		})
+	}
+	// Aliases can change meaning without changing their spelling. The
+	// navigation index must not follow aliases, including cyclic ones.
+	raw := "other: &flag true\ntun:\n  enable: *flag"
+	for _, line := range []int{2, 3} {
+		if ReferenceAt(raw, line, 1) != (Reference{}) {
+			t.Error("alias or its containing section acquired a reference")
+		}
+	}
+}
