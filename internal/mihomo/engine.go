@@ -46,10 +46,13 @@ type operation struct {
 
 type session struct {
 	*controller
-	cmd    *exec.Cmd
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
+	cmd       *exec.Cmd
+	ctx       context.Context
+	cancel    context.CancelFunc
+	done      chan struct{}
+	events    observations
+	observers sync.WaitGroup
+	logsReady chan struct{}
 
 	// Only touched by the single in-flight Apply. Kept in memory so an
 	// unsuccessful live reload can restore the last accepted configuration.
@@ -219,6 +222,7 @@ func (e *Engine) spawn(s *session, raw []byte) error {
 		return ErrController
 	}
 	s.cmd = cmd
+	s.observe()
 	// Do not initiate parsing until the platform parent-death guard is active.
 	go func() {
 		io.Copy(stdin, bytes.NewReader(raw))
@@ -227,10 +231,11 @@ func (e *Engine) spawn(s *session, raw []byte) error {
 	go func() {
 		cmd.Wait()
 		release()
-		e.mu.Lock()
 		unexpected := s.ctx.Err() == nil
 		s.cancel()
+		s.observers.Wait()
 		s.controller.close()
+		e.mu.Lock()
 		e.current = nil
 		e.status = Status{}
 		if unexpected {
@@ -258,7 +263,14 @@ func (s *session) ready(ctx context.Context, want inbounds) (string, error) {
 			s.request(ctx, http.MethodGet, "/proxies/DIRECT", nil, nil) == nil {
 			err = s.verify(ctx, want)
 			if err == nil {
-				return version.Version, nil
+				select {
+				case <-s.logsReady:
+					return version.Version, nil
+				case <-s.done:
+					return "", ErrExited
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
 			}
 			if errors.Is(err, ErrListener) {
 				if mismatch.IsZero() {
