@@ -5,6 +5,7 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -34,6 +35,11 @@ func (m *memorySecrets) Delete(key string) error { m.entries.Delete(key); return
 func init() {
 	if os.Getenv("NELAN_CONFIG_DIR") != "" {
 		isolatedDesktop = true
+		var width, height int
+		if _, err := fmt.Sscanf(os.Getenv("NELAN_E2E_SIZE"), "%dx%d", &width, &height); err == nil &&
+			width >= 840 && width <= 1600 && height >= 560 && height <= 1000 {
+			mygo.App.OnWindowCreated(func(w *mygo.Window) { w.SetSize(width, height) })
+		}
 		secretBackend = func() store.Secrets { return &memorySecrets{} }
 		configureDesktop = func(r *runtimeOptions, c *workspace.ClientOptions) {
 			r.guard = nil

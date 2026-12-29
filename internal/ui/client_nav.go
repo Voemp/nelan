@@ -3,6 +3,7 @@ package workspace
 import (
 	"cmp"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -179,7 +180,11 @@ func (v *clientView) sidebar() {
 			s.Height(32), s.Background(kit.Tokens.ControlBg), s.BorderColor(kit.Tokens.Border), s.TextColor(kit.Tokens.TextMuted)).OnClick(v.openSearch).Children(func() {
 			kit.Icon(kit.IconSearch, 17, s.Color{})
 			ui.Text("搜索").Style(navText, s.Grow(1))
-			ui.Text("⌘ / Ctrl K").Style(kit.TextCaption, s.NoShrink(true), s.PaddingRight(11))
+			shortcut := "Ctrl K"
+			if runtime.GOOS == "darwin" {
+				shortcut = "⌘ K"
+			}
+			ui.Text(shortcut).Style(kit.TextCaption, s.NoShrink(true), s.PaddingRight(11))
 		})
 		ui.Box().Style(s.Height(3), s.NoShrink(true))
 		for _, d := range destinations {

@@ -49,7 +49,16 @@ func (v *clientView) page(page PageID) {
 			})
 		})
 	}
-	ui.Column().Key("page-"+string(page)).Style(fillPane, s.Overflow(s.Clip)).Children(func() {
+	panel := ui.Column().Key("page-"+string(page)).Style(fillPane, s.Overflow(s.Clip))
+	for _, d := range destinations {
+		if page == d.page {
+			panel.Label(d.name)
+		}
+	}
+	if page == PageSettings {
+		panel.Label("设置")
+	}
+	panel.Children(func() {
 		switch page {
 		case PageHome:
 			v.home()
