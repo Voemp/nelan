@@ -23,7 +23,10 @@ func (v *clientView) home() {
 	if v.w.options.StartupError != "" {
 		ui.Text(v.w.options.StartupError).Style(kit.TextBody, s.TextColor(kit.Tokens.Danger), s.Width(s.Fill), s.Padding(10, 18))
 	}
-	ui.Show(func() bool { return v.state.Get().DiskChanged || v.state.Get().Problem != "" }, func() {
+	ui.Show(func() bool {
+		st := v.state.Get()
+		return st.TerminalRecovery == 0 && (st.DiskChanged || st.Problem != "")
+	}, func() {
 		ui.Row().Style(clientRow, s.Background(kit.Tokens.WarningSoft), s.Padding(6, 16)).Children(func() {
 			kit.Icon(kit.IconAlert, 16, kit.Tokens.Warning)
 			ui.Text(func() string { return cmp.Or(v.state.Get().Problem, "配置文件发生变化，请重新审阅") }).Style(kit.TextBody, s.Grow(1), s.MinWidth(0), s.MaxLines(3))

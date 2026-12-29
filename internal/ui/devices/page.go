@@ -41,6 +41,9 @@ type Options struct {
 	// Takeover runs off the UI thread. It must return an error if system
 	// capture could not be applied or released.
 	Takeover device.Takeover
+	// A failed local installation can leave a deny-only listener even though
+	// the mesh kept its previous mode. Read only on the UI thread.
+	TerminalRecovery func() bool
 	// Called on the UI thread only after an authorized, user-initiated read.
 	// OnConfig should open a review, never silently apply the YAML.
 	OnConfig      func(device.Node, []byte)
@@ -186,6 +189,10 @@ func Page(opts Options) {
 func (p *page) wide() bool {
 	size := p.size.Get()
 	return size.Width >= 680 && size.Height >= 530
+}
+
+func (p *page) recovering() bool {
+	return p.TerminalRecovery != nil && p.TerminalRecovery()
 }
 
 func (p *page) sync() {

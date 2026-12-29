@@ -104,6 +104,10 @@ func (p *page) diagram() diagram {
 		if v.from.ID == "" {
 			v.from.Name = "本机"
 		}
+		if p.recovering() {
+			v.link, v.detail, v.access, v.paused = "接管未完成", "入口阻断中", "未转发", true
+			return v
+		}
 		switch st.Mode {
 		case device.Direct:
 			v.direct, v.active = true, true

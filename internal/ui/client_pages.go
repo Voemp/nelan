@@ -155,11 +155,22 @@ func (v *clientView) emptyConfig(name string) {
 }
 
 func (v *clientView) devicesPage() {
+	recovering := func() bool { return v.state.Get().TerminalRecovery != 0 }
+	ui.Show(recovering, func() {
+		ui.Row().Style(clientRow, s.Background(kit.Tokens.WarningSoft), s.Padding(10, 16), s.Wrap(true)).Children(func() {
+			kit.Icon(kit.IconAlert, 18, kit.Tokens.Warning)
+			ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(3)).Children(func() {
+				ui.Text("发往本机代理入口的请求已阻断").Style(kit.TextSection)
+				ui.Text(func() string { return v.state.Get().Problem }).Style(kit.TextCaption, s.Width(s.Fill))
+			})
+			action("重试解除接管", "terminal-retry-release", kit.ButtonSecondary, v.confirmTerminalRelease, kit.WithDisabled(v.busy))
+		})
+	})
 	if v.Mesh == nil {
 		kit.EmptyState(kit.IconDevices, "设备服务不可用", cmp.Or(v.DeviceError, "请检查本机存储与授权状态。"), nil)
 		return
 	}
-	devices.Page(devices.Options{Service: v.Mesh, Takeover: func(ctx context.Context, on bool) error {
+	devices.Page(devices.Options{Service: v.Mesh, TerminalRecovery: recovering, Takeover: func(ctx context.Context, on bool) error {
 		if v.Takeover == nil {
 			return device.ErrTakeover
 		}
@@ -195,6 +206,15 @@ func (v *clientView) devicesPage() {
 		}
 		v.ask(n.Name+" · 设备摘要", running+"\n"+mode+"\n授权摘要只反映对方设备上报的状态。请在会话记录中核对此次转发。", "知道了", func() {})
 	}})
+}
+
+func (v *clientView) confirmTerminalRelease() {
+	recovery := v.state.Peek().TerminalRecovery
+	v.ask("解除本机系统代理接管", "将重试还原系统代理设置。成功后，原先受阻断的应用可能通过本机网络直连，远程设备的分流规则不会生效，受保护的目标可能无法访问。还原失败时，本机代理入口会继续阻断请求。", "确认解除接管", func() {
+		v.do("正在还原系统代理", func(ctx context.Context) error {
+			return v.Manager.RetryTerminalRelease(ctx, recovery)
+		}, func() { kit.ToastSuccess(v.c, "已还原系统代理设置") })
+	})
 }
 
 func (v *clientView) settings() {

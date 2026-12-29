@@ -6,13 +6,20 @@ import (
 	"nelan/internal/client"
 	"nelan/internal/device"
 	"nelan/internal/store"
+	"nelan/internal/ui/devices"
 )
+
+type meshController interface {
+	devices.Controller
+	InvalidateAccess()
+	Close() error
+}
 
 // ClientOptions contains the desktop-owned services. File pickers are called
 // on a worker. An empty path means the user dismissed the native dialog.
 type ClientOptions struct {
 	Manager     *client.Manager
-	Mesh        *device.Service
+	Mesh        meshController
 	Dir         string
 	Secrets     store.Secrets
 	Takeover    device.Takeover

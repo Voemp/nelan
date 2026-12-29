@@ -219,6 +219,8 @@ func (p *page) terminalDetails() {
 			ui.Text(func() string {
 				st, peer, exit := p.state.Get(), p.chosen.Get(), p.selectedExit()
 				switch {
+				case p.recovering():
+					return "解除接管后才能重新选择远程出口。"
 				case !peer.Online:
 					return "设备离线。"
 				case st.Mode == device.Remote && peer.ID == st.Exit.ID:
@@ -241,7 +243,7 @@ func (p *page) terminalDetails() {
 					kit.Button("检查授权", kit.WithIcon(kit.IconRefresh), kit.WithSize(kit.SizeSM),
 						kit.WithDisabled(func() bool { return p.busy.Get() || !p.chosen.Get().Online }), kit.WithOnClick(p.inspect))
 					kit.Button("使用此出口", kit.WithVariant(kit.ButtonSoftAccent), kit.WithSize(kit.SizeSM),
-						kit.WithDisabled(func() bool { return p.busy.Get() || !p.chosen.Get().Online || p.Takeover == nil }),
+						kit.WithDisabled(func() bool { return p.busy.Get() || p.recovering() || !p.chosen.Get().Online || p.Takeover == nil }),
 						kit.WithOnClick(p.useRemote))
 				}, func() {
 					ui.Show(func() bool { return !p.state.Get().Blocked }, func() {

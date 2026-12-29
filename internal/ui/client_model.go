@@ -467,6 +467,8 @@ func (v *clientView) version() string {
 func (v *clientView) scope() string {
 	s := v.state.Get()
 	switch {
+	case s.TerminalRecovery != 0:
+		return "系统代理待恢复 · 发往本机代理入口的请求已阻断"
 	case s.Terminal:
 		if v.mesh.Get().Blocked {
 			return "远程出口暂停 · 已接管的流量保持阻断"
