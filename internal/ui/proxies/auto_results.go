@@ -80,18 +80,29 @@ func candidateList(rows []candidate, selected, current string) {
 				}
 				ui.Text(state).Style(kit.TextCaption, clip, s.When(row.Name == selected, s.TextColor(kit.Tokens.AccentFg))).Tooltip(state)
 			})
-			relay := unrelayed
-			if row.RelayUnknown {
-				relay = unknown
-			} else if row.Relay != "" {
-				relay = "经 " + row.Relay
-			}
-			note(func() string { return attributes(row.Facts) + " · " + relay })
+			note(row.evidence)
 			if row.Samples > 0 {
 				note(row.summary)
 			}
 		})
 	}).Style(autoBody, s.Padding(0)).Label("候选与排除依据")
+}
+
+func (row candidate) evidence() string {
+	switch {
+	case row.Name == "DIRECT" || strings.EqualFold(row.Type, "direct") && row.Relay == "":
+		return direct
+	case isBuiltin(row.Name):
+		return "内置策略"
+	case groupProtocol(row.Type):
+		return "内核策略组 · " + row.Type
+	case row.RelayUnknown:
+		return attributes(row.Facts) + " · " + unknown
+	case row.Relay != "":
+		return attributes(row.Facts) + " · 经 " + row.Relay
+	default:
+		return attributes(row.Facts) + " · " + unrelayed
+	}
 }
 
 func (r *autoReport) outcome(pending *switchRequest) string {

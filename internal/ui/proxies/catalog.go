@@ -93,6 +93,28 @@ func (c *catalog) definition(name string) profile.Location {
 	return c.nodes[name].Location
 }
 
+// A provider-only group can report a name also defined elsewhere in YAML.
+// Without a membership reference or include-all-proxies, the shared name
+// does not bind that member to the local definition or its verified facts.
+func (c *catalog) localNode(id item) profile.Proxy {
+	n := c.nodes[id.name]
+	if g := c.groups[id.group]; g != nil && id.group != "" && id.index < 0 && !g.IncludeAll && !g.IncludeAllProxies {
+		return profile.Proxy{}
+	}
+	return n
+}
+
+func (c *catalog) memberDefinition(id item) profile.Location {
+	if c.groups[id.name] != nil {
+		return c.definition(id.name)
+	}
+	return c.localNode(id).Location
+}
+
+func (c *catalog) conflictingSource(id item) bool {
+	return id.index < 0 && c.nodes[id.name].Name != "" && c.localNode(id).Name == ""
+}
+
 // resolve scrolls to the first matching row in file order. It does not
 // locate a YAML field. A stale group must never lead to an unrelated row.
 func (c *catalog) resolve(group, name string) (item, bool) {
@@ -152,7 +174,7 @@ func (c *catalog) selectionProblem(group string) string {
 		return "仅手动选择组可用，其他策略由内核处理"
 	case len(live.All) == 0:
 		return "内核未报告组成员"
-	case !strings.EqualFold(live.Type, "selector") && !strings.EqualFold(live.Type, "select"):
+	case live.Name != "" && live.Name != group || !strings.EqualFold(live.Type, "selector") && !strings.EqualFold(live.Type, "select"):
 		return "内核未确认手动选择组"
 	case live.Now == "" || !g.active[live.Now]:
 		return "内核未确认当前线路"
@@ -259,7 +281,7 @@ func (c *catalog) rows(f filter) []row {
 		if !whole || filtered {
 			ids = nil
 			for _, id := range g.items {
-				n := c.nodes[id.name]
+				n := c.localNode(id)
 				if f.accepts(id.name, n, f.facts[n.Location]) && (whole || matches(q, id.name, c.kind(id.name), n.Server, n.DialerProxy)) {
 					ids = append(ids, id)
 				}

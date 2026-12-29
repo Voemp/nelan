@@ -34,7 +34,13 @@ func (p *page) autoAction(group string, header bool) {
 			return "为 " + group + " 设置测试目标和自动选择条件"
 		}
 		if header {
-			icon(kit.IconRoutes, "自动选择"+group+"线路", func() { open(false) }, kit.WithDisabled(disabled)).Tooltip(hint)
+			label := "自动选择" + group + "线路"
+			ui.Show(func() bool { return p.size.Get().Width >= 720 }, func() {
+				kit.Button("自动选择", kit.WithAriaLabel(label), kit.WithIcon(kit.IconRoutes), kit.WithSize(kit.SizeSM),
+					kit.WithVariant(kit.ButtonGhost), kit.WithDisabled(disabled), kit.WithOnClick(func() { open(false) })).Tooltip(hint)
+			}, func() {
+				icon(kit.IconRoutes, label, func() { open(false) }, kit.WithDisabled(disabled)).Tooltip(hint)
+			})
 			return
 		}
 		kit.Button("自动选择", kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonSoftAccent),
@@ -64,6 +70,14 @@ func (p *page) autoDialog(req *autoRequest, panel ui.Element) {
 		fixed: ui.NewSignal(f.line), route: ui.NewSignal(f.route), relay: ui.NewSignal(f.relay), repeat: ui.NewSignal(false),
 	}
 	a.observe()
+	size := a.window.Size()
+	panel.Style(s.Height(func() float32 {
+		height := float32(600)
+		if a.stage.Get() == configure && draft.route.Get() != via && size.Get().Width >= 720 {
+			height = 510
+		}
+		return min(height, size.Get().Height-48)
+	}))
 	panel.Children(func() {
 		title := "自动选择  /  " + req.group
 		if req.history {

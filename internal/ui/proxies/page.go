@@ -285,9 +285,8 @@ func (m *Model) Page() {
 		if m.Delay != nil {
 			kit.ModalFor(p.probe, 500, p.probeDialog, kit.WithModalTitle("延迟测试"))
 			if m.Select != nil {
-				size := ui.Current().Size()
 				kit.ModalFor(p.automatic, 680, p.autoDialog, kit.WithModalTitle("自动选择线路"),
-					kit.WithModalStyle(s.Gap(12), s.Padding(18), s.Height(func() float32 { return min(600, size.Get().Height-48) })))
+					kit.WithModalStyle(s.Gap(12), s.Padding(18)))
 			}
 		}
 		if m.Preview != nil {

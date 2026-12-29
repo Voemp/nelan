@@ -95,3 +95,32 @@ func TestLocalFactsRequireConfirmationAndExactDefinition(t *testing.T) {
 		t.Fatal("reused evidence after replacing an endpoint", w.Texts())
 	}
 }
+
+func TestProviderOnlyMembershipDoesNotBorrowSameNamedLocalFacts(t *testing.T) {
+	raw := strings.Replace(fixture, "[B, Auto, A, DIRECT]", "[B, Auto, DIRECT]", 1)
+	m := &measured{}
+	w := mount(t, document(t, raw), snapshot(), func(o *Options) { o.Delay = m.delay })
+	w.click("查看Auto · A详情")
+	w.click("核实节点属性")
+	w.fill("已核实地区", "JP")
+	w.click("确认本地记录")
+	w.click("查看Work · A详情")
+	if !w.HasText("同名节点来源未确认") || w.HasText("核实节点属性") || w.HasText("成员定义") || w.HasText("地区 JP") {
+		t.Fatal(w.Texts())
+	}
+	w.click("关闭代理详情")
+	w.click("筛选代理线路")
+	w.fill("筛选地区", "JP")
+	w.box("Auto · A")
+	if _, ok := w.Find("Work · A"); ok {
+		t.Fatal("provider name matched another node's local facts")
+	}
+	w.click("重置条件")
+	w.reviewSelection(false)
+	if !w.HasText("排除 · 无法核实同名节点来源") || !w.HasText("3 个节点符合条件") {
+		t.Fatal(w.Texts())
+	}
+	w.click("确认并自动选择")
+	w.awaitText("没有可用候选，未切换")
+	m.check(t, map[string]int{"B": 3, "Cloud 1": 3, "Cloud 2": 3})
+}

@@ -70,6 +70,9 @@ func (p *page) member(id item) {
 					s.When(current, s.TextColor(kit.Tokens.AccentFg))).Tooltip(id.name)
 				meta := func() string {
 					c := p.data.Get()
+					if c.conflictingSource(id) {
+						return "运行时 · 同名节点来源未确认"
+					}
 					text := c.kind(id.name)
 					switch {
 					case id.group != "" && id.index < 0:
@@ -97,7 +100,7 @@ func (p *page) member(id item) {
 			ui.Text(func() string { return p.delayText(id.name) }).Style(kit.TextCaption,
 				s.When(func() bool { return p.latency(id.name) > 0 }, s.TextColor(kit.Tokens.Success)))
 		})
-		ui.Show(func() bool { return p.Locate != nil && p.data.Get().definition(id.name).Path != "" }, func() {
+		ui.Show(func() bool { return p.Locate != nil && p.data.Get().memberDefinition(id).Path != "" }, func() {
 			p.definitionLink(kit.IconCode, "定位"+label+"定义", id.name)
 		}, func() {
 			icon(kit.IconInfo, "查看"+label+"来源", inspect)
@@ -163,6 +166,9 @@ func (p *page) details() {
 			}
 			if id.name != "" {
 				note(func() string {
+					if c().conflictingSource(id) {
+						return "同名节点来源未确认 · 地区、运营商未知 · 中转未知"
+					}
 					status := "内核状态未知"
 					if live, ok := c().live[id.name]; ok {
 						status = "内核未报告可用"
@@ -170,7 +176,7 @@ func (p *page) details() {
 							status = "内核报告可用"
 						}
 					}
-					facts := p.facts.Get()[c().nodes[id.name].Location]
+					facts := p.facts.Get()[c().localNode(id).Location]
 					return "线路  " + c().path(id.name) + "    " + attributes(facts) + "    " + status + "    " + p.basis(id.name)
 				})
 			} else {
@@ -186,11 +192,16 @@ func (p *page) details() {
 							Tooltip(func() string { return fieldHint(c().reference(id).Path, c().reference(id).Line) })
 					})
 					if id.name != "" {
-						ui.Show(func() bool { return c().definition(id.name).Path != "" }, func() {
-							small("成员定义", func() { p.locate(p.data.Peek().definition(id.name)) }).
-								Tooltip(func() string { return fieldHint(c().definition(id.name).Path, c().definition(id.name).Line) })
+						ui.Show(func() bool { return c().memberDefinition(id).Path != "" }, func() {
+							small("成员定义", func() { p.locate(p.data.Peek().memberDefinition(id)) }).
+								Tooltip(func() string { return fieldHint(c().memberDefinition(id).Path, c().memberDefinition(id).Line) })
 						}, func() {
-							ui.Text("本文件无节点定义").Style(kit.TextCaption)
+							ui.Text(func() string {
+								if c().conflictingSource(id) {
+									return "同名定义未关联"
+								}
+								return "本文件无节点定义"
+							}).Style(kit.TextCaption)
 						})
 					}
 					ui.For(func() []sourceLink { return p.order.Get().sources(id.group) },
@@ -201,9 +212,9 @@ func (p *page) details() {
 				ui.Show(func() bool { return id.name != "" && c().groups[id.name] != nil }, func() {
 					small("进入策略组", func() { p.Reveal(id.name, "") })
 				})
-				ui.Show(func() bool { return concrete(p.order.Get().nodes[id.name]) }, func() {
+				ui.Show(func() bool { return concrete(p.order.Get().localNode(id)) }, func() {
 					small("核实节点属性", func() {
-						if n := p.order.Peek().nodes[id.name]; concrete(n) {
+						if n := p.order.Peek().localNode(id); concrete(n) {
 							p.editing.Set(&n)
 						}
 					})
@@ -220,7 +231,7 @@ func (p *page) details() {
 				}
 				if p.Delay != nil {
 					kit.Button("测试延迟", kit.WithIcon(gauge), kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost),
-						kit.WithDisabled(func() bool { _, ok := c().live[name]; return p.Busy() || !ok }),
+						kit.WithDisabled(func() bool { _, ok := c().live[name]; return p.Busy() || !ok || c().conflictingSource(id) }),
 						kit.WithOnClick(func() { p.begin(name, false) }))
 				}
 				if p.Select != nil {

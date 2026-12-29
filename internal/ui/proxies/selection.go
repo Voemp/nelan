@@ -47,9 +47,9 @@ func (c *catalog) scope(group string, policy subscription.Policy, facts localFac
 			continue
 		}
 		seen[id.name] = true
-		node, local := c.nodes[id.name]
+		node := c.localNode(id)
 		o := subscription.Observation{Name: id.name, Type: c.live[id.name].Type, Relay: node.DialerProxy,
-			RelayUnknown: !local, Facts: facts[node.Location]}
+			RelayUnknown: node.Name == "", Facts: facts[node.Location]}
 		reason := c.exclusion(group, o, policy)
 		plan.items = append(plan.items, candidate{Observation: o, excluded: reason})
 		if reason == "" {
@@ -59,20 +59,27 @@ func (c *catalog) scope(group string, policy subscription.Policy, facts localFac
 	return plan
 }
 
+func groupProtocol(kind string) bool {
+	switch strings.ToLower(strings.ReplaceAll(kind, "-", "")) {
+	case "select", "selector", "urltest", "fallback", "loadbalance", "relay":
+		return true
+	}
+	return false
+}
+
 func (c *catalog) exclusion(group string, o subscription.Observation, policy subscription.Policy) string {
+	live := c.live[o.Name]
 	switch {
 	case !c.groups[group].active[o.Name]:
 		return "内核未加载此成员"
-	case c.groups[o.Name] != nil || c.live[o.Name].All != nil:
+	case c.groups[o.Name] != nil || live.All != nil || groupProtocol(o.Type):
 		return "嵌套策略组，由内核选路"
 	case isBuiltin(o.Name) || o.Name == "." || o.Name == "..":
 		return "不是代理节点"
 	case o.Type == "":
 		return "内核未报告节点类型"
-	}
-	switch strings.ToLower(strings.ReplaceAll(o.Type, "-", "")) {
-	case "select", "selector", "urltest", "fallback", "loadbalance", "relay":
-		return "嵌套策略组，由内核选路"
+	case live.Name != "" && live.Name != o.Name || o.RelayUnknown && c.nodes[o.Name].Name != "":
+		return "无法核实同名节点来源"
 	}
 	if n, ok := c.nodes[o.Name]; ok && !concrete(n) {
 		return "无法确认代理节点定义"
@@ -91,8 +98,9 @@ func (plan *selectionScope) valid(c *catalog, facts localFacts, expected string)
 		return false
 	}
 	for _, row := range plan.items {
-		if row.Type != c.live[row.Name].Type || row.Facts != facts[c.nodes[row.Name].Location] ||
-			row.excluded == "" && c.live[row.Name].All != nil {
+		live := c.live[row.Name]
+		if row.Type != live.Type || !row.RelayUnknown && row.Facts != facts[c.nodes[row.Name].Location] ||
+			row.excluded == "" && (live.All != nil || live.Name != "" && live.Name != row.Name) {
 			return false
 		}
 	}
