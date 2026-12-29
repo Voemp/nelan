@@ -38,6 +38,12 @@ func redact(d *Document, source []string) []string {
 	walk = func(n *yaml.Node, key string) int {
 		line := n.Line
 		if n.Kind == yaml.ScalarNode {
+			// An anchor in an otherwise public field can also supply a
+			// password elsewhere, and application tags can denote secrets.
+			if n.Anchor != "" || n.Style&(yaml.TaggedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+				write(line, hidden)
+				return line
+			}
 			s := hidden
 			switch key {
 			case "mixed-port", "port", "socks-port", "redir-port", "tproxy-port", "interval", "timeout", "enable", "allow-lan", "ipv6", "auto-route", "udp", "include-all":
@@ -45,7 +51,7 @@ func redact(d *Document, source []string) []string {
 					s = n.Value
 				}
 			case "mode", "log-level", "stack", "type", "network", "name", "proxies", "use", "rules", "dialer-proxy":
-				if !strings.ContainsAny(n.Value, "\r\n@?#") && !strings.Contains(n.Value, "://") && n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) == 0 {
+				if !strings.ContainsAny(n.Value, "\r\n@?#=") && !strings.Contains(n.Value, "://") {
 					s = n.Value
 				}
 			}

@@ -34,6 +34,10 @@ type Document struct {
 	fields map[string]field
 }
 
+// Formatting an entire snapshot must not dump Raw or private metadata.
+func (d Document) String() string   { return "Mihomo YAML " + d.Version }
+func (d Document) GoString() string { return d.String() }
+
 type Group struct {
 	Location
 	Name, Type                                         string
@@ -110,6 +114,14 @@ func (e *ValidationError) Error() string {
 }
 
 func invalid(n *yaml.Node, path, message string) error {
+	// Mapping keys such as provider names can themselves be URLs. The
+	// exact line and column remain available to the editor.
+	for _, section := range []string{"proxy-providers", "rule-providers", "sub-rules", "dns.nameserver-policy", "dns.proxy-server-nameserver-policy"} {
+		if strings.HasPrefix(path, section+".") || strings.HasPrefix(path, section+"[") {
+			path = section
+			break
+		}
+	}
 	e := &ValidationError{Path: path, Message: message}
 	if n != nil {
 		e.Line, e.Column = n.Line, n.Column

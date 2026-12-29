@@ -40,6 +40,9 @@ type DiffLine struct {
 // Raw returns a private copy for the editor or core. Never log this data.
 func (p *Preview) Raw() []byte { return bytes.Clone(p.next) }
 
+func (p Preview) String() string   { return "Mihomo YAML " + p.BaseVersion + " → " + p.Version }
+func (p Preview) GoString() string { return p.String() }
+
 // Compare validates the candidate and computes an ordered line diff.
 // A nil base represents a first import.
 func Compare(base, candidate []byte) (*Preview, error) {

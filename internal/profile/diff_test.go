@@ -149,6 +149,30 @@ rules:
 	}
 }
 
+func TestSensitiveAliasesDiagnosticsAndFormatting(t *testing.T) {
+	const fixture = "name: &public privateFixtureAnchored\nsecret: *public\nmode: !secret privateFixtureTagged\n"
+	d := mustParse(t, fixture)
+	p, err := Compare(nil, []byte(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(p)
+	if err != nil || bytes.Contains(data, []byte("privateFixture")) {
+		t.Fatal("public-looking field leaked a protected alias or tagged value")
+	}
+	for _, object := range []any{d, *d, p, *p} {
+		s := fmt.Sprintf("%+v %#v", object, object)
+		if strings.Contains(s, "privateFixture") || strings.Contains(s, "Raw:") || strings.Contains(s, "next:") {
+			t.Fatal("logged private fields")
+		}
+	}
+	_, err = Parse([]byte("proxy-providers:\n  'https://host.invalid/privateFixture': {type: http, proxy: absent}"))
+	var problem *ValidationError
+	if !errors.As(err, &problem) || strings.Contains(err.Error(), "privateFixture") || problem.Line != 2 {
+		t.Fatal("unsafe or unlocated diagnostic")
+	}
+}
+
 func TestLargeDiffAndDuplicatesRoundTrip(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("rules:\n")
