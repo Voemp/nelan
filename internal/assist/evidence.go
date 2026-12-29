@@ -91,6 +91,12 @@ type Section struct {
 	Name, Title, JSON string
 }
 
+// Description is the same scope statement used in the MCP tool catalog.
+func (s Section) Description() string {
+	t, _ := findTool(s.Name)
+	return t.description
+}
+
 // Preview holds only serialized, sanitized data. Nothing in Selection is retained.
 type Preview struct {
 	results map[string]string
