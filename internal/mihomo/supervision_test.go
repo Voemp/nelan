@@ -271,3 +271,61 @@ func TestRealRollbackAfterLateUDPConflict(t *testing.T) {
 		t.Fatal("original listener was not restored in the same process")
 	}
 }
+
+func TestRealCanceledReload(t *testing.T) {
+	for _, failure := range []bool{false, true} {
+		name := "restored"
+		if failure {
+			name = "recovery-unavailable"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := realEngine(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			raw := localConfig(localPort(t))
+			if err := e.Apply(ctx, raw); err != nil {
+				t.Fatal(err)
+			}
+			before := e.Status()
+			e.mu.Lock()
+			s := e.current
+			e.mu.Unlock()
+			transport := s.http.Transport
+			defer transport.(*http.Transport).CloseIdleConnections()
+			request, interrupt := context.WithCancel(ctx)
+			defer interrupt()
+			puts := 0
+			s.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodPut {
+					return transport.RoundTrip(r)
+				}
+				puts++
+				if puts == 2 && failure {
+					r.Body.Close()
+					return nil, errors.New("simulated lost control channel")
+				}
+				response, err := transport.RoundTrip(r)
+				if puts == 1 && err == nil {
+					// The real core has already committed the change. Cancel before
+					// verification to force recovery independent of this request.
+					interrupt()
+				}
+				return response, err
+			})
+			err := e.Apply(request, localConfig(localPort(t)))
+			if !errors.Is(err, context.Canceled) || puts != 2 {
+				t.Fatalf("cancellation result %v after %d PUTs", err, puts)
+			}
+			if failure {
+				if !errors.Is(err, ErrRollback) || e.Status().Running || e.Done() != nil {
+					t.Fatalf("uncertain state left running after %v", err)
+				}
+				return
+			}
+			want, _ := inspect(raw)
+			if e.Status() != before || s.verify(ctx, want) != nil {
+				t.Fatal("canceled update displaced the previous listener")
+			}
+		})
+	}
+}
