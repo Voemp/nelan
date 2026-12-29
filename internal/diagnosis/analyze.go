@@ -5,6 +5,7 @@ package diagnosis
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +21,9 @@ type Source struct {
 
 type Route struct {
 	Rule, Group, Node, Expected string
-	Verdict                     string
+	// Path lists the reported chain in traversal order, including nested groups.
+	Path    string
+	Verdict string
 }
 
 const (
@@ -59,6 +62,14 @@ func source(r traffic.Record) Source {
 
 func route(r traffic.Record, expected string) Route {
 	v := Route{Group: r.Group(), Node: r.Node(), Expected: strings.TrimSpace(expected)}
+	if len(r.Chain) > 0 {
+		chain := slices.Clone(r.Chain)
+		slices.Reverse(chain)
+		for i, name := range chain {
+			chain[i] = cmp.Or(name, "未知")
+		}
+		v.Path = strings.Join(chain, "  →  ")
+	}
 	if r.Rule != "" {
 		v.Rule = r.Match()
 	}
@@ -67,7 +78,7 @@ func route(r traffic.Record, expected string) Route {
 		v.Verdict = NoExpectation
 	case r.Touches(v.Expected):
 		v.Verdict = RouteMatches
-	case v.Node == "":
+	case v.Node == "" || slices.Contains(r.Chain, ""):
 		v.Verdict = RouteUnknown
 	default:
 		v.Verdict = RouteDiffers
@@ -162,17 +173,23 @@ func Analyze(r traffic.Record, expected string) Report {
 // classify known error signatures and never echo arbitrary text into advice.
 func (p *Report) failure(reason string) {
 	s := strings.ToLower(strings.TrimSpace(reason))
+	timeout := s == "timeout" || strings.HasSuffix(s, "i/o timeout") || strings.HasSuffix(s, "timed out") ||
+		strings.HasSuffix(s, "deadline exceeded") || strings.HasSuffix(s, "超时")
+	dnsTimeout := s == "dns timeout" || strings.HasSuffix(s, "解析超时") ||
+		timeout && (strings.HasPrefix(s, "lookup ") || strings.Contains(s, ": lookup "))
 	switch {
-	case s == "dns", s == "nxdomain", strings.HasSuffix(s, "no such host"),
-		strings.HasSuffix(s, "dns resolve failed"), strings.Contains(s, "解析失败"):
+	case dnsTimeout, s == "dns", s == "nxdomain", strings.HasSuffix(s, "no such host"),
+		strings.HasSuffix(s, "dns resolve failed"), strings.HasSuffix(s, "解析失败"):
 		p.FirstFailure = "域名解析失败"
+		if dnsTimeout {
+			p.FirstFailure = "域名解析超时"
+		}
 		p.Codes.Facts = append(p.Codes.Facts, "dns_failed")
 		p.Codes.Unknowns = append(p.Codes.Unknowns, "dns")
 		p.Codes.Next = append(p.Codes.Next, "check_dns")
 		p.Unknowns = append(p.Unknowns, "解析器、查询对象和缓存来源需另行核实。")
 		p.Next = append(p.Next, "在执行设备核对同一目标的解析来源、缓存和 DNS 策略。")
-	case s == "timeout", strings.HasSuffix(s, "i/o timeout"), strings.HasSuffix(s, "timed out"),
-		strings.HasSuffix(s, "deadline exceeded"), strings.HasSuffix(s, "超时"):
+	case timeout:
 		p.FirstFailure = "超时"
 		p.Codes.Unknowns = append(p.Codes.Unknowns, "cause")
 		p.Codes.Hypotheses = append(p.Codes.Hypotheses, "dns", "exit", "target")

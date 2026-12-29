@@ -40,7 +40,8 @@ func TestHistoricalRouteAndResponseAreIndependent(t *testing.T) {
 	}
 	r.State, r.Chain, r.Up = traffic.Ended, []string{"出口", "开发", "手选"}, 120
 	p = Analyze(r, "开发")
-	if p.Route.Verdict != RouteMatches || p.Route.Group != "手选" || p.Reachability != ResponseUnknown || p.FirstFailure != "" {
+	if p.Route.Verdict != RouteMatches || p.Route.Group != "手选" || p.Route.Path != "手选  →  开发  →  出口" ||
+		p.Reachability != ResponseUnknown || p.FirstFailure != "" || r.Node() != "出口" {
 		t.Fatalf("upload is not a response: %+v", p)
 	}
 	r.Down = 1
@@ -53,10 +54,15 @@ func TestFailureTypesStayConservative(t *testing.T) {
 	for _, tc := range []struct{ reason, want string }{
 		{"DNS", "域名解析失败"},
 		{"lookup api.test on 192.0.2.1: no such host", "域名解析失败"},
-		{"lookup api.test: i/o timeout", "超时"},
+		{"lookup api.test: i/o timeout", "域名解析超时"},
+		{"dial tcp: lookup api.test: i/o timeout", "域名解析超时"},
+		{"DNS 解析超时", "域名解析超时"},
 		{"timeout", "超时"},
 		{"连接超时", "建连超时"},
 		{"连接被拒绝", "连接被拒绝"},
+		{"目标不可达", "内核报告目标不可达"},
+		{"reset", "连接被重置"},
+		{"dial", "拨号失败"},
 		{"access session expired", "安全接入会话失效"},
 		{"timeout.test failed", "内核报告连接失败"},
 		{"dns.test: unexpected EOF", "内核报告连接失败"},

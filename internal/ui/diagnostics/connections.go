@@ -98,11 +98,7 @@ func provenance(src diagnosis.Source) string {
 }
 
 func path(route diagnosis.Route) string {
-	parts := []string{cmp.Or(route.Rule, "规则未知")}
-	if route.Group != "" {
-		parts = append(parts, route.Group)
-	}
-	return strings.Join(append(parts, cmp.Or(route.Node, "出口未知")), "  →  ")
+	return cmp.Or(route.Rule, "规则未知") + "  →  " + cmp.Or(route.Path, "出口未知")
 }
 
 func connection(o Options, current *ui.Memo[traffic.Record], pick func()) {
@@ -138,7 +134,13 @@ func connection(o Options, current *ui.Memo[traffic.Record], pick func()) {
 		}
 		return v.Expected + "  ·  " + v.Verdict
 	})
-	field("目标响应", func() string { return report.Get().Reachability })
+	field("目标响应", func() string {
+		text := report.Get().Reachability
+		if first := current.Get().FirstReturn; !first.IsZero() {
+			text += "  ·  首次采样到回传 " + stamp(first)
+		}
+		return text
+	})
 	if o.Forecast != nil {
 		field("当前推演", func() string {
 			return "仅模拟  ·  " + cmp.Or(o.Forecast(current.Get()), "缺少可推演的条件")

@@ -195,7 +195,11 @@ func checkPanel(o Options, current *ui.Memo[traffic.Record], expected *ui.Memo[s
 			if v.Source.ID == "" {
 				return "没有关联到本次新连接，实际命中未知"
 			}
-			return path(v.Route) + "  ·  " + v.Route.Verdict + "\n" + provenance(v.Source)
+			label := v.Route.Verdict
+			if v.Route.Expected != "" {
+				label = "当时预期 " + v.Route.Expected + "  ·  " + label
+			}
+			return path(v.Route) + "  ·  " + label + "\n" + provenance(v.Source)
 		})
 		field("复测响应", func() string { return verified.Get().Reachability })
 	})
