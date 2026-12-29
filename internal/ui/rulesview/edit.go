@@ -93,7 +93,7 @@ func (v *view) editor() {
 		panel.Key("rule-editor").Children(func() {
 			ui.Text(title).Style(kit.TextTitle)
 			if e.kind == add || e.kind == change {
-				kit.TextField(draft, kit.WithLabel("规则内容"), kit.WithKey("rule-draft"), kit.WithFullWidth(), kit.WithOnSubmit(submit),
+				kit.TextField(draft, kit.WithLabel("规则内容"), kit.WithAriaLabel("编辑规则内容"), kit.WithKey("rule-draft"), kit.WithFullWidth(), kit.WithOnSubmit(submit),
 					kit.WithPlaceholder("DOMAIN,docs.example.org,DIRECT"))
 			} else {
 				ui.Text(original.Raw).Style(kit.TextBody, style.MaxLines(3))
@@ -182,9 +182,6 @@ func (v *view) preview(title string, build func() ([]byte, error)) {
 			}
 			v.edit.Set(editRequest{})
 			v.impacts.Set(impacts)
-			if len(impacts) > 0 {
-				v.notice.Set(impactSummary(impacts))
-			}
 			v.opts.Preview(title, data)
 		}, nil
 	})

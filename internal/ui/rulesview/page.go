@@ -195,7 +195,13 @@ func (p *page) mount(d *snapshot) {
 	v.queryBar()
 	v.history()
 	v.result()
-	ui.Show(func() bool { return v.notice.Get() != "" }, func() {
+	ui.Show(func() bool { return len(v.impacts.Get()) > 0 && v.tab.Get() == "rules" }, func() {
+		ui.Row().Style(row).Children(func() {
+			ui.Text(func() string { return impactSummary(v.impacts.Get()) }).Style(kit.TextMuted, line, flex)
+			button("查看收藏影响", "rules-impact", kit.ButtonGhost, func() { v.tab.Set("favorites") })
+		})
+	})
+	ui.Show(func() bool { return v.notice.Get() != "" && v.edit.Get().kind == 0 }, func() {
 		ui.Row().Style(row).Children(func() {
 			ui.Text(v.notice).Style(kit.TextMuted, style.TextColor(kit.Tokens.Warning), flex, style.MaxLines(2))
 			kit.IconButton(kit.IconClose, "关闭规则提示", kit.WithSize(kit.SizeSM), kit.WithOnClick(func() { v.notice.Set("") }))

@@ -153,7 +153,7 @@ func (v *view) conditions(panel ui.Element) {
 			ui.Row().Style(row).Children(func() {
 				for _, field := range draft[i : i+2] {
 					ui.Box().Style(flex, style.Width(0)).Children(func() {
-						kit.TextField(field.value, kit.WithLabel(field.label), kit.WithKey("rules-extra-"+field.label),
+						kit.TextField(field.value, kit.WithLabel(field.label), kit.WithAriaLabel("填写"+field.label), kit.WithKey("rules-extra-"+field.label),
 							kit.WithPlaceholder(field.placeholder), kit.WithFullWidth(), kit.WithInputSize(kit.SizeSM))
 					})
 				}

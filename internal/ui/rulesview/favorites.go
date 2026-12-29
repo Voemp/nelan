@@ -67,7 +67,7 @@ func impactSummary(items []policy.Impact) string {
 			changed++
 		}
 	}
-	return fmt.Sprintf("候选影响  ·  %d 个收藏目标中，%d 个预计更换策略，%d 个待验证。可在收藏中查看", len(items), changed, unknown)
+	return fmt.Sprintf("候选影响  ·  %d 个收藏目标中，%d 个预计更换策略，%d 个待验证", len(items), changed, unknown)
 }
 
 type favoriteRow struct {
