@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	sub "nelan/internal/subscription"
+	"nelan/internal/ui/kit"
 )
 
 // Leave room for the host's navigation and safe areas. Together with the
@@ -127,8 +128,29 @@ func TestPhoneSourceActionsAndTouchScroll(t *testing.T) {
 	f.wait("编辑订阅")
 	f.tap("返回")
 	f.wait("已选 32 / 32")
+	f.touchTarget("编辑 线路 31")
 	f.tap("取消全选")
 	f.wait("已选 0 / 32")
+}
+
+func TestPhoneLeaveWhileSavingStopsAutomaticPreview(t *testing.T) {
+	f := phone(t, 320, 520, "")
+	f.wait("保存并预览")
+	f.tap("粘贴内容")
+	f.tt.SetClipboard(pasted)
+	f.tap("从剪贴板粘贴")
+	started, release := f.lib.Secrets.(*credentials).holdNextWrite(t)
+	f.tap("保存并预览")
+	f.waitFor("写入来源", func() bool { return channelClosed(started) })
+	f.c.Post(func() { f.visible.Set(false) })
+	f.waitFor("离开订阅页", func() bool { return !f.tt.HasText("正在保存来源") })
+	release()
+	f.c.Post(func() { f.visible.Set(true) })
+	f.wait("预览更新")
+	c, err := f.lib.Load()
+	if err != nil || len(c.Sources) != 1 || c.Pending != nil || len(c.History) != 0 || f.source != "" || f.tt.HasText("送至工作区审阅") {
+		t.Fatal("a completed save triggered a preview after the page was closed")
+	}
 }
 
 func TestPhoneEditorPasteAndSave(t *testing.T) {
@@ -165,6 +187,26 @@ func TestPhoneEditorPasteAndSave(t *testing.T) {
 	c, err = f.lib.Load()
 	if err != nil || len(c.Sources) != 1 || c.Sources[0].Pipeline != "clean" || c.Sources[0].Text != pasted {
 		t.Fatal("editing the source did not preserve its content and script")
+	}
+}
+
+func TestPhoneLongLabelsAndDarkTheme(t *testing.T) {
+	name := strings.Repeat("有较长名称的订阅", 5)
+	node := strings.Repeat("Node-01", 12)
+	src := sub.Source{Name: name, Text: "proxies: [{name: " + node + ", type: direct}]"}
+	f := phone(t, 320, 520, "proxies: []\n", src)
+	f.tt.SetDark(true)
+	f.c.Post(func() { f.c.SetTheme(kit.DarkTheme()) })
+	f.wait("预览更新")
+	f.screenshot("phone-long-source")
+	if r, ok := f.tt.Find(name); !ok || r.H < 36 {
+		t.Fatal("long source name is not wrapping")
+	}
+	f.tap("预览更新")
+	f.wait("送至工作区审阅")
+	f.screenshot("phone-long-change")
+	if r, ok := f.tt.Find(node); !ok || r.H < 36 {
+		t.Fatal("long node name is not wrapping")
 	}
 }
 

@@ -52,6 +52,7 @@ type page struct {
 	busy, problem *ui.Signal[string]
 	dedupe        *ui.Signal[bool]
 	selected      map[string]*ui.Signal[bool]
+	sourceScroll  *ui.ScrollState
 	compact       func() bool
 	height        func() float32
 	cancel        context.CancelFunc
@@ -71,7 +72,7 @@ func Page(opts Options) {
 		options: opts, lib: sub.Library{Dir: opts.Dir, Secrets: opts.Secrets},
 		c: ui.Current(), ctx: ctx, screen: ui.NewSignal(screen{}),
 		busy: ui.NewSignal(""), problem: ui.NewSignal(""), dedupe: ui.NewSignal(false),
-		selected: make(map[string]*ui.Signal[bool]),
+		selected: make(map[string]*ui.Signal[bool]), sourceScroll: ui.NewScrollState(),
 	}
 	root := ui.Column().Key("subscriptions").Style(flex, s.Gap(14), s.Overflow(s.Clip))
 	size := root.Size()
@@ -461,7 +462,7 @@ func (p *page) sources(c *sub.Catalog) {
 				actions()
 			})
 		})
-	}).Style(flex, s.Padding(0)).Key("sub-sources").Label("订阅来源列表")
+	}).Style(flex, s.Padding(0)).Key("sub-sources").Label("订阅来源列表").TrackScroll(p.sourceScroll)
 	if len(c.Links) > 0 {
 		list.Style(s.MaxHeight(func() float32 {
 			if p.compact() {

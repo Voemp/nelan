@@ -178,6 +178,14 @@ func (f *fixture) typeText(label, text string) {
 }
 func (f *fixture) screenshot(name string) {
 	f.t.Helper()
+	for _, n := range f.tt.AccessAll() {
+		if n.Offscreen || (!n.Focusable && n.Role != ui.RoleText) {
+			continue
+		}
+		if n.Bounds.W+1 < n.UnclippedBounds.W {
+			f.t.Errorf("%s: horizontal clipping at %+v, only %+v visible", name, n.UnclippedBounds, n.Bounds)
+		}
+	}
 	img := f.tt.Image()
 	if img.Bounds().Dx() == 0 {
 		f.t.Fatal("no rendered pixels")

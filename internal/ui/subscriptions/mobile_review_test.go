@@ -277,3 +277,40 @@ func TestPhonePreflightRejectsInvalidInput(t *testing.T) {
 		t.Fatal("recalculation lost the host's latest version")
 	}
 }
+
+func TestPhoneHostEditDuringStageRequiresRecalculation(t *testing.T) {
+	f := phone(t, 320, 520, "", sub.Source{Name: "离线来源", Text: pasted})
+	f.wait("预览更新")
+	f.tap("预览更新")
+	f.wait("送至工作区审阅")
+	started, release := f.lib.Secrets.(*credentials).holdNextWrite(t)
+	f.tap("送至工作区审阅")
+	f.waitFor("登记候选", func() bool { return channelClosed(started) })
+	const edited = "# 编辑期间的修改\nproxies: []\nrules: ['MATCH,DIRECT']\n"
+	f.c.Post(func() { f.current.Set(edited) })
+	f.wait("当前 YAML 已变化")
+	release()
+	f.wait("配置已变化，请重新计算候选")
+	c, err := f.lib.Load()
+	if err != nil || c.Pending != nil || len(c.History) != 1 || c.History[0].Status != sub.Rejected || f.source != "" {
+		t.Fatal("stale candidate was delivered or left pending")
+	}
+	f.tap("重新计算")
+	f.wait(sub.Update)
+	f.tap("送至工作区审阅")
+	f.wait("预览更新")
+	if f.source == "" || !bytes.Contains(f.raw, []byte("# 编辑期间的修改")) || f.current.Peek() != edited {
+		t.Fatal("updated proposal did not retain the latest base or was applied prematurely")
+	}
+	// Once Preview has accepted the handoff, closing this page must leave
+	// the host able to complete the review, even after a remount.
+	f.c.Post(func() { f.visible.Set(false) })
+	f.tt.Advance(16 * time.Millisecond)
+	if err := f.lib.Complete(f.source, f.raw); err != nil {
+		t.Fatal(err)
+	}
+	c, err = f.lib.Load()
+	if err != nil || c.Pending != nil || len(c.Links) != 2 || c.History[0].Status != sub.Confirmed {
+		t.Fatal("closing the page after handoff withdrew a host-owned candidate")
+	}
+}
