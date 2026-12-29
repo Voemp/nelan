@@ -106,7 +106,25 @@ func (c *catalog) resolve(group, name string) (item, bool) {
 			}
 		}
 	}
-	return c.find(group, name)
+	if id, ok := c.find(group, name); ok {
+		return id, true
+	}
+	// Connection links may give us the outer group and the final node.
+	// Follow only reported group choices, never another unrelated group
+	// that happens to contain a same-named node.
+	seen := make(map[string]bool)
+	for group != "" && !seen[group] {
+		seen[group] = true
+		g, next := c.groups[group], c.live[group].Now
+		if g == nil || !g.active[next] || c.groups[next] == nil {
+			break
+		}
+		if id, ok := c.find(next, name); ok {
+			return id, true
+		}
+		group = next
+	}
+	return item{}, false
 }
 
 func (c *catalog) find(group, name string) (item, bool) {

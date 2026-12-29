@@ -410,3 +410,46 @@ func TestRosterReusedUntilMembersChange(t *testing.T) {
 	}
 	w.box("Work · New")
 }
+
+func TestNoBackendsAndFocusBeforeMount(t *testing.T) {
+	var mounted *ui.Signal[bool]
+	var m *Model
+	tt := ui.NewTester(func() {
+		m = New(Options{})
+		mounted = ui.NewSignal(false)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Show(mounted.Get, m.Page)
+		})
+	}, 600, 420)
+	defer tt.Close()
+	m.Focus()
+	mounted.Set(true)
+	tt.Advance(time.Second)
+	assertCleanUI(t, tt)
+	if !tt.Focused("搜索代理") || !tt.HasText("暂无代理组或节点") {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestRevealNestedObservedChoiceAndRefuseUnrelatedGroup(t *testing.T) {
+	d := document(t, strings.Replace(fixture, "[B, Auto, A, DIRECT]", "[Auto, DIRECT]", 1))
+	live := snapshot()
+	g := live["Work"]
+	g.All = []string{"Auto", "DIRECT"}
+	live["Work"] = g
+	w := mount(t, d, live, nil)
+	w.click("展开或收起Auto")
+	w.model.Reveal("Work", "B")
+	w.Advance(time.Second)
+	w.box("Auto  /  B")
+	w.click("成员引用")
+	if w.location != d.Groups[1].Members[1].Location || len(w.selected) != 0 {
+		t.Fatal(w.location, w.selected)
+	}
+	w.model.Reveal("Balance", "B")
+	w.Advance(time.Second)
+	w.box("当前配置或内核中找不到此项")
+	if w.HasText("成员引用") {
+		t.Fatal("unrelated member reference offered")
+	}
+}

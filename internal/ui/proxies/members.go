@@ -101,7 +101,7 @@ func (p *page) member(id item) {
 				s.When(func() bool { return p.latency(id.name) > 0 }, s.TextColor(kit.Tokens.Success)))
 		})
 		ui.Show(func() bool { return p.Locate != nil && p.data.Get().definition(id.name).Path != "" }, func() {
-			icon(kit.IconCode, "定位"+label+"定义", func() { p.locate(p.data.Peek().definition(id.name)) })
+			p.definitionLink(kit.IconCode, "定位"+label+"定义", id.name)
 		}, func() {
 			icon(kit.IconInfo, "查看"+label+"来源", inspect)
 		})

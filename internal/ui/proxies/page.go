@@ -50,6 +50,7 @@ type Model struct {
 	latest                 *ui.Signal[map[string]string]
 	scroll                 *ui.ScrollState
 	search                 ui.Element
+	focusPending           bool
 }
 
 func New(o Options) *Model {
@@ -162,9 +163,11 @@ func (m *Model) observe(c, prev *catalog) {
 	}
 }
 
-// Focus focuses the mounted page's search field.
+// Focus focuses the search field, including when navigation will mount it
+// later in the same UI batch.
 func (m *Model) Focus() {
-	if m.search.Valid() {
+	m.focusPending = !m.search.Valid()
+	if !m.focusPending {
 		m.search.Focus()
 	}
 }
@@ -209,7 +212,7 @@ var (
 // Page fills the bounded flex area supplied by the workspace.
 func (m *Model) Page() {
 	root := ui.Column().Key("proxies-page").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MinWidth(0))
-	p := &page{Model: m, size: root.Size(), probe: ui.NewSignal[*probePlan](nil)}
+	p := &page{Model: m, size: root.Size(), probe: ui.NewSignal[*probePlan](nil), tuning: ui.NewSignal[*toleranceRequest](nil)}
 	p.compact = ui.NewMemo(func() bool { return m.view.Get() == "列表" })
 	p.counts = ui.NewMemoFunc(func() map[string]int {
 		if !m.Running() {
@@ -222,11 +225,14 @@ func (m *Model) Page() {
 		if id == nil {
 			return item{}
 		}
-		c := m.data.Get()
+		c := m.order.Get()
 		if c.reference(*id).Path != "" {
 			return *id // preserve the particular occurrence that was clicked
 		}
-		resolved, _ := c.resolve(id.group, id.name)
+		resolved, ok := c.resolve(id.group, id.name)
+		if !ok {
+			resolved, _ = m.data.Get().resolve(id.group, id.name)
+		}
 		return resolved
 	})
 	root.Children(func() {
@@ -239,10 +245,16 @@ func (m *Model) Page() {
 			kit.ModalFor(p.probe, 500, p.probeDialog, kit.WithModalTitle("延迟测试"))
 		}
 		if m.Preview != nil {
-			p.tuning = ui.NewSignal[*toleranceRequest](nil)
 			kit.ModalFor(p.tuning, 480, p.toleranceDialog, kit.WithModalTitle("自动选择容差"))
 		}
 	})
+	if m.focusPending {
+		ui.Current().Post(func() {
+			if root.Valid() && m.focusPending {
+				m.Focus()
+			}
+		})
+	}
 }
 
 func (p *page) toolbar() {
@@ -250,8 +262,14 @@ func (p *page) toolbar() {
 		ui.Text("代理").Style(kit.TextHeading, s.Grow(1), s.MinWidth(48))
 		editing := func() bool { return p.query.Get() != "" }
 		ui.Box().Style(s.Width(func() float32 { return max(122, min(300, p.size.Get().Width-338)) })).Children(func() {
+			placeholder := func() string {
+				if p.size.Get().Width < 500 {
+					return "搜索代理"
+				}
+				return "搜索策略组或节点"
+			}
 			kit.TextField(p.query, kit.WithKey("proxies-search"), kit.WithInputRef(&p.search),
-				kit.WithAriaLabel("搜索代理"), kit.WithPlaceholder("搜索策略组或节点"), kit.WithLeadingIcon(kit.IconSearch),
+				kit.WithAriaLabel("搜索代理"), kit.WithPlaceholder(placeholder), kit.WithLeadingIcon(kit.IconSearch),
 				kit.WithInputSize(kit.SizeSM), kit.WithFullWidth(), kit.WithStyle(s.When(editing, s.PaddingRight(kit.ControlHeightSM))))
 			ui.Show(editing, func() {
 				icon(kit.IconClose, "清空搜索", func() { p.query.Set(""); p.Focus() }, kit.WithStyle(s.Position(s.Absolute), s.Right(0), s.Top(0)))
@@ -349,7 +367,9 @@ func (p *page) empty() {
 			}
 		})
 	}, func() {
-		kit.EmptyState(kit.IconSearch, "没有匹配的代理", "请更换关键词或清空搜索。", nil)
+		kit.EmptyState(kit.IconSearch, "没有匹配的代理", "请更换关键词或调整线路条件。", func() {
+			small("清除筛选", func() { p.query.Set(""); p.resetConditions() })
+		})
 	})
 }
 
@@ -383,7 +403,8 @@ func (p *page) header(name string, handle ui.ListRow) {
 				return
 			}
 			id := item{group: name}
-			ui.ButtonBase().Style(action, s.Height(32), s.PaddingX(5), s.MinWidth(0)).
+			ui.ButtonBase().Style(action, s.Height(32), s.PaddingX(5), s.MinWidth(0), s.Hover(s.Background(kit.Tokens.SidebarHoverBg))).
+				Tooltip(func() string { return policy(p.group(name).Type) + " · 查看选路依据" }).
 				Label("查看" + name + "策略").OnClick(func() { p.inspect(id) }).Children(func() {
 				ui.Text(func() string { return p.group(name).Type }).Style(kit.TextCaption, clip)
 			})
@@ -419,7 +440,7 @@ func (p *page) header(name string, handle ui.ListRow) {
 				})
 			}
 			if p.Locate != nil {
-				icon(kit.IconLogs, "定位"+name+"组定义", func() { p.locate(p.data.Peek().definition(name)) })
+				p.definitionLink(kit.IconLogs, "定位"+name+"组定义", name)
 			}
 		})
 	})
@@ -439,4 +460,11 @@ func (p *page) locate(loc profile.Location) {
 	if p.Locate != nil && loc.Path != "" {
 		p.Locate(loc)
 	}
+}
+
+func (p *page) definitionLink(svg *ui.SVG, label, name string) {
+	icon(svg, label, func() { p.locate(p.order.Peek().definition(name)) }).Tooltip(func() string {
+		loc := p.order.Get().definition(name)
+		return label + " · " + fieldHint(loc.Path, loc.Line)
+	})
 }

@@ -47,7 +47,7 @@ func (p *page) delayText(name string) string {
 	if d := p.latency(name); d > 0 {
 		return fmt.Sprintf("%d ms", d.Milliseconds())
 	}
-	return "未测"
+	return "无结果"
 }
 
 func (p *page) basis(name string) string {
