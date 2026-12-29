@@ -80,7 +80,7 @@ type clientView struct {
 	review                          *ui.Signal[*client.Review]
 	returnPage, editBack, graphBack PageID
 	revisions                       []profile.Revision
-	localPreview                    bool
+	reviewDraft                     *profile.Document
 	disableAfter                    string
 	appMode                         bool
 	history                         map[string]*client.Index

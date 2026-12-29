@@ -183,3 +183,31 @@ func TestClientCompactWelcomeAndAccess(t *testing.T) {
 		w.press(s)
 	}
 }
+
+func TestClientDraftChangedDuringReview(t *testing.T) {
+	w := mountClient(t, 1080, 700)
+	w.importFile()
+	replace := func(raw string) {
+		t.Helper()
+		if err := w.Focus("最终配置 YAML，可直接编辑"); err != nil {
+			t.Fatal(err)
+		}
+		w.Key(ui.Cmd, ui.KeyA)
+		w.Type(raw)
+		w.Advance(200 * time.Millisecond)
+	}
+	w.press("放大编辑器")
+	replace(uiSample + "# old\n")
+	w.Key(ui.Cmd, ui.KeyS)
+	w.await("第一次预览", func() bool { return w.has("确认应用全部") })
+	newest := uiSample + "# revised in sidebar\n"
+	replace(newest)
+	w.press("确认应用全部")
+	if !w.has("草稿已更新") || string(w.Manager.State().Document.Raw) != uiSample {
+		t.Fatal("误用了旧草稿", w.Texts())
+	}
+	w.press("重新预览")
+	w.await("复核新草稿", func() bool { return w.has("确认应用全部") && !w.has("正在比较配置") })
+	w.press("确认应用全部")
+	w.await("应用最新版本", func() bool { return string(w.Manager.State().Document.Raw) == newest })
+}

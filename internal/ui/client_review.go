@@ -87,6 +87,9 @@ func (v *clientView) preview(source string, raw []byte) {
 			return
 		}
 		v.showReview(r)
+		if source == "手动编辑" {
+			v.reviewDraft = r.Next
+		}
 	})
 }
 
@@ -110,7 +113,9 @@ func (v *clientView) showReview(r *client.Review) {
 	if old != nil && old.Source != r.Source && strings.HasPrefix(old.Source, "订阅 · ") {
 		go func() { _ = v.library().Complete(old.Source, nil) }()
 	}
-	v.localPreview = r.Source == "手动编辑"
+	if r.Source != "手动编辑" {
+		v.reviewDraft = nil
+	}
 	v.review.Set(r)
 	v.navigate(PageReview)
 }
@@ -131,16 +136,9 @@ func (v *clientView) removeControllers() {
 		return
 	}
 	var after *client.Review
-	v.do("正在重新比较控制入口", func(ctx context.Context) error {
-		raw, err := client.RemoveControllers(before.Next.Raw)
-		if err != nil {
-			return err
-		}
-		if before.External {
-			after, err = v.Manager.ReviewDisk(before.Source, raw)
-		} else {
-			after, err = v.Manager.Preview(ctx, before.Source, client.Version(before.Before), raw)
-		}
+	v.do("正在重新比较控制入口", func(context.Context) error {
+		var err error
+		after, err = v.Manager.WithoutControllers(before)
 		return err
 	}, func() { v.showReview(after) })
 }
@@ -152,6 +150,7 @@ func (v *clientView) cancelReview() {
 	}
 	v.do("正在取消候选", func(context.Context) error { return v.library().Complete(r.Source, nil) }, func() {
 		v.review.Set(nil)
+		v.reviewDraft = nil
 		v.disableAfter = ""
 		v.navigate(cmp.Or(v.returnPage, PageHome))
 	})
@@ -180,7 +179,13 @@ func (v *clientView) approve() {
 	}
 	var info string
 	disable := v.disableAfter != "" && v.disableAfter == r.Next.Version && r.Source == "停用安全接入"
-	if v.localPreview && !bytes.Equal([]byte(v.editor.Text()), r.Next.Raw) {
+	if original := v.reviewDraft; original != nil && v.editor.Text() != string(original.Raw) {
+		v.ask("草稿已更新", "预览之后编辑器里又有改动。请重新比较最新草稿，当前版本会继续运行。", "重新预览", func() {
+			v.preview("手动编辑", []byte(v.editor.Text()))
+		})
+		return
+	}
+	if v.reviewDraft != nil && !bytes.Equal(v.reviewDraft.Raw, r.Next.Raw) {
 		// Partial adoption intentionally leaves the unaccepted changes in
 		// the editor. Never silently replace them with the approved subset.
 		info = "仅应用审阅中的内容，其余编辑留在草稿。"
@@ -207,6 +212,7 @@ func (v *clientView) approve() {
 			v.Mesh.InvalidateAccess()
 		}
 		v.review.Set(nil)
+		v.reviewDraft = nil
 		v.disableAfter = ""
 		back := v.returnPage
 		if r.Before == nil || back == PageHistory || back == PageEditor && !ui.Untrack(v.editor.Dirty) {
