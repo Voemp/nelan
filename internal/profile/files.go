@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -57,17 +58,39 @@ func directory(path string, create bool) error {
 
 // readFile distinguishes an absent profile (nil) from an existing empty file.
 func readFile(path string) ([]byte, error) {
+	raw, _, err := readSnapshot(path)
+	return raw, err
+}
+
+// Stat the opened file itself so its identity survives a later replacement.
+func readSnapshot(path string) ([]byte, os.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errUnsafeFile
+		return nil, nil, errUnsafeFile
 	}
-	return os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	stamp, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !stamp.Mode().IsRegular() || !os.SameFile(info, stamp) {
+		return nil, nil, ErrStale
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, stamp, nil
 }
 
 // ExportPrivate writes an explicitly chosen export with the same private
@@ -223,6 +246,20 @@ func (w *Workspace) expect(version string) error {
 		return err
 	}
 	if versionOf(active) != version {
+		return ErrStale
+	}
+	return nil
+}
+
+func (w *Workspace) expectBase(p *Preview) error {
+	raw, info, err := readSnapshot(w.Path())
+	if err != nil {
+		return err
+	}
+	if versionOf(raw) != p.BaseVersion {
+		return ErrStale
+	}
+	if p.stamp != nil && (info == nil || !os.SameFile(info, p.stamp) || !info.ModTime().Equal(p.stamp.ModTime())) {
 		return ErrStale
 	}
 	return nil

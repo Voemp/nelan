@@ -3,6 +3,7 @@ package profile
 import (
 	"bytes"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 )
@@ -20,6 +21,7 @@ type Preview struct {
 
 	base, next []byte
 	edits      []edit
+	stamp      os.FileInfo
 }
 
 // IDs are one-based and local to this preview. The two sides of a move
@@ -106,7 +108,12 @@ func (p *Preview) Select(ids ...int) (*Preview, error) {
 	for _, line := range before[at:] {
 		b.WriteString(line)
 	}
-	return compare(p.base, []byte(b.String()), p.InvalidBase)
+	selected, err := compare(p.base, []byte(b.String()), p.InvalidBase)
+	if err != nil {
+		return nil, err
+	}
+	selected.stamp = p.stamp
+	return selected, nil
 }
 
 func lines(raw []byte) []string {

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -234,6 +235,7 @@ func TestWorkspaceCheckAndApplyFailures(t *testing.T) {
 	for _, recoveryFails := range []bool{false, true} {
 		calls := 0
 		ctx, cancel := context.WithCancel(t.Context())
+		p = preview(t, w, v2)
 		_, err = w.Apply(ctx, p, Hooks{Apply: func(ctx context.Context, b []byte) error {
 			calls++
 			if calls == 1 {
@@ -255,6 +257,9 @@ func TestWorkspaceCheckAndApplyFailures(t *testing.T) {
 			t.Fatalf("failed compensation status %v", err)
 		}
 		assertDisk(t, w, v1)
+		if _, e := w.Apply(t.Context(), p, Hooks{}); !errors.Is(e, ErrStale) {
+			t.Error("a restored file requires fresh review")
+		}
 		if good, err := w.LastGood(); err != nil || good.Version != prior.Version {
 			t.Fatal("failed activation marked good")
 		}
@@ -262,6 +267,36 @@ func TestWorkspaceCheckAndApplyFailures(t *testing.T) {
 			t.Fatal("failed activation left revision")
 		}
 	}
+}
+
+func TestExternalIdenticalReplacementStillInvalidatesSelection(t *testing.T) {
+	w := fresh(t)
+	current := save(t, w, v1, Hooks{})
+	p, err := w.PreviewAt(current.Version, []byte(v2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := p.Select(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = atomicWrite(w.Path(), []byte(v1), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []*Preview{p, selected} {
+		if _, err = w.Apply(t.Context(), stale, Hooks{}); !errors.Is(err, ErrStale) {
+			t.Error("same bytes, replaced file must require new review")
+		}
+	}
+	p = preview(t, w, v2)
+	changed := p.stamp.ModTime().Add(-time.Minute)
+	if err = os.Chtimes(w.Path(), changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Apply(t.Context(), p, Hooks{}); !errors.Is(err, ErrStale) {
+		t.Error("changed modification time must require new review")
+	}
+	assertDisk(t, w, v1)
 }
 
 func TestFailedFirstImportStopsAndRemovesCandidate(t *testing.T) {

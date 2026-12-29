@@ -87,22 +87,27 @@ func (w *Workspace) Load() (*Document, error) {
 // Preview always reads the actual disk contents. Use PreviewAt when the
 // editor already knows which version it is modifying.
 func (w *Workspace) Preview(candidate []byte) (*Preview, error) {
-	base, err := readFile(w.Path())
-	if err != nil {
-		return nil, err
-	}
-	return compare(base, candidate, true)
+	return w.preview(nil, candidate)
 }
 
 func (w *Workspace) PreviewAt(baseVersion string, candidate []byte) (*Preview, error) {
-	base, err := readFile(w.Path())
+	return w.preview(&baseVersion, candidate)
+}
+
+func (w *Workspace) preview(baseVersion *string, candidate []byte) (*Preview, error) {
+	base, stamp, err := readSnapshot(w.Path())
 	if err != nil {
 		return nil, err
 	}
-	if versionOf(base) != baseVersion {
+	if baseVersion != nil && versionOf(base) != *baseVersion {
 		return nil, ErrStale
 	}
-	return compare(base, candidate, true)
+	p, err := compare(base, candidate, true)
+	if err != nil {
+		return nil, err
+	}
+	p.stamp = stamp
+	return p, nil
 }
 
 // Apply confirms exactly this preview. It checks the disk version before the
@@ -120,6 +125,7 @@ func (w *Workspace) Apply(ctx context.Context, p *Preview, h Hooks) (*Document, 
 	if err != nil || p.InvalidBase != review.InvalidBase || !reflect.DeepEqual(p.Hunks, review.Hunks) {
 		return nil, ErrStale
 	}
+	review.stamp = p.stamp
 	p = review
 	lock, err := w.lock()
 	if err != nil {
@@ -130,7 +136,7 @@ func (w *Workspace) Apply(ctx context.Context, p *Preview, h Hooks) (*Document, 
 	if err != nil {
 		return nil, err
 	}
-	if err = w.expect(p.BaseVersion); err != nil {
+	if err = w.expectBase(p); err != nil {
 		return nil, err
 	}
 	if h.Check != nil {
@@ -141,7 +147,7 @@ func (w *Workspace) Apply(ctx context.Context, p *Preview, h Hooks) (*Document, 
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err = w.expect(p.BaseVersion); err != nil {
+	if err = w.expectBase(p); err != nil {
 		return nil, err
 	}
 
@@ -159,7 +165,7 @@ func (w *Workspace) Apply(ctx context.Context, p *Preview, h Hooks) (*Document, 
 			if e := ctx.Err(); e != nil {
 				return e
 			}
-			return w.expect(p.BaseVersion)
+			return w.expectBase(p)
 		})
 		if err != nil {
 			return nil, errors.Join(err, w.saveState(state))
@@ -190,6 +196,12 @@ func (w *Workspace) Apply(ctx context.Context, p *Preview, h Hooks) (*Document, 
 	if h.Apply != nil {
 		if err = h.Apply(ctx, p.Raw()); err != nil {
 			return fail(&callbackError{ErrApply, err})
+		}
+		if err = ctx.Err(); err != nil {
+			return fail(err)
+		}
+		if err = w.expect(p.Version); err != nil {
+			return fail(err)
 		}
 		if err = w.snapshot(p.next); err != nil {
 			return fail(err)
