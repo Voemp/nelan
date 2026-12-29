@@ -94,6 +94,23 @@ func (w *Workspace) PreviewAt(baseVersion string, candidate []byte) (*Preview, e
 	return w.preview(&baseVersion, candidate)
 }
 
+// Revise recomputes the display against the same on-disk file. Partial
+// adoption of an external edit must never grant a fresh file identity.
+func (w *Workspace) Revise(base *Preview, candidate []byte) (*Preview, error) {
+	if base == nil || versionOf(base.base) != base.BaseVersion {
+		return nil, ErrStale
+	}
+	if err := w.expectBase(base); err != nil {
+		return nil, err
+	}
+	p, err := compare(base.base, candidate, true)
+	if err != nil {
+		return nil, err
+	}
+	p.stamp = base.stamp
+	return p, nil
+}
+
 func (w *Workspace) preview(baseVersion *string, candidate []byte) (*Preview, error) {
 	base, stamp, err := readSnapshot(w.Path())
 	if err != nil {

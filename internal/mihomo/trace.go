@@ -17,18 +17,19 @@ func MatchSOCKS(s Snapshot, conn net.Conn, address string) (Connection, bool) {
 	from, a := conn.LocalAddr().(*net.TCPAddr)
 	to, b := conn.RemoteAddr().(*net.TCPAddr)
 	host, port, err := net.SplitHostPort(address)
-	if !a || !b || from == nil || to == nil || !from.IP.IsLoopback() || !to.IP.IsLoopback() || from.Port == 0 || to.Port == 0 || err != nil || port == "" || host == "" {
+	if !a || !b || from == nil || to == nil || !from.IP.IsLoopback() || !to.IP.IsLoopback() ||
+		from.Zone != "" || to.Zone != "" || from.Port <= 0 || from.Port > 65535 || to.Port <= 0 || to.Port > 65535 || err != nil || port == "" || host == "" {
 		return zero, false
 	}
 	var result Connection
 	for _, x := range s.Connections {
 		m := x.Metadata
-		if !strings.EqualFold(m.Network, "tcp") || !strings.EqualFold(m.Type, "socks5") ||
+		if !strings.EqualFold(m.Network, "tcp") ||
 			m.SourcePort != strconv.Itoa(from.Port) || !from.IP.Equal(net.ParseIP(m.SourceIP)) ||
 			m.InboundPort != strconv.Itoa(to.Port) || !to.IP.Equal(net.ParseIP(m.InboundIP)) {
 			continue
 		}
-		if x.ID == "" || result.ID != "" || m.DestinationPort != port {
+		if !connectionID.MatchString(x.ID) || result.ID != "" || m.DestinationPort != port || !strings.EqualFold(m.Type, "socks5") {
 			return zero, false
 		}
 		if ip := net.ParseIP(host); ip != nil {
@@ -40,5 +41,17 @@ func MatchSOCKS(s Snapshot, conn net.Conn, address string) (Connection, bool) {
 		}
 		result = x
 	}
-	return result, result.ID != ""
+	if result.ID == "" {
+		return zero, false
+	}
+	count := 0
+	for _, x := range s.Connections {
+		if x.ID == result.ID {
+			count++
+		}
+	}
+	if count != 1 {
+		return zero, false
+	}
+	return result, true
 }

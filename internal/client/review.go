@@ -95,7 +95,10 @@ func (m *Manager) Partial(r *Review, ids ...int) (*Review, error) {
 	if Version(state.Document) != Version(r.Before) {
 		return nil, profile.ErrStale
 	}
-	f, err := m.files.PreviewAt(r.File.BaseVersion, p.Raw())
+	if r.File == r.Diff {
+		return m.review(state, r.Source, p, r.External)
+	}
+	f, err := m.files.Revise(r.File, p.Raw())
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +163,8 @@ func (m *Manager) review(s *State, source string, file *profile.Preview, externa
 			known[l.Network+l.Address] = true
 		}
 	}
+	probes := 0
+	limited := false
 	conflicts := d.CheckPorts(func(network, address string) error {
 		if known[network+address] {
 			return nil
@@ -168,8 +173,16 @@ func (m *Manager) review(s *State, source string, file *profile.Preview, externa
 		if !net.ParseIP(host).IsLoopback() {
 			return nil
 		}
+		if probes >= 256 {
+			limited = true
+			return nil
+		}
+		probes++
 		return profile.ProbePort(network, address)
 	})
+	if limited {
+		r.Warnings = append(r.Warnings, "监听端口较多，已检查前 256 个新增回环端口，其余需要在启用后核对。")
+	}
 	for _, c := range conflicts {
 		r.Blockers = append(r.Blockers, fmt.Sprintf("第 %d 行 · %s 的 %s 端口 %d 不可用", c.Line, c.Path, strings.ToUpper(c.Network), c.Port))
 	}

@@ -13,7 +13,9 @@ import (
 	"nelan/internal/access"
 	"nelan/internal/app"
 	"nelan/internal/mihomo"
+	"nelan/internal/network"
 	"nelan/internal/profile"
+	"nelan/internal/store"
 	"nelan/internal/traffic"
 )
 
@@ -94,6 +96,7 @@ type Manager struct {
 	index            *Index
 	journal          bool
 	terminal         string
+	entry            *network.HTTPProxy
 	history          traffic.History
 	proxies          map[string]mihomo.Proxy
 	selections       []Selection
@@ -207,6 +210,11 @@ func (m *Manager) Start(ctx context.Context, automatic bool) (err error) {
 		defer cancel()
 		return errors.Join(err, m.stopLocked(cleanup))
 	}
+	if automatic && m.service != nil && m.service.LastNetworkMode() == store.ModeProxy && !m.doc.Tun && m.terminal == "" {
+		if err = m.setProxy(ctx, true); err != nil {
+			return err
+		}
+	}
 	if !automatic && m.service != nil {
 		if err = m.service.SetCorePaused(false); err != nil {
 			return err
@@ -261,6 +269,10 @@ func (m *Manager) Close(ctx context.Context) error {
 		errs = append(errs, m.proxy.Set(ctx, false))
 	}
 	errs = append(errs, m.halt(ctx))
+	if m.entry != nil {
+		errs = append(errs, m.entry.Close())
+		m.terminal, m.entry = "", nil
+	}
 	if m.access != nil {
 		errs = append(errs, m.access.Close())
 	}
@@ -311,6 +323,9 @@ func (m *Manager) Poll(ctx context.Context) error {
 		return net.ErrClosed
 	}
 	if m.live == nil {
+		if m.proxyActive() != m.State().Proxy {
+			m.publish()
+		}
 		return nil
 	}
 	defer m.publish()
