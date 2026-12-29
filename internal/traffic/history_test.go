@@ -10,6 +10,18 @@ var epoch = time.Unix(1_000_000, 0)
 
 func offset(sec int) time.Time { return epoch.Add(time.Duration(sec) * time.Second) }
 
+func TestEngineRevisionPredatesFirstSample(t *testing.T) {
+	var h History
+	h.Change(epoch, "current")
+	live := []Record{{CoreID: "retained", Started: offset(1), Version: "earlier"}}
+	h.Observe(Frame{Run: "service", At: offset(5), Live: live})
+	live[0].Version = "current"
+	h.Observe(Frame{Run: "service", At: offset(6), Live: live})
+	if h.Snapshot().Records[0].Version != "earlier" {
+		t.Fatal("embedded revision was rewritten")
+	}
+}
+
 func TestHistoryKeepsRouteAndVersionAfterReload(t *testing.T) {
 	var h History
 	h.Change(epoch, "a")

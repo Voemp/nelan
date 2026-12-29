@@ -227,7 +227,12 @@ func (h *History) Observe(f Frame) {
 		} else {
 			r.ID = f.Run + "/c/" + r.CoreID + "/" + strconv.FormatInt(r.Started.UnixNano(), 10)
 			r.Seen = f.At
-			r.Version = h.versionAt(r.Started)
+			// An embedded engine can identify the exact version attached
+			// to a tracker, including flows predating the foreground app.
+			// Desktop sidecars provide timestamps only.
+			if r.Version == "" {
+				r.Version = h.versionAt(r.Started)
+			}
 			r.State = Active
 			r.Chain = slices.Clone(r.Chain)
 		}
