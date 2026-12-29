@@ -145,16 +145,23 @@ func (c *catalog) current(id item) bool {
 	return id.group != "" && id.name != "" && c.live[id.group].Now == id.name
 }
 
+func (c *catalog) selectionProblem(group string) string {
+	g, live := c.groups[group], c.live[group]
+	switch {
+	case g == nil || !strings.EqualFold(g.Type, "select"):
+		return "仅手动选择组可用，其他策略由内核处理"
+	case len(live.All) == 0:
+		return "内核未报告组成员"
+	case !strings.EqualFold(live.Type, "selector") && !strings.EqualFold(live.Type, "select"):
+		return "内核未确认手动选择组"
+	case live.Now == "" || !g.active[live.Now]:
+		return "内核未确认当前线路"
+	}
+	return ""
+}
+
 func (c *catalog) selectable(id item) bool {
-	g := c.groups[id.group]
-	if g == nil || !strings.EqualFold(g.Type, "select") || !g.active[id.name] || c.current(id) {
-		return false
-	}
-	switch strings.ToLower(c.live[id.group].Type) {
-	case "selector", "select", "":
-		return true
-	}
-	return false
+	return c.selectionProblem(id.group) == "" && c.groups[id.group].active[id.name] && !c.current(id)
 }
 
 func (c *catalog) kind(name string) string {
