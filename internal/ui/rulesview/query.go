@@ -134,14 +134,7 @@ func (v *view) queryBar() {
 		},
 			kit.WithVariant(kit.ButtonGhost), kit.WithKey("rules-more"), kit.WithOnClick(func() { f.more.Set(true) }))
 		kit.Button("规则推演", kit.WithVariant(kit.ButtonPrimary), kit.WithKey("rules-run"), kit.WithOnClick(v.run))
-		kit.SelectDynamic(f.expected, func() []string { return append([]string{""}, v.p.Targets()...) },
-			kit.WithAriaLabel("期望策略"), kit.WithKey("rules-expected"), kit.WithSelectWidth(126), kit.WithStyle(style.Width(138)),
-			kit.WithSelectFormat(func(s string) (string, string) {
-				if s == "" {
-					return "未指定期望", ""
-				}
-				return s, ""
-			}))
+		v.targetPicker(f.expected, true)
 		button("收藏目标", "rules-save-favorite", kit.ButtonSecondary, v.saveFavorite, kit.WithDisabled(func() bool { return v.busy.Get() || v.favoriteErr != nil }))
 	})
 	kit.Modal(f.more, 540, v.conditions, kit.WithModalTitle("补充匹配条件"),

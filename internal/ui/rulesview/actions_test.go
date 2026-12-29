@@ -273,3 +273,36 @@ func TestUnmountAndRemountWhileLoading(t *testing.T) {
 	shown(t, tt, "第 1 条最先符合，选择 DIRECT")
 	assertCleanReactiveGraph(t, tt)
 }
+
+func TestLargeStrategyChooser(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("proxies:\n")
+	for i := 1; i <= 2500; i++ {
+		fmt.Fprintf(&b, "  - {name: '节点-%04d', type: http}\n", i)
+	}
+	b.WriteString("rules:\n  - DOMAIN-SUFFIX,example.org,DIRECT\n  - DOMAIN,docs.example.org,节点-2499\n  - MATCH,DIRECT\n")
+	data := []byte(b.String())
+	var preview string
+	tt := tester(t, Options{Current: func() []byte { return data }, Query: preset, Preview: func(_ string, data []byte) { preview = string(data) }}, 820, 618)
+	shown(t, tt, "更换策略")
+	pick := func(trigger, name string) {
+		t.Helper()
+		click(t, tt, trigger)
+		shown(t, tt, "筛选策略名称")
+		if len(tt.Texts()) > 250 {
+			t.Fatal("eagerly mounted all targets")
+		}
+		input(t, tt, "筛选策略名称", name)
+		click(t, tt, name)
+		click(t, tt, "使用策略")
+	}
+	pick("期望策略", "节点-2499")
+	shown(t, tt, "预览对调")
+	click(t, tt, "更换策略")
+	pick("新的策略", "节点-2500")
+	click(t, tt, "预览修改")
+	until(t, tt, "retarget", func() bool { return preview != "" })
+	if !strings.Contains(preview, "DOMAIN-SUFFIX,example.org,节点-2500") {
+		t.Fatal("wrong member")
+	}
+}

@@ -114,7 +114,7 @@ func (v *view) editor() {
 				})
 			}
 			if e.kind == retarget {
-				kit.Select(target, v.p.Targets(), kit.WithFullWidth(), kit.WithKey("rule-new-target"), kit.WithAriaLabel("新的策略"))
+				v.targetPicker(target, false)
 			}
 			ui.Text("仅生成候选。请在主工作区查看差异和影响，再决定是否应用。").Style(kit.TextMuted)
 			ui.Show(func() bool { return v.notice.Get() != "" }, func() { ui.Text(v.notice).Style(kit.TextMuted, style.TextColor(kit.Tokens.Danger), style.MaxLines(2)) })
