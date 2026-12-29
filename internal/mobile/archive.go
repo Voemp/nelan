@@ -43,7 +43,12 @@ type index struct {
 	Current  revision
 	History  []revision
 	LastGood string
-	Pending  *revision
+	Pending  *pending
+}
+
+type pending struct {
+	revision
+	Mode, PackageName string
 }
 
 func version(raw []byte) string {
