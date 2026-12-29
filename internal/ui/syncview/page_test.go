@@ -247,6 +247,35 @@ func TestClipboardAndManuallyProvidedBaseline(t *testing.T) {
 	assertCleanReactiveGraph(t, tt)
 }
 
+func TestExampleNeedsNoAuthorizationOrNetwork(t *testing.T) {
+	opts := testOptions(t)
+	opts.Secrets = nil
+	opts.Module = ""
+	var candidate []byte
+	opts.Preview = func(source string, raw []byte) { candidate = raw }
+	tt := ui.NewTester(func() {
+		mount(opts, route(func(*http.Request) (*http.Response, error) {
+			t.Error("network request from example")
+			return nil, fmt.Errorf("no network")
+		}))
+	}, 760, 580)
+	defer tt.Close()
+	click(t, tt, "YAML 覆写")
+	click(t, tt, "比较示例规则")
+	until(t, tt, "已选 0 项，共 3 项可用")
+	if tt.HasText("重建基线") || tt.HasText("确认对应并建立基线") {
+		t.Fatal("example used persisted baseline")
+	}
+	click(t, tt, "选择 rules / DOMAIN docs.example.org")
+	click(t, tt, "预览更改")
+	until(t, tt, "docs.example.org")
+	click(t, tt, "送交审阅")
+	if !bytes.Contains(candidate, []byte("npmjs.org,开发")) || bytes.Index(candidate, []byte("DOMAIN,docs")) >= bytes.Index(candidate, []byte("DOMAIN-SUFFIX,example")) {
+		t.Fatal("example changed more than the selection")
+	}
+	assertCleanReactiveGraph(t, tt)
+}
+
 type route func(*http.Request) (*http.Response, error)
 
 func (f route) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

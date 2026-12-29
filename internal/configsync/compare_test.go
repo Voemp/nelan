@@ -221,3 +221,27 @@ func TestOrderRoundTripWithRepeatedRules(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineExampleRequiresUniqueUnmodifiedRules(t *testing.T) {
+	const groups = "proxy-groups: [{name: 开发, type: select, proxies: [DIRECT]}, {name: 国际, type: select, proxies: [DIRECT]}]\n"
+	original := groups + ruleDoc("DOMAIN,local.test,DIRECT", npm, figma, "DOMAIN,other.test,国际", suffix, docs, last)
+	p, err := ExampleRules([]byte(original))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Changes) != 3 || len(changeIDs(p, Move)) != 1 || len(changeIDs(p, Modify)) != 2 {
+		t.Fatalf("example %+v", p.Changes)
+	}
+	out := merge(t, p, Move)
+	again, err := ExampleRules(out)
+	if err != nil || len(changeIDs(again, Aligned)) != 1 || len(changeIDs(again)) != 2 {
+		t.Fatalf("aligned example: %+v %v", again, err)
+	}
+	// An edited policy, duplicate predicate and nonadjacent pair require
+	// independent manual review. None may be silently "fixed".
+	edited := groups + ruleDoc("DOMAIN-SUFFIX,npmjs.org,DIRECT", figma, figma, suffix, "DOMAIN,custom.test,DIRECT", docs, last)
+	p, err = ExampleRules([]byte(edited))
+	if err != nil || len(changeIDs(p)) != 0 || len(changeIDs(p, Conflict)) != 3 {
+		t.Fatalf("untrusted example: %+v %v", p, err)
+	}
+}

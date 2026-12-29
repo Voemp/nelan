@@ -164,6 +164,11 @@ func (p *page) sources() {
 				case "paste":
 					p.field(p.pasteName, "覆写来源名称", "paste-name", "每次比较同一份覆写时使用相同名称", false)
 					ui.Text("复制上游 YAML 后点击下方按钮。仅在点击时读取剪贴板，不执行脚本。").Style(kit.TextMuted)
+					ui.Divider()
+					ui.Row().Style(row, s.Wrap(true)).Children(func() {
+						ui.Text("离线示例仅比较 rules 中两处策略与一次顺序调整，不读取剪贴板或仓库。").Style(kit.TextMuted, flex)
+						p.button("比较示例规则", "example", kit.ButtonSoftAccent, p.example)
+					})
 				default:
 					p.githubForm()
 				}

@@ -37,7 +37,7 @@ func (p *page) differences(v *comparison) {
 			kit.Select(filter, []string{"全部差异", "仅可选项", "仅冲突", "保留本地", "已一致"}, kit.WithSelectWidth(112),
 				kit.WithAriaLabel("筛选差异"), kit.WithSelectSize(kit.SizeSM))
 		})
-		if !v.provisional() {
+		if !v.provisional() && !v.example {
 			p.button("重建基线", "reset-base", kit.ButtonGhost, func() { p.recompare(v, "align") })
 		}
 	})
@@ -50,7 +50,11 @@ func (p *page) differences(v *comparison) {
 	}
 	ui.DynamicOn(mode.Get, func(tab string) {
 		if tab == "checks" {
-			ui.Text("仅检查来源文件。选择变更后会结合本机其他模块重新预检。").Style(kit.TextCaption, s.Padding(8, 20))
+			hint := "仅检查来源文件。选择变更后会结合本机其他模块重新预检。"
+			if v.example {
+				hint = "示例基于当前配置。选择变更后会重新预检。"
+			}
+			ui.Text(hint).Style(kit.TextCaption, s.Padding(8, 20))
 			findingsList(v.findings)
 			return
 		}

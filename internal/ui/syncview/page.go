@@ -41,6 +41,7 @@ type Options struct {
 type source struct {
 	id, label, module string
 	raw               []byte
+	example           bool
 }
 
 type comparison struct {
@@ -234,8 +235,20 @@ func (p *page) compare() {
 	})
 }
 
+func (p *page) example() {
+	local := p.current()
+	s := source{example: true, label: "示例覆写 · rules.yaml", module: "rules", raw: local}
+	p.run("正在比较示例规则", func(context.Context) (func(), error) { return p.compared(s, local, nil, nil) })
+}
+
 func (p *page) compared(s source, local, base, proposed []byte) (func(), error) {
-	plan, err := configsync.Compare(base, local, s.raw, s.module)
+	var plan *configsync.Plan
+	var err error
+	if s.example {
+		plan, err = configsync.ExampleRules(local)
+	} else {
+		plan, err = configsync.Compare(base, local, s.raw, s.module)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +275,10 @@ func (p *page) compared(s source, local, base, proposed []byte) (func(), error) 
 // Recompare uses the already downloaded bytes. Fetching a later revision is a
 // distinct action on the source screen.
 func (p *page) recompare(v *comparison, mode string) {
+	if v.example {
+		p.example()
+		return
+	}
 	local := p.current()
 	var proposed []byte
 	if mode == "paste" {
