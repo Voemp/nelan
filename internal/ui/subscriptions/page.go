@@ -75,13 +75,16 @@ func Page(opts Options) {
 	}
 	root := ui.Column().Key("subscriptions").Style(flex, s.Gap(14), s.Overflow(s.Clip))
 	size := root.Size()
-	p.compact = func() bool { return size.Get().Width < 660 }
+	p.compact = ui.NewMemo(func() bool { return size.Get().Width < 560 }).Get
 	p.height = func() float32 { return size.Get().Height }
+	root.Style(s.When(p.compact, s.Gap(8)))
 	root.Children(func() {
 		ui.Show(func() bool { return p.problem.Get() != "" }, func() {
 			ui.Row().Style(bar, s.Background(kit.Tokens.DangerSoft), s.Padding(8, 12), s.Radius(8)).Children(func() {
 				kit.Icon(kit.IconAlert, 16, kit.Tokens.Danger)
-				ui.Text(p.problem).Style(kit.TextBody, fill, s.TextColor(kit.Tokens.DangerText))
+				ui.ScrollView().Style(fill, s.MaxHeight(80)).Children(func() {
+					ui.Text(p.problem).Style(kit.TextBody, s.Width(s.Fill), s.NoShrink(true))
+				})
 				p.button("重新载入", "sub-reload", kit.ButtonGhost, p.load)
 			})
 		})
@@ -89,7 +92,7 @@ func Page(opts Options) {
 			ui.Row().Style(bar).Children(func() {
 				kit.StatusBadgeLoading(p.busy, func() kit.StatusTone { return kit.ToneAccent }, p.working)
 				ui.Show(func() bool { return p.busy.Get() == fetching }, func() {
-					kit.Button("取消读取", kit.WithSize(kit.SizeSM), kit.WithOnClick(func() {
+					kit.Button("取消读取", kit.WithSize(kit.SizeSM), p.buttonStyle(), kit.WithOnClick(func() {
 						if p.cancel != nil {
 							p.cancel()
 						}
@@ -105,6 +108,9 @@ func Page(opts Options) {
 				p.editor(view.catalog, view.id)
 			case "history":
 				p.history(view.catalog)
+			case "origins":
+				p.header("节点归属", func() { p.home(view.catalog) }, nil)
+				p.provenance(view.catalog, p.selected, true)
 			case "review":
 				p.review(view)
 			case "policy":
@@ -287,8 +293,28 @@ func (p *page) submit(v screen) {
 	})
 }
 
-func (p *page) button(title, key string, variant kit.ButtonVariant, click func()) ui.Element {
-	return kit.Button(title, kit.WithKey(key), kit.WithVariant(variant), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.working), kit.WithOnClick(click))
+func (p *page) wide() bool { return !p.compact() }
+
+func (p *page) buttonStyle() kit.CommonOption {
+	return kit.WithStyle(s.When(p.compact, s.Height(kit.ControlHeight(kit.SizeLG)), s.PaddingX(10), s.FontSize(13.5)))
+}
+
+func (p *page) button(title, key string, variant kit.ButtonVariant, click func(), options ...kit.ButtonOption) ui.Element {
+	return kit.Button(title, append(options, kit.WithKey(key), kit.WithVariant(variant), kit.WithSize(kit.SizeSM),
+		p.buttonStyle(), kit.WithDisabled(p.working), kit.WithOnClick(click))...)
+}
+
+func (p *page) iconButton(icon *ui.SVG, label, key string, variant kit.ButtonVariant, click func()) {
+	kit.IconButton(icon, label, kit.WithKey(key), kit.WithSize(kit.SizeSM), kit.WithVariant(variant),
+		kit.WithStyle(s.When(p.compact, s.Size(kit.ControlHeight(kit.SizeLG)))), kit.WithDisabled(p.working), kit.WithOnClick(click))
+}
+
+func (p *page) checkbox(value *ui.Signal[bool], label, key string) ui.Element {
+	el := kit.Checkbox(value, label, key).Style(s.When(p.compact, s.MinHeight(kit.ControlHeight(kit.SizeLG))))
+	if label == "" {
+		el.Style(s.When(p.compact, s.Width(kit.ControlHeight(kit.SizeLG)), s.Justify(s.Center)))
+	}
+	return el
 }
 
 func (p *page) header(title string, back func(), actions func()) {
@@ -329,14 +355,12 @@ func (p *page) sources(c *sub.Catalog) {
 	}
 	p.header("订阅来源", nil, func() {
 		if c.Pending != nil {
-			kit.IconButton(kit.IconRefresh, "刷新批准记录", kit.WithKey("sub-refresh-approval"), kit.WithVariant(kit.ButtonGhost), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.working), kit.WithOnClick(p.load))
+			p.iconButton(kit.IconRefresh, "刷新批准记录", "sub-refresh-approval", kit.ButtonGhost, p.load)
 		}
-		p.button("处理历史", "sub-history", kit.ButtonSecondary, func() {
-			run(p, "正在读取历史", func(context.Context) (*sub.Catalog, error) { return p.lib.Load() }, func(fresh *sub.Catalog) { p.show(screen{kind: "history", catalog: fresh}) })
-		})
-		kit.Button("添加订阅", kit.WithKey("sub-add"), kit.WithIcon(kit.IconPlus), kit.WithVariant(kit.ButtonPrimary), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.working), kit.WithOnClick(func() { edit("") }))
+		ui.Show(p.wide, p.historyButton)
+		p.button("添加订阅", "sub-add", kit.ButtonPrimary, func() { edit("") }, kit.WithIcon(kit.IconPlus))
 	})
-	count := func() int {
+	count := ui.NewMemo(func() int {
 		n := 0
 		for _, src := range c.Sources {
 			if selected[src.ID].Get() {
@@ -344,23 +368,9 @@ func (p *page) sources(c *sub.Catalog) {
 			}
 		}
 		return n
-	}
-	ui.Row().Style(bar).Children(func() {
-		kit.Button(func() string {
-			if count() == len(c.Sources) {
-				return "取消全选"
-			}
-			return "全选"
-		},
-			kit.WithKey("sub-all"), kit.WithVariant(kit.ButtonGhost), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.working), kit.WithOnClick(func() {
-				all := ui.Untrack(count) != len(c.Sources)
-				for _, src := range c.Sources {
-					selected[src.ID].Set(all)
-				}
-			}))
-		ui.Text(func() string { return fmt.Sprintf("已选 %d / %d", count(), len(c.Sources)) }).Style(kit.TextMuted, fill, line)
-		kit.Checkbox(p.dedupe, "跨源去重", "sub-dedupe")
-		kit.Button("预览所选", kit.WithVariant(kit.ButtonSoftAccent), kit.WithKey("sub-aggregate"), kit.WithSize(kit.SizeSM),
+	}).Get
+	aggregate := func() {
+		kit.Button("预览所选", kit.WithVariant(kit.ButtonSoftAccent), kit.WithKey("sub-aggregate"), kit.WithSize(kit.SizeSM), p.buttonStyle(),
 			kit.WithDisabled(func() bool { return p.working() || count() == 0 }), kit.WithOnClick(func() {
 				var sources []sub.Source
 				for _, src := range c.Sources {
@@ -370,16 +380,35 @@ func (p *page) sources(c *sub.Catalog) {
 				}
 				prepare(sources)
 			}))
+	}
+	ui.Row().Style(bar, s.When(p.compact, s.Gap(4))).Children(func() {
+		kit.Button(func() string {
+			if count() == len(c.Sources) {
+				return "取消全选"
+			}
+			return "全选"
+		},
+			kit.WithKey("sub-all"), kit.WithVariant(kit.ButtonGhost), kit.WithSize(kit.SizeSM), p.buttonStyle(), kit.WithDisabled(p.working), kit.WithOnClick(func() {
+				all := ui.Untrack(count) != len(c.Sources)
+				for _, src := range c.Sources {
+					selected[src.ID].Set(all)
+				}
+			}))
+		ui.Text(func() string { return fmt.Sprintf("已选 %d / %d", count(), len(c.Sources)) }).Style(kit.TextMuted, fill, line)
+		p.checkbox(p.dedupe, "跨源去重", "sub-dedupe")
+		ui.Show(p.wide, aggregate)
 	})
 	ui.Divider()
 	list := ui.List(func() []sub.Source { return c.Sources }, func(src sub.Source) string { return src.ID }, func(src sub.Source, _ ui.ListRow) {
-		ui.Row().Style(bar, s.Padding(10, 2)).Children(func() {
-			kit.Checkbox(selected[src.ID], "", "sub-choose-"+src.ID).Label("选择 " + src.Name)
-			ui.Show(func() bool { return !p.compact() }, func() { kit.IconTile(kit.IconServer, kit.ToneAccent, 36) })
+		info := func() {
+			p.checkbox(selected[src.ID], "", "sub-choose-"+src.ID).Label("选择 " + src.Name)
+			ui.Show(p.wide, func() { kit.IconTile(kit.IconServer, kit.ToneAccent, 36) })
 			ui.Column().Style(fill, s.Gap(4)).Children(func() {
-				ui.Text(src.Name).Style(kit.TextSection, line)
-				ui.Text(summary(c, src)).Style(kit.TextCaption, line)
+				ui.Text(src.Name).Style(kit.TextSection, s.SingleLine(p.wide))
+				ui.Text(summary(c, src)).Style(kit.TextCaption, s.SingleLine(p.wide))
 			})
+		}
+		actions := func() {
 			if len(c.Sources) > 1 {
 				i := slices.IndexFunc(c.Sources, func(v sub.Source) bool { return v.ID == src.ID })
 				for _, delta := range []int{-1, 1} {
@@ -399,22 +428,50 @@ func (p *page) sources(c *sub.Catalog) {
 					})
 				}
 			}
+			ui.Show(p.compact, func() { ui.Box().Style(fill) })
 			p.button("预览更新", "sub-preview-"+src.ID, kit.ButtonSecondary, func() { prepare([]sub.Source{src}) })
-			kit.IconButton(kit.IconEdit, "编辑 "+src.Name, kit.WithKey("sub-edit-"+src.ID), kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost), kit.WithDisabled(p.working), kit.WithOnClick(func() {
-				edit(src.ID)
-			}))
+			p.iconButton(kit.IconEdit, "编辑 "+src.Name, "sub-edit-"+src.ID, kit.ButtonGhost, func() { edit(src.ID) })
+		}
+		ui.Show(p.compact, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(6, 6, 0, 0)).Children(func() {
+				ui.Row().Style(bar, s.Gap(4)).Children(info)
+				ui.Row().Style(bar, s.Gap(4)).Children(actions)
+				ui.Divider()
+			})
+		}, func() {
+			ui.Row().Style(bar, s.Padding(10, 2)).Children(func() {
+				info()
+				actions()
+			})
 		})
 	}).Style(flex, s.Padding(0)).Key("sub-sources").Label("订阅来源列表")
 	if len(c.Links) > 0 {
-		list.Style(s.MaxHeight(func() float32 { return min(float32(len(c.Sources))*74, max(74, p.height()*.40)) }))
-		p.provenance(c, selected)
+		list.Style(s.MaxHeight(func() float32 {
+			if p.compact() {
+				return p.height()
+			}
+			return min(float32(len(c.Sources))*74, max(74, p.height()*.40))
+		}))
+		ui.Show(p.wide, func() { p.provenance(c, selected, false) })
 	}
 	ui.Text("按列表顺序聚合。仅在你预览时读取来源，批准后才会写入当前配置。").Style(kit.TextCaption, s.NoShrink(true))
+	ui.Show(p.compact, func() {
+		ui.Row().Style(bar, s.Gap(6)).Children(func() {
+			p.historyButton()
+			if len(c.Links) > 0 {
+				p.button("节点归属", "sub-origin-page", kit.ButtonSecondary, func() {
+					p.show(screen{kind: "origins", catalog: c})
+				})
+			}
+			ui.Box().Style(fill)
+			aggregate()
+		})
+	})
 }
 
 // Show the approved associations without fetching any subscription. These
 // are historical positions, deliberately distinct from live or draft state.
-func (p *page) provenance(c *sub.Catalog, selected map[string]*ui.Signal[bool]) {
+func (p *page) provenance(c *sub.Catalog, selected map[string]*ui.Signal[bool], separate bool) {
 	query := ui.NewSignal("")
 	labels := make(map[string]string, len(c.Sources))
 	for _, src := range c.Sources {
@@ -440,29 +497,55 @@ func (p *page) provenance(c *sub.Catalog, selected map[string]*ui.Signal[bool]) 
 		}
 		return out
 	}, nil)
-	ui.Divider()
+	search := func() {
+		kit.TextField(query, kit.WithKey("sub-origin-filter"), kit.WithInputSize(kit.SizeSM), kit.WithAriaLabel("查找节点归属"),
+			kit.WithPlaceholder("按名称、原名或来源查找"), kit.WithLeadingIcon(kit.IconSearch),
+			kit.WithStyle(fill, s.When(p.compact, s.Height(kit.ControlHeight(kit.SizeLG)))))
+	}
+	if !separate {
+		ui.Divider()
+	}
 	ui.Row().Style(bar).Children(func() {
 		ui.Text("上次批准的节点").Style(kit.TextSection, line)
 		ui.Text(func() string { return fmt.Sprintf("%d / %d", len(filtered.Get()), len(c.Links)) }).Style(kit.TextCaption, line)
-		kit.TextField(query, kit.WithKey("sub-origin-filter"), kit.WithInputSize(kit.SizeSM), kit.WithAriaLabel("查找节点归属"), kit.WithPlaceholder("按名称、原名或来源查找"), kit.WithLeadingIcon(kit.IconSearch), kit.WithStyle(fill))
+		if !separate {
+			search()
+		}
 	})
+	if separate {
+		ui.Row().Style(bar).Children(search)
+	}
 	ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
 		ui.Text("所选来源中没有匹配的节点。").Style(kit.TextMuted)
 	})
-	ui.List(filtered, func(link sub.Link) string { return link.SourceID + "\x00" + link.Name }, func(link sub.Link, _ ui.ListRow) {
-		ui.Row().Style(bar, s.Height(34), s.PaddingX(4)).Children(func() {
+	list := ui.List(filtered, func(link sub.Link) string { return link.SourceID + "\x00" + link.Name }, func(link sub.Link, _ ui.ListRow) {
+		ui.Row().Style(bar, s.Padding(6, 4)).Children(func() {
 			pos := "—"
 			if link.Position > 0 {
 				pos = fmt.Sprint(link.Position)
 			}
 			ui.Text(pos).Style(kit.TextCaption, s.Width(38), s.FontFeatures("tnum"))
+			if separate {
+				ui.Column().Style(fill, s.Gap(4)).Children(func() {
+					ui.Text(display(link.Name)).Style(kit.TextSection)
+					if link.Name != link.Remote {
+						ui.Text("原名 " + display(link.Remote)).Style(kit.TextCaption)
+					}
+					ui.Text(labels[link.SourceID]).Style(kit.TextMuted)
+				})
+				return
+			}
 			ui.Text(display(link.Name)).Style(kit.TextBody, fill, line)
 			if link.Name != link.Remote {
 				ui.Text("原名 "+display(link.Remote)).Style(kit.TextCaption, fill, line)
 			}
 			ui.Text(labels[link.SourceID]).Style(kit.TextMuted, s.MaxWidth(148), line)
 		})
-	}).RowHeight(34).Style(flex, s.Padding(0)).Key("sub-origins").Label("已批准的节点归属")
+	})
+	if !separate {
+		list.RowHeight(34)
+	}
+	list.Style(flex, s.Padding(0)).Key("sub-origins").Label("已批准的节点归属")
 }
 
 func summary(c *sub.Catalog, src sub.Source) string {
@@ -492,6 +575,14 @@ func summary(c *sub.Catalog, src sub.Source) string {
 	return label
 }
 
+func (p *page) historyButton() {
+	p.button("处理历史", "sub-history", kit.ButtonSecondary, func() {
+		run(p, "正在读取历史", func(context.Context) (*sub.Catalog, error) { return p.lib.Load() }, func(fresh *sub.Catalog) {
+			p.show(screen{kind: "history", catalog: fresh})
+		})
+	})
+}
+
 func (p *page) history(c *sub.Catalog) {
 	p.header("处理历史", func() { p.home(c) }, nil)
 	if len(c.History) == 0 {
@@ -500,6 +591,9 @@ func (p *page) history(c *sub.Catalog) {
 	}
 	ui.List(func() []sub.Record { return c.History }, func(r sub.Record) string { return r.Source }, func(r sub.Record, _ ui.ListRow) {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(8, 4), s.Gap(5)).Children(func() {
+			title := func() {
+				ui.Text(fmt.Sprintf("%s · %d 项变更", r.Mode, r.Changes)).Style(kit.TextSection, fill, s.SingleLine(p.wide))
+			}
 			ui.Row().Style(bar).Children(func() {
 				tone := kit.ToneNeutral
 				if r.Status == sub.Confirmed {
@@ -508,11 +602,12 @@ func (p *page) history(c *sub.Catalog) {
 					tone = kit.ToneAccent
 				}
 				kit.StatusBadge(r.Status, tone)
-				ui.Text(fmt.Sprintf("%s · %d 项变更", r.Mode, r.Changes)).Style(kit.TextSection, fill, line)
+				ui.Show(p.wide, title, func() { ui.Box().Style(fill) })
 				ui.Text(r.Time.Local().Format("2006-01-02 15:04")).Style(kit.TextCaption)
 			})
+			ui.Show(p.compact, title)
 			for _, report := range r.Reports {
-				ui.Text(fmt.Sprintf("%s   %s  ·  %d → %d 个节点  ·  版本 %.12s", report.Name, report.Format, report.Input, report.Output, report.Version)).Style(kit.TextMuted, line)
+				ui.Text(fmt.Sprintf("%s   %s  ·  %d → %d 个节点  ·  版本 %.12s", report.Name, report.Format, report.Input, report.Output, report.Version)).Style(kit.TextMuted, s.SingleLine(p.wide))
 			}
 		})
 	}).Style(flex).Label("订阅处理历史")

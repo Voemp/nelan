@@ -39,7 +39,7 @@ func (p *page) editor(c *sub.Catalog, id string) {
 	name, url, auth := ui.NewSignal(src.Name), ui.NewSignal(src.URL), ui.NewSignal(src.Authorization)
 	text, script := ui.NewSignal(src.Text), ui.NewSignal(src.Pipeline)
 	groups, before := ui.NewSignal(strings.Join(src.Groups, "，")), ui.NewSignal(src.Before)
-	showAuth, showText := ui.NewSignal(src.Authorization != ""), ui.NewSignal(false)
+	showAuth := ui.NewSignal(src.Authorization != "")
 	advanced := ui.NewSignal(src.Pipeline != "" || len(src.Groups) > 0 || src.Before != "")
 	confirm := ui.NewSignal(false)
 	kind := "url"
@@ -53,12 +53,16 @@ func (p *page) editor(c *sub.Catalog, id string) {
 	}
 	p.header(title, back, func() {
 		if id != "" {
-			kit.IconButton(kit.IconTrash, "移除来源", kit.WithKey("sub-remove"), kit.WithVariant(kit.ButtonDangerOutline), kit.WithSize(kit.SizeSM), kit.WithDisabled(p.working), kit.WithOnClick(func() { confirm.Set(true) }))
+			p.iconButton(kit.IconTrash, "移除来源", "sub-remove", kit.ButtonDangerOutline, func() { confirm.Set(true) })
+		} else if len(c.Sources) == 0 && len(c.History) > 0 {
+			p.historyButton()
 		}
 	})
 	ui.Show(confirm, func() {
-		ui.Text("移除“" + src.Name + "”及其凭据？").Style(kit.TextSection)
-		ui.Text("当前 YAML 中的节点会保留，今后不再从这个来源更新。已记录的处理历史仍可查看。").Style(kit.TextMuted)
+		ui.ScrollView().Style(flex, s.Gap(10)).Children(func() {
+			ui.Text("移除“"+src.Name+"”及其凭据？").Style(kit.TextSection, s.Width(s.Fill), s.NoShrink(true))
+			ui.Text("当前 YAML 中的节点会保留，今后不再从这个来源更新。已记录的处理历史仍可查看。").Style(kit.TextMuted, s.Width(s.Fill), s.NoShrink(true))
+		})
 		ui.Row().Style(bar).Children(func() {
 			p.button("取消", "sub-remove-cancel", kit.ButtonSecondary, func() { confirm.Set(false) })
 			p.button("确认移除", "sub-remove-confirm", kit.ButtonDanger, func() {
@@ -66,35 +70,59 @@ func (p *page) editor(c *sub.Catalog, id string) {
 			})
 		})
 	}, func() {
-		ui.ScrollView().Style(flex).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(14), s.Padding(2, 8, 16, 2)).Children(func() {
-				kit.Tabs(choice, func() []kit.TabItem {
-					return []kit.TabItem{{ID: "url", Label: "订阅地址"}, {ID: "text", Label: "粘贴内容"}}
-				}, kit.WithTabSize(kit.SizeSM), kit.WithKey("sub-input-kind"), kit.WithStyle(s.AlignSelf(s.Start)))
+		ui.ScrollView().Style(flex).Label("订阅表单").Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(14), s.When(p.compact, s.Gap(8)), s.Padding(2, 8, 16, 2)).Children(func() {
+				ui.DynamicOn(p.compact, func(compact bool) {
+					opts := []kit.TabsOption{kit.WithTabSize(kit.SizeSM), kit.WithKey("sub-input-kind"), kit.WithStyle(s.AlignSelf(s.Start))}
+					if compact {
+						opts = append(opts, kit.WithFullWidth(), kit.WithTabSize(kit.SizeMD))
+					}
+					kit.Tabs(choice, func() []kit.TabItem {
+						return []kit.TabItem{{ID: "url", Label: "订阅地址"}, {ID: "text", Label: "粘贴内容"}}
+					}, opts...)
+				})
 				field(name, "sub-name", "来源名称", "留空自动命名")
 				ui.Show(func() bool { return choice.Get() == "url" }, func() {
-					field(url, "sub-url", "订阅链接", "https://…", kit.WithPassword(true))
-					kit.Checkbox(showAuth, "使用 Authorization 请求头", "sub-auth-toggle")
+					// A newly pasted link always starts hidden, even if the user
+					// had revealed the previous link to check it.
+					pastes := ui.NewSignal(0)
+					ui.DynamicOn(pastes.Get, func(int) {
+						field(url, "sub-url", "订阅链接", "https://…", kit.WithPassword(true))
+					})
+					ui.Show(p.compact, func() {
+						ui.Row().Style(bar).Children(func() {
+							p.checkbox(showAuth, "使用请求认证", "sub-auth-toggle")
+							ui.Box().Style(fill)
+							p.button("粘贴链接", "sub-paste-url", kit.ButtonSoftAccent, func() {
+								if v := strings.TrimSpace(p.clipboard()); v != "" {
+									if strings.ContainsAny(v, "\r\n") {
+										p.problem.Set("链接只能有一行。导入节点或 YAML 请切换到“粘贴内容”。")
+										return
+									}
+									url.Set(v)
+									pastes.Set(pastes.Peek() + 1)
+								}
+							})
+						})
+					}, func() { p.checkbox(showAuth, "使用 Authorization 请求头", "sub-auth-toggle") })
 					ui.Show(showAuth, func() { field(auth, "sub-auth", "请求认证", "例如 Bearer …", kit.WithPassword(true)) })
 				}, func() {
+					showText := ui.NewSignal(false)
 					ui.Row().Style(bar).Children(func() {
 						p.button("从剪贴板粘贴", "sub-paste", kit.ButtonSoftAccent, func() {
-							v := p.c.Clipboard().Text()
-							if strings.TrimSpace(v) == "" {
-								p.problem.Set("剪贴板中没有文本")
-								return
+							if v := p.clipboard(); v != "" {
+								showText.Set(false)
+								text.Set(v)
 							}
-							p.problem.Set("")
-							text.Set(v)
 						})
 						ui.Text(func() string {
 							if text.Get() == "" {
 								return "支持完整 YAML、节点列表或 Base64 链接"
 							}
 							return fmt.Sprintf("已输入 %d 字节", len(text.Get()))
-						}).Style(kit.TextCaption, fill, line)
+						}).Style(kit.TextCaption, fill, s.SingleLine(p.wide))
 					})
-					kit.Checkbox(showText, "显示并编辑内容（可能包含认证信息）", "sub-show-text")
+					p.checkbox(showText, "显示并编辑内容（可能包含认证信息）", "sub-show-text").Style(s.Width(s.Fill))
 					ui.Show(showText, func() { area(text, "sub-text", "订阅内容", "在这里粘贴 YAML 或节点链接", 132) })
 				})
 				ui.Row().Style(bar).Children(func() {
@@ -102,12 +130,15 @@ func (p *page) editor(c *sub.Catalog, id string) {
 					ui.Text("来源和认证保存在本机凭据存储中。节点凭据会进入待审阅的 YAML。").Style(kit.TextCaption, fill)
 				})
 				ui.Divider()
-				kit.Checkbox(advanced, "筛选、重命名与分组", "sub-advanced")
+				p.checkbox(advanced, "筛选、重命名与分组", "sub-advanced")
 				ui.Show(advanced, func() {
-					field(groups, "sub-groups", "目标组", "用逗号分隔。留空沿用已有组成员")
-					field(before, "sub-before", "新增节点插入位置", "填写要排在其前面的节点名称，留空追加到末尾")
+					field(groups, "sub-groups", "目标组", "逗号分隔，留空沿用已有成员")
+					field(before, "sub-before", "新增节点插入位置", "节点名称，留空追加到末尾")
 					ui.Text("不存在的组会新建为手动选择组。已有组保留类型，新成员优先插在指定节点前。").Style(kit.TextCaption)
 					p.pipeline(script)
+				})
+				ui.Show(p.compact, func() {
+					ui.Text("保存来源不会更改当前配置。").Style(kit.TextCaption)
 				})
 			})
 		})
@@ -155,11 +186,21 @@ func (p *page) editor(c *sub.Catalog, id string) {
 			})
 		}
 		ui.Row().Style(bar).Children(func() {
-			ui.Text("送审前不会更改当前配置。").Style(kit.TextCaption, fill, line)
-			p.button("仅保存来源", "sub-save", kit.ButtonSecondary, func() { save(false) })
-			p.button("保存并预览", "sub-save-preview", kit.ButtonPrimary, func() { save(true) })
+			ui.Show(p.wide, func() { ui.Text("送审前不会更改当前配置。").Style(kit.TextCaption, fill, line) })
+			p.button("仅保存来源", "sub-save", kit.ButtonSecondary, func() { save(false) }).Style(s.When(p.compact, s.Grow(1)))
+			p.button("保存并预览", "sub-save-preview", kit.ButtonPrimary, func() { save(true) }).Style(s.When(p.compact, s.Grow(1)))
 		})
 	})
+}
+
+func (p *page) clipboard() string {
+	v := p.c.Clipboard().Text()
+	if strings.TrimSpace(v) == "" {
+		p.problem.Set("剪贴板中没有文本")
+		return ""
+	}
+	p.problem.Set("")
+	return v
 }
 
 func (p *page) pipeline(script *ui.Signal[string]) {
@@ -170,9 +211,11 @@ func (p *page) pipeline(script *ui.Signal[string]) {
 		"按名称降序": "sort desc", "字段映射": "map host => server", "条件赋值": "when ^指定线路 : set udp=true",
 	}
 	selected := ui.NewSignal(presets[0])
+	ui.Show(p.compact, func() { ui.Text("处理脚本").Style(kit.TextSection) })
 	ui.Row().Style(bar).Children(func() {
-		ui.Text("处理脚本").Style(kit.TextSection, fill)
-		kit.Select(selected, presets, kit.WithSelectSize(kit.SizeSM), kit.WithSelectWidth(122), kit.WithKey("sub-step"), kit.WithAriaLabel("处理指令"))
+		ui.Show(p.wide, func() { ui.Text("处理脚本").Style(kit.TextSection, fill) })
+		kit.Select(selected, presets, kit.WithSelectSize(kit.SizeSM), kit.WithSelectWidth(122), kit.WithKey("sub-step"), kit.WithAriaLabel("处理指令"),
+			kit.WithStyle(s.When(p.compact, s.Grow(1), s.Height(kit.ControlHeight(kit.SizeLG)))))
 		p.button("添加步骤", "sub-step-add", kit.ButtonSecondary, func() {
 			prev := strings.TrimSpace(script.Peek())
 			if prev != "" {
