@@ -1,5 +1,6 @@
 /build/
 /resources/*-*/bin/
+/resources/*-*/skills/
 /resources/*-*/mihomo.LICENSE
 /.mygo/
 mygo_windows_*.syso
