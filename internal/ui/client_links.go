@@ -60,27 +60,36 @@ func (v *clientView) locate(loc profile.Location, open bool) {
 		v.unresolved(loc.Version)
 		return
 	}
-	v.field.Set(current.Line)
 	if open && (v.w.sidebarCollapsed.Peek() || v.state.Peek().Terminal) {
 		v.expandEditor(true)
 	}
 	// A collapsed editor has no mounted observer. Sync its baseline before
 	// moving the caret, even when the expanded view will mount this frame.
 	v.editor.Sync()
-	if ui.Untrack(v.editor.Dirty) {
-		// A dirty buffer may have inserted or removed lines. Never apply
-		// a line number taken from the live version to a different text.
+	dirty := ui.Untrack(v.editor.Dirty)
+	first, _ := d.At(current.Line, 0)
+	if dirty || first.Column < current.Column {
+		// A draft may have moved the field, and a flow collection may have
+		// several items on one line. Resolve the actual field in both cases.
 		go func() {
 			ref := editor.ReferenceAt(string(d.Raw), current.Line, current.Column)
 			v.post(func() {
-				if d != v.doc.Peek() || !v.editor.LocateReference(ref) {
+				if d != v.doc.Peek() {
+					return
+				}
+				if v.editor.LocateReference(ref) {
+					v.field.Set(current.Line)
+				} else if dirty {
 					kit.ToastInfo(v.c, "草稿中的字段已更改或不唯一，已保留当前选择")
+				} else {
+					v.unresolved(current.Version)
 				}
 			})
 		}()
 		return
 	}
 	v.editor.Locate(current.Line)
+	v.field.Set(current.Line)
 }
 func (v *clientView) unresolved(version string) {
 	if version == "" || version == client.Version(v.doc.Peek()) {
