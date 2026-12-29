@@ -3,7 +3,12 @@ package nelan.internal.mobile.androidvpn
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.CancellationException
 
 private const val YAML = "# 原文 🚇\r\nmode: rule\r\n"
 private fun digest(yaml: String) = MessageDigest.getInstance("SHA-256").digest(yaml.toByteArray()).toHexString()
@@ -210,5 +215,35 @@ class SessionTest {
         assertEquals("scope_change", session.exchange(update).getString("code"))
         assertFalse(fixture.events.contains("select"))
         assertFalse(fixture.events.contains("reload"))
+    }
+
+    @Test fun cancelledCallerRollsBackNewConnectionButNeverThePreviousOne() {
+        // Exercise the same framed byte streams the two processes exchange.
+        // The client sees a success and either acknowledges or is canceled.
+        fun exchange(operation: String, cancel: Boolean): JSONObject {
+            val success = ByteArrayOutputStream()
+            DataOutputStream(success).writeFrame(JSONObject().put("ok", true).toString())
+            val request = ByteArrayOutputStream()
+            try {
+                requestFrame(DataInputStream(ByteArrayInputStream(success.toByteArray())),
+                    DataOutputStream(request), start(name = operation).toString(), true) {
+                    if (cancel && request.size() > 0) throw CancellationException()
+                }
+                assertFalse(cancel)
+            } catch (_: CancellationException) {
+                assertTrue(cancel)
+            }
+            val result = ByteArrayOutputStream()
+            serveFrame(DataInputStream(ByteArrayInputStream(request.toByteArray())), DataOutputStream(result), session)
+            return JSONObject(DataInputStream(ByteArrayInputStream(result.toByteArray())).readFrame())
+        }
+
+        assertTrue(exchange("start", true).getBoolean("ok"))
+        assertFalse(session.exchange(op("snapshot")).getBoolean("running"))
+        assertEquals(listOf("stop", "close"), fixture.events.takeLast(2))
+        assertTrue(exchange("recover", false).getBoolean("ok"))
+        assertEquals("already_running", exchange("start", true).getString("code"))
+        assertTrue(session.exchange(op("snapshot")).getBoolean("running"))
+        assertEquals(1, fixture.events.count { it == "close" })
     }
 }

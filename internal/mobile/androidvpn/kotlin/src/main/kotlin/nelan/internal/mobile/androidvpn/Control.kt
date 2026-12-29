@@ -18,7 +18,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.FileInputStream
@@ -30,7 +29,6 @@ import java.util.concurrent.TimeUnit
 
 private const val INTERFACE = "nelan.internal.mobile.androidvpn.control"
 private const val EXCHANGE = IBinder.FIRST_CALL_TRANSACTION
-private const val RECEIVED = 1
 private val deadlines = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
 
 // Binder only carries a descriptor. Large configs and connection snapshots
@@ -79,13 +77,7 @@ internal suspend fun exchangeWithService(context: Context, request: String, star
                 }
             }
             client.channel { input, output ->
-                output.writeFrame(request)
-                val response = input.readFrame()
-                if (start && JSONObject(response).optBoolean("ok")) {
-                    caller.ensureActive()
-                    output.writeByte(RECEIVED)
-                }
-                response
+                requestFrame(input, output, request, start) { caller.ensureActive() }
             }
         }
     } finally {
@@ -123,21 +115,13 @@ class ControlService : Service() {
     override fun onBind(intent: Intent): IBinder = control
 
     private fun serve(session: Session, descriptor: ParcelFileDescriptor) {
-        var started = false
         try {
             descriptor.use {
-                it.channel { input, output ->
-                    val request = JSONObject(input.readFrame())
-                    val response = session.exchange(request)
-                    started = request.opt("op") in listOf("start", "recover") && response.optBoolean("ok")
-                    output.writeFrame(response.toString())
-                    if (started && input.read() != RECEIVED) throw IOException()
-                    started = false
-                }
+                it.channel { input, output -> serveFrame(input, output, session) }
             }
         } catch (_: Exception) {
-            // A lost caller must not leave an unacknowledged new tunnel up.
-            if (started) session.exchange(JSONObject().put("op", "stop"))
+            // The peer may have canceled or been killed. Its socket is now
+            // closed, and serveFrame has released any unacknowledged tunnel.
         }
     }
 }

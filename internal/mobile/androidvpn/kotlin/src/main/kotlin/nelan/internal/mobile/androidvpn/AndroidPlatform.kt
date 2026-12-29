@@ -42,7 +42,11 @@ internal class AndroidPlatform(private val app: Context) : Platform {
     }
 
     override fun systemStatus(result: JSONObject) {
-        val notices = app.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+        val notices = try {
+            app.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+        } catch (_: SecurityException) {
+            false
+        }
         result.put("notificationsEnabled", notices)
         if (!notices && result.optBoolean("running"))
             result.put("status", result.optString("status") + " · 通知已关闭，请在应用内断开")
