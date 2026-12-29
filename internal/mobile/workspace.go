@@ -5,14 +5,13 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/device"
 	"nelan/internal/mobile/inspector"
-	"nelan/internal/mobile/peers"
 	"nelan/internal/profile"
 	"nelan/internal/store"
 	"nelan/internal/subscription"
@@ -21,6 +20,14 @@ import (
 	"nelan/internal/ui/kit"
 )
 
+type peerController interface {
+	Remote() bool
+	Background()
+	Foreground()
+	Page(func(string, []byte))
+	Close() error
+}
+
 // The application can outlive its current screen. Suspension only stops
 // sampling and peer forwarding. The native service owns the system tunnel.
 type phoneApp struct {
@@ -28,8 +35,10 @@ type phoneApp struct {
 	dir        string
 	files      documents
 	appearance string
-	mesh       *peers.Controller
-	suspended  atomic.Bool
+	mesh       peerController
+	lifecycle  sync.Mutex
+	generation uint64
+	suspended  bool
 	resume     chan struct{}
 	alert      chan device.Notification
 }
@@ -50,17 +59,53 @@ func (a *phoneApp) notify(n device.Notification) {
 	}
 }
 func (a *phoneApp) background() {
-	a.suspended.Store(true)
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	a.generation++
+	a.suspended = true
 	if a.mesh != nil {
 		a.mesh.Background()
 	}
 }
 func (a *phoneApp) foreground() {
-	a.suspended.Store(false)
+	a.lifecycle.Lock()
+	a.generation++
+	a.suspended = false
+	a.lifecycle.Unlock()
 	select {
 	case a.resume <- struct{}{}:
 	default:
 	}
+}
+
+// Never wait for an outstanding authorization on the sampling path, and
+// never treat a skipped poll or a reply from before suspension as a current
+// observation. Lifecycle hooks do not take the native command lock.
+func (a *phoneApp) observe(ctx context.Context) bool {
+	if !a.m.mu.TryLock() {
+		return false
+	}
+	defer a.m.mu.Unlock()
+	a.lifecycle.Lock()
+	generation, suspended := a.generation, a.suspended
+	a.lifecycle.Unlock()
+	if suspended || ctx.Err() != nil {
+		return false
+	}
+	err := a.m.refreshLocked(ctx)
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	if a.generation != generation || a.suspended {
+		return false
+	}
+	if a.mesh != nil {
+		if err != nil || a.mesh.Remote() && a.m.localBusy() {
+			a.mesh.Background()
+		} else {
+			a.mesh.Foreground()
+		}
+	}
+	return true
 }
 
 type message struct {
@@ -149,19 +194,14 @@ func (v *phoneView) scopeText() string {
 func (v *phoneView) sample() {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	checkPeer := true
 	for {
-		if !v.suspended.Load() {
-			ctx, cancel := context.WithTimeout(v.ctx, 10*time.Second)
-			err := v.m.refresh(ctx)
-			cancel()
-			if checkPeer && err == nil && v.mesh != nil && !v.suspended.Load() && v.ctx.Err() == nil && v.m.snapshot().Known {
-				v.mesh.Foreground()
-				checkPeer = false
-			}
-			if v.ctx.Err() != nil {
-				return
-			}
+		ctx, cancel := context.WithTimeout(v.ctx, 10*time.Second)
+		observed := v.observe(ctx)
+		cancel()
+		if v.ctx.Err() != nil {
+			return
+		}
+		if observed {
 			v.c.Post(v.sync)
 		}
 		select {
@@ -169,7 +209,6 @@ func (v *phoneView) sample() {
 			return
 		case <-ticker.C:
 		case <-v.resume:
-			checkPeer = true
 		case n := <-v.alert:
 			v.c.Post(func() {
 				if v.ctx.Err() == nil {

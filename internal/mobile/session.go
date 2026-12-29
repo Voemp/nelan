@@ -290,15 +290,26 @@ func (m *session) uncertain(err error) error {
 	n := *m.snapshot()
 	n.Known = false
 	n.Problem = err.Error()
+	// Keep the sampler's last frame intact for recovery. Do not present a
+	// missed poll as a current selection, rule hit or end-of-stream event.
+	n.Choices, n.Hits = nil, nil
+	records := n.Records
+	n.Records = nil
+	for _, r := range records {
+		if r.State != traffic.Active {
+			n.Records = append(n.Records, r)
+		}
+	}
 	m.published.Store(&n)
 	return err
 }
 
 func (m *session) refresh(ctx context.Context) error {
-	if !m.mu.TryLock() {
-		return nil
-	}
+	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return m.refreshLocked(ctx)
 }
 
