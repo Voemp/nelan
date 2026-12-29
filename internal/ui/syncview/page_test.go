@@ -268,7 +268,7 @@ func TestExampleNeedsNoAuthorizationOrNetwork(t *testing.T) {
 	}
 	click(t, tt, "选择 rules / DOMAIN docs.example.org")
 	click(t, tt, "预览更改")
-	until(t, tt, "docs.example.org")
+	until(t, tt, "送交审阅")
 	click(t, tt, "送交审阅")
 	if !bytes.Contains(candidate, []byte("npmjs.org,开发")) || bytes.Index(candidate, []byte("DOMAIN,docs")) >= bytes.Index(candidate, []byte("DOMAIN-SUFFIX,example")) {
 		t.Fatal("example changed more than the selection")
