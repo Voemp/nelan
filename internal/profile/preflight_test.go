@@ -87,3 +87,29 @@ func TestPortCheckNeverResolvesHostnames(t *testing.T) {
 		t.Error("invalid probes must short-circuit")
 	}
 }
+
+func TestListenerRangesAndPolicyReferences(t *testing.T) {
+	d := mustParse(t, `port: 8002
+proxies: [{name: jump, type: socks5, server: relay.example, port: '443'}]
+listeners:
+ - {name: range, type: http, port: '8000-8003,8100-8102', rule: fallback, proxy: jump}
+rule-providers:
+  docs: {type: inline, behavior: domain, payload: [example.org]}
+dns:
+  nameserver-policy: {'rule-set:docs': system}
+  fake-ip-filter-mode: rule
+  fake-ip-filter: ['RULE-SET,docs,fake-ip']
+`)
+	if d.Proxies[0].Port != 443 {
+		t.Error("quoted decimal proxy port")
+	}
+	c := d.CheckPorts(func(_ string, address string) error {
+		if address == ":8101" {
+			return errors.New("occupied")
+		}
+		return nil
+	})
+	if len(c) != 2 || c[0].Port != 8002 || c[0].OtherPath != "port" || c[1].Port != 8101 || c[1].OtherPath != "" {
+		t.Fatal("range checks", c)
+	}
+}

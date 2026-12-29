@@ -158,3 +158,23 @@ func TestErrorNeverContainsRawValue(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectMalformedKnownFieldsAndReferences(t *testing.T) {
+	for _, src := range []string{
+		"listeners: wrong",
+		"listeners: [false]",
+		"listeners: [{name: in, type: http, port: 8001, proxy: missing}]",
+		"dns: {enable: invalid}",
+		"dns: {nameserver-policy: {'rule-set:missing': system}}",
+		"dns: {fake-ip-filter-mode: rule, fake-ip-filter: ['RULE-SET,missing,fake-ip']}",
+		"proxies: [{name: a, type: socks5, server: [], port: 80}]",
+		"proxies: [{name: a, type: socks5, port: -1}]",
+		"proxies: [{name: a, type: socks5, port: '65536'}]",
+		"proxies: [{name: a, type: direct, dialer-proxy: [DIRECT]}]",
+		"proxy-groups: [{name: g, type: select, include-all: maybe}]",
+	} {
+		if _, err := Parse([]byte(src)); err == nil {
+			t.Errorf("accepted invalid field %q", src)
+		}
+	}
+}

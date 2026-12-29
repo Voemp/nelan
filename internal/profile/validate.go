@@ -1,7 +1,9 @@
 package profile
 
 import (
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -83,7 +85,7 @@ func (g graph) check(d *Document) error {
 		state[name] = 2
 		return nil
 	}
-	for name := range g {
+	for _, name := range slices.Sorted(maps.Keys(g)) {
 		if state[name] == 0 {
 			if err := visit(name); err != nil {
 				return err
@@ -112,6 +114,11 @@ func (d *Document) validate() error {
 	if d.Tun, err = readBool(d.node("tun.enable"), "tun.enable"); err != nil {
 		return err
 	}
+	for _, path := range []string{"dns.enable", "allow-lan", "ipv6"} {
+		if _, err := readBool(d.node(path), path); err != nil {
+			return err
+		}
+	}
 	g := make(graph)
 	for _, name := range []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE"} {
 		g[outbound+name] = nil
@@ -135,12 +142,29 @@ func (d *Document) validate() error {
 				return invalid(lookup(n, "name"), path+".name", "节点或组重名")
 			}
 			g[key] = nil
+			if dialer := lookup(n, "dialer-proxy"); !absent(dialer) && dialer.Kind != yaml.ScalarNode {
+				return invalid(dialer, path+".dialer-proxy", "拨号代理必须是名称")
+			}
 			if via := value(lookup(n, "dialer-proxy")); via != "" {
 				g.link(key, outbound+via, path+".dialer-proxy")
 			}
 			loc, _ := d.Locate(path)
 			if section == "proxies" {
-				port, _ := strconv.Atoi(value(lookup(n, "port")))
+				if server := lookup(n, "server"); !absent(server) && server.Kind != yaml.ScalarNode {
+					return invalid(server, path+".server", "服务器地址必须是标量")
+				}
+				var port int
+				if v := lookup(n, "port"); !absent(v) {
+					// Proxy decoders commonly accept quoted decimal ports.
+					if v.Tag == "!!str" {
+						port, err = strconv.Atoi(v.Value)
+					} else {
+						port, err = readPort(v, path+".port")
+					}
+					if err != nil || port < 0 || port > 65535 {
+						return invalid(v, path+".port", "节点端口无效")
+					}
+				}
 				d.Proxies = append(d.Proxies, Proxy{Location: loc, Name: name, Type: kind,
 					Server: value(lookup(n, "server")), Port: port, DialerProxy: value(lookup(n, "dialer-proxy"))})
 				continue
@@ -154,9 +178,19 @@ func (d *Document) validate() error {
 			if err != nil {
 				return err
 			}
-			group.IncludeAll, _ = readBool(lookup(n, "include-all"), path)
-			group.IncludeAllProxies, _ = readBool(lookup(n, "include-all-proxies"), path)
-			group.IncludeAllProviders, _ = readBool(lookup(n, "include-all-providers"), path)
+			for _, option := range []struct {
+				key  string
+				flag *bool
+			}{
+				{"include-all", &group.IncludeAll},
+				{"include-all-proxies", &group.IncludeAllProxies},
+				{"include-all-providers", &group.IncludeAllProviders},
+			} {
+				*option.flag, err = readBool(lookup(n, option.key), path+"."+option.key)
+				if err != nil {
+					return err
+				}
+			}
 			if fallback := value(lookup(n, "empty-fallback")); fallback != "" {
 				g.link(key, outbound+fallback, path+".empty-fallback")
 			}
@@ -202,7 +236,55 @@ func (d *Document) validate() error {
 	if d.Rules, err = d.rules("rules", "", g); err != nil {
 		return err
 	}
+	if err = d.inboundReferences(g); err != nil {
+		return err
+	}
 	return g.check(d)
+}
+
+func (d *Document) inboundReferences(g graph) error {
+	listeners, err := d.collection("listeners", yaml.SequenceNode)
+	if err != nil {
+		return err
+	}
+	for i, n := range listeners {
+		path := item("listeners", i)
+		if n.Kind != yaml.MappingNode {
+			return invalid(n, path, "监听器必须是映射")
+		}
+		if via := value(lookup(n, "proxy")); via != "" {
+			g.link("", outbound+via, path+".proxy")
+		}
+		// A missing listener.rule intentionally falls back to the main rules.
+	}
+	for _, path := range []string{"dns.nameserver-policy", "dns.proxy-server-nameserver-policy"} {
+		policy, err := d.collection(path, yaml.MappingNode)
+		if err != nil {
+			return err
+		}
+		for i := 0; i < len(policy); i += 2 {
+			key, names, ok := strings.Cut(policy[i].Value, ":")
+			if !ok || !strings.EqualFold(key, "rule-set") {
+				continue
+			}
+			for _, name := range strings.Split(names, ",") {
+				g.link("", ruleSet+strings.TrimSpace(name), child(path, policy[i].Value))
+			}
+		}
+	}
+	if value(d.node("dns.fake-ip-filter-mode")) == "rule" {
+		filters, err := d.collection("dns.fake-ip-filter", yaml.SequenceNode)
+		if err != nil {
+			return err
+		}
+		for i, n := range filters {
+			parts := strings.SplitN(value(n), ",", 3)
+			if len(parts) == 3 && strings.EqualFold(strings.TrimSpace(parts[0]), "rule-set") {
+				g.link("", ruleSet+strings.TrimSpace(parts[1]), item("dns.fake-ip-filter", i))
+			}
+		}
+	}
+	return nil
 }
 
 func (d *Document) members(path, source, prefix string, g graph) ([]Member, error) {

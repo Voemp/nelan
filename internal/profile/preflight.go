@@ -21,11 +21,12 @@ type Dependency struct {
 	Interval      int
 }
 
-// Listener is one protocol on one inbound port. Address is host:port.
+// Listener covers one protocol on an inclusive range of inbound ports.
+// Address uses the first port. EndPort equals Port for a single listener.
 type Listener struct {
 	Location
 	Network, Address string
-	Port             int
+	Port, EndPort    int
 }
 
 type PortConflict struct {
@@ -88,8 +89,8 @@ func (d *Document) analyze() {
 }
 
 func (d *Document) findListeners() {
-	add := func(path, host string, port int, tcp, udp bool) {
-		if port <= 0 || port > 65535 {
+	add := func(path, host string, port, end int, tcp, udp bool) {
+		if port <= 0 || port > end || end > 65535 {
 			return
 		}
 		switch host {
@@ -101,10 +102,10 @@ func (d *Document) findListeners() {
 		loc, _ := d.Locate(path)
 		addr := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
 		if tcp {
-			d.Listeners = append(d.Listeners, Listener{loc, "tcp", addr, port})
+			d.Listeners = append(d.Listeners, Listener{loc, "tcp", addr, port, end})
 		}
 		if udp {
-			d.Listeners = append(d.Listeners, Listener{loc, "udp", addr, port})
+			d.Listeners = append(d.Listeners, Listener{loc, "udp", addr, port, end})
 		}
 	}
 	host := "127.0.0.1"
@@ -113,7 +114,7 @@ func (d *Document) findListeners() {
 	}
 	for _, path := range []string{"mixed-port", "port", "socks-port", "redir-port", "tproxy-port"} {
 		port, _ := readPort(d.node(path), path)
-		add(path, host, port, true, path != "port" && path != "redir-port")
+		add(path, host, port, port, true, path != "port" && path != "redir-port")
 	}
 	for _, path := range []string{"external-controller", "external-controller-tls", "dns.listen"} {
 		dns := path == "dns.listen"
@@ -125,20 +126,27 @@ func (d *Document) findListeners() {
 		h, p, err := net.SplitHostPort(value(d.node(path)))
 		if err == nil {
 			port, _ := strconv.Atoi(p)
-			add(path, h, port, true, dns)
+			add(path, h, port, port, true, dns)
 		}
 	}
 	listeners, _ := d.collection("listeners", yaml.SequenceNode)
 	for i, listener := range listeners {
 		p := item("listeners", i)
-		port, _ := strconv.Atoi(value(lookup(listener, "port")))
 		h := value(lookup(listener, "listen"))
 		kind := value(lookup(listener, "type"))
 		udp := kind != "http" && kind != "redir"
 		if flag := lookup(listener, "udp"); flag != nil {
 			udp, _ = readBool(flag, p+".udp")
 		}
-		add(p+".port", h, port, kind != "tuic" && kind != "hysteria2", udp)
+		for _, ports := range strings.Split(value(lookup(listener, "port")), ",") {
+			first, last, ranged := strings.Cut(ports, "-")
+			port, _ := strconv.Atoi(strings.TrimSpace(first))
+			end := port
+			if ranged {
+				end, _ = strconv.Atoi(strings.TrimSpace(last))
+			}
+			add(p+".port", h, port, end, kind != "tuic" && kind != "hysteria2", udp)
+		}
 	}
 }
 
@@ -148,19 +156,34 @@ type PortProbe func(network, address string) error
 
 func (d *Document) CheckPorts(probe PortProbe) []PortConflict {
 	var conflicts []PortConflict
+nextListener:
 	for i, l := range d.Listeners {
-		other := ""
 		for _, old := range d.Listeners[:i] {
-			if l.Port == old.Port && l.Network == old.Network && overlaps(l.Address, old.Address) {
-				other = old.Path
-				break
+			if l.Port <= old.EndPort && old.Port <= l.EndPort && l.Network == old.Network && overlaps(l.Address, old.Address) {
+				conflicts = append(conflicts, PortConflict{l.at(max(l.Port, old.Port)), old.Path})
+				continue nextListener
 			}
 		}
-		if other != "" || probe != nil && probe(l.Network, l.Address) != nil {
-			conflicts = append(conflicts, PortConflict{l, other})
+		if probe != nil {
+			for port := l.Port; port <= l.EndPort; port++ {
+				listener := l.at(port)
+				if probe(l.Network, listener.Address) != nil {
+					conflicts = append(conflicts, PortConflict{Listener: listener})
+					break
+				}
+			}
 		}
 	}
 	return conflicts
+}
+
+func (l Listener) at(port int) Listener {
+	if l.Port != port {
+		host, _, _ := net.SplitHostPort(l.Address)
+		l.Address = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	l.Port, l.EndPort = port, port
+	return l
 }
 
 func overlaps(a, b string) bool {
