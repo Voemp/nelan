@@ -36,6 +36,15 @@ func (c connectionState) criteria() traffic.Filter {
 	return f
 }
 
+// The host supplies immutable snapshots. A counter update need not copy
+// every Record twice just to update the few rows in view.
+func (m *Model) filtered(f traffic.Filter) []traffic.Record {
+	if f == (traffic.Filter{}) {
+		return m.opts.Records()
+	}
+	return f.Records(m.opts.Records())
+}
+
 // Connections mounts the traffic browser or the selected record's detail.
 func (m *Model) Connections() {
 	page("inspector-connections", "连接", func() {
@@ -48,7 +57,7 @@ func (m *Model) connectionList() {
 	more := ui.NewSignal(false)
 	ui.Show(more, func() { m.filters(func() { more.Set(false) }) }, func() {
 		results := ui.NewMemoFunc(func() []traffic.Record {
-			return c.criteria().Records(m.opts.Records())
+			return m.filtered(c.criteria())
 		}, nil)
 		ui.Row().Style(row).Children(func() {
 			ui.Box().Style(flex).Children(func() { search(c.search, "connections-search", "应用、目标、IP 或出口") })
@@ -90,10 +99,11 @@ func (m *Model) connectionList() {
 // Only the ordered ID list changes list membership. Updating byte counters
 // does not recreate rows or move the user's scroll position.
 func trafficList(results *ui.Memo[[]traffic.Record], selected *ui.Signal[string], position *ui.ScrollState, choose func(string)) {
-	index := ui.NewMemoFunc(func() map[string]traffic.Record {
-		byID := make(map[string]traffic.Record, len(results.Get()))
-		for _, r := range results.Get() {
-			byID[r.ID] = r
+	index := ui.NewMemoFunc(func() map[string]*traffic.Record {
+		rows := results.Get()
+		byID := make(map[string]*traffic.Record, len(rows))
+		for i := range rows {
+			byID[rows[i].ID] = &rows[i]
 		}
 		return byID
 	}, nil)
@@ -108,7 +118,12 @@ func trafficList(results *ui.Memo[[]traffic.Record], selected *ui.Signal[string]
 	}, slices.Equal[[]string])
 	const height = 78
 	list := ui.List(ids, func(id string) string { return id }, func(id string, _ ui.ListRow) {
-		get := func() traffic.Record { return index.Get()[id] }
+		get := func() traffic.Record {
+			if r := index.Get()[id]; r != nil {
+				return *r
+			}
+			return traffic.Record{}
+		}
 		title := func() string { return cmp.Or(get().Target(), "目标未记录") }
 		touchRow("connection-"+id, func() string { return "查看连接 " + join(title(), get().App, string(get().State)) }, height, func() bool { return selected.Get() == id }, func() { choose(id) }, func() {
 			kit.Icon(kit.IconDevices, 20, kit.Tokens.AccentFg)
@@ -143,7 +158,12 @@ func trafficList(results *ui.Memo[[]traffic.Record], selected *ui.Signal[string]
 			chevron()
 		})
 	}).RowHeight(height).RowStyle(s.Of(s.Padding(0), s.Radius(0))).Style(fill, s.Padding(0)).
-		Select(ui.NewSignal("")).OnActivate(choose).RowLabel(func(id string) string { return index.Peek()[id].Target() }).Label("连接列表")
+		Select(ui.NewSignal("")).OnActivate(choose).RowLabel(func(id string) string {
+		if r := index.Peek()[id]; r != nil {
+			return r.Target()
+		}
+		return ""
+	}).Label("连接列表")
 	list.Element.Key("connections-list").TrackScroll(position)
 }
 

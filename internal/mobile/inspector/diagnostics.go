@@ -40,7 +40,7 @@ func (m *Model) Diagnosis() {
 						ui.Text("原记录已移出，请重新选择。").Style(note)
 					})
 					results := ui.NewMemoFunc(func() []traffic.Record {
-						return (traffic.Filter{Search: query.Get()}).Records(m.opts.Records())
+						return m.filtered(traffic.Filter{Search: query.Get()})
 					}, nil)
 					ui.Show(func() bool { return len(results.Get()) == 0 }, func() {
 						empty(kit.IconAnalysis, "暂无可分析的连接", "仅使用本应用已有记录，可从“应用连不上”开始人工核对。")
@@ -85,7 +85,7 @@ func (m *Model) diagnose(current *ui.Memo[traffic.Record], back func()) {
 			}, kit.WithDisabled(func() bool { return q.Get().Address() == "" || v == nil || m.opts.Navigate == nil }))
 		})
 		scroll("diagnose-record", func() {
-			ui.Text(func() string { return cmp.Or(current.Get().Target(), "目标未记录") }).Style(heading)
+			ui.Text(func() string { return cmp.Or(current.Get().Target(), "目标未记录") }).Style(heading, s.BreakAll(true))
 			ui.Text(func() string {
 				r := current.Get()
 				return join(string(r.State), cmp.Or(r.App, "应用未记录"), strings.ToUpper(r.Network), r.Entry, r.Device)

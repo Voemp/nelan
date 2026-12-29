@@ -39,7 +39,7 @@ func (m *Model) connectionDetail() {
 			empty(kit.IconHistory, "记录已不在列表中", "请返回列表重新选择。不会自动关联同名目标或时间相近的记录。")
 			return
 		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.NoShrink(true)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(4), s.NoShrink(true)).Children(func() {
 			ui.Text(func() string { return cmp.Or(current.Get().Target(), "目标未记录") }).Style(heading, line)
 			ui.Text(func() string {
 				r := current.Get()
@@ -71,7 +71,7 @@ func pathStep(icon *ui.SVG, name string, value func() string) {
 	ui.Row().Style(row, s.Align(s.Start)).Children(func() {
 		kit.Icon(icon, 18, kit.Tokens.AccentFg)
 		ui.Text(name).Style(kit.TextMuted, s.Width(58), s.NoShrink(true))
-		ui.Text(func() string { return cmp.Or(value(), "未记录") }).Style(body, flex)
+		ui.Text(func() string { return cmp.Or(value(), "未记录") }).Style(body, flex, s.BreakAll(true))
 	})
 }
 
@@ -92,15 +92,11 @@ func (m *Model) route(current *ui.Memo[traffic.Record]) {
 	pathStep(kit.IconGlobe, "请求目标", func() string { return current.Get().Target() })
 	if m.opts.Locate != nil {
 		// A traffic sample can refresh counters many times per second.
-		// Only re-scan the rules when the identity or document changes.
+		// Only re-scan the rules when the evidence or document changes.
+		ref := ui.NewMemo(func() ruleRef { return observed(current.Get()) })
+		doc := ui.NewMemo(m.opts.Current)
 		location := ui.NewMemo(func() int {
-			id := m.selected.Get()
-			d := m.opts.Current()
-			r := current.Peek()
-			if r.ID != id {
-				return 0
-			}
-			return matchLine(d, r)
+			return ref.Get().line(doc.Get())
 		})
 		ui.DynamicOn(location.Get, func(n int) {
 			if n == 0 {
@@ -108,7 +104,7 @@ func (m *Model) route(current *ui.Memo[traffic.Record]) {
 				return
 			}
 			button(fmt.Sprintf("定位命中规则 · 第 %d 行", n), "connection-locate", kit.ButtonSoftAccent, func() {
-				m.locate(current.Peek().Version, n)
+				m.locate(ref.Peek().version, n)
 			}, kit.WithFullWidth())
 		})
 	}

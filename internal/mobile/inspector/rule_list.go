@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/policy"
+	"nelan/internal/traffic"
 	"nelan/internal/ui/kit"
 )
 
@@ -118,6 +119,15 @@ func (v *ruleView) table() {
 }
 
 func (v *ruleView) ruleDetail(i int) {
+	records := ui.NewSignal(false)
+	ui.Show(records, func() {
+		v.related(i, func() { records.Set(false) })
+	}, func() {
+		v.ruleExplanation(i, func() { records.Set(true) })
+	})
+}
+
+func (v *ruleView) ruleExplanation(i int, showRecords func()) {
 	rule := v.p.Rules[i]
 	ui.Row().Style(row).Children(func() {
 		button("返回规则表", "rule-back", kit.ButtonGhost, func() { v.detail.Set(-1) })
@@ -127,7 +137,7 @@ func (v *ruleView) ruleDetail(i int) {
 		}
 	})
 	scroll("rule-detail", func() {
-		ui.Text(rule.Raw).Style(body)
+		ui.Text(rule.Raw).Style(body, s.BreakAll(true))
 		field("版本", func() string { return shortVersion(v.doc.Version) })
 		field("实际命中", func() string { return v.count(i) })
 		ui.Show(func() bool { return v.step(i).Status != "" }, func() {
@@ -136,8 +146,15 @@ func (v *ruleView) ruleDetail(i int) {
 				return cmp.Or(v.step(i).Reason, "从上到下匹配，先符合条件的规则优先。")
 			}).Style(note)
 		})
-		if n := v.p.DefinitionLine(rule.Target); n > 0 && rule.Type != "SUB-RULE" && v.opts.Locate != nil {
-			button("定位策略定义", "rule-target", kit.ButtonSecondary, func() { v.locate(v.doc.Version, n) })
+		if v.opts.Navigate != nil || v.opts.Locate != nil && v.p.DefinitionLine(rule.Target) > 0 {
+			ui.Row().Style(row, s.Wrap(true)).Children(func() {
+				if n := v.p.DefinitionLine(rule.Target); n > 0 && rule.Type != "SUB-RULE" && v.opts.Locate != nil {
+					button("定位策略定义", "rule-target", kit.ButtonSecondary, func() { v.locate(v.doc.Version, n) })
+				}
+				if v.opts.Navigate != nil {
+					button("查看命中记录", "rule-records", kit.ButtonSoftAccent, showRecords)
+				}
+			})
 		}
 		ui.Divider()
 		ui.Text("规则顺序").Style(kit.TextSection)
@@ -154,6 +171,38 @@ func (v *ruleView) ruleDetail(i int) {
 				}))
 			}
 		})
+	})
+}
+
+func (v *ruleView) related(i int, back func()) {
+	rule := v.p.Rules[i]
+	ui.Row().Style(row).Children(func() {
+		button("返回规则", "records-back", kit.ButtonGhost, back)
+		ui.Text(fmt.Sprintf("第 %d 条的命中记录", i+1)).Style(kit.TextSection, flex, line)
+	})
+	ui.Text("仅列出同一版本可唯一关联的记录。已移出的记录不在列表中。").Style(note)
+	// A record may or may not report its target. Check uniqueness for
+	// both cases once, rather than scanning all rules for each record.
+	withTarget := reference(v.doc.Version, rule.Type, rule.Payload, rule.Target)
+	withoutTarget := withTarget
+	withoutTarget.target = ""
+	allow := map[ruleRef]bool{
+		withTarget:    withTarget.index(v.doc) == i,
+		withoutTarget: withoutTarget.index(v.doc) == i,
+	}
+	results := ui.NewMemoFunc(func() []traffic.Record {
+		var out []traffic.Record
+		for _, r := range v.opts.Records() {
+			if allow[observed(r)] {
+				out = append(out, r)
+			}
+		}
+		return out
+	}, nil)
+	ui.Show(func() bool { return len(results.Get()) == 0 }, func() {
+		empty(kit.IconHistory, "暂无可关联记录", "无法从行级计数确认单条连接的归属。")
+	}, func() {
+		trafficList(results, v.selected, ui.NewScrollState(), v.Inspect)
 	})
 }
 

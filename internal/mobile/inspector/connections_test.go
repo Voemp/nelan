@@ -16,10 +16,10 @@ import (
 func TestEvidenceOnlyBindsMatchingVersions(t *testing.T) {
 	d := document(t, sample)
 	rows := records(d.Version)
-	if line := matchLine(d, rows[0]); line != 7 {
+	if line := observed(rows[0]).line(d); line != 7 {
 		t.Fatal(line)
 	}
-	if line := matchLine(d, rows[1]); line != 0 {
+	if line := observed(rows[1]).line(d); line != 0 {
 		t.Fatal(line)
 	}
 	if p := nodeFor(d, rows[2]); p.Type != "socks5" || p.Port != 1080 {
@@ -31,7 +31,7 @@ func TestEvidenceOnlyBindsMatchingVersions(t *testing.T) {
 	}
 	duplicate := document(t, sample+"  - DOMAIN-SUFFIX,example.org,DIRECT\n")
 	rows[0].Version = duplicate.Version
-	if line := matchLine(duplicate, rows[0]); line != 0 {
+	if line := observed(rows[0]).line(duplicate); line != 0 {
 		t.Fatalf("duplicate misattributed to %d", line)
 	}
 	q, err := recordQuery(rows[0])

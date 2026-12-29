@@ -14,7 +14,7 @@ var (
 	fill    = s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MinWidth(0))
 	flex    = s.Of(s.Grow(1), s.MinWidth(0), s.Width(0))
 	row     = s.Of(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8))
-	line    = s.Of(s.SingleLine(true), s.NoWrap(true), s.MinWidth(0), s.Overflow(s.Clip))
+	line    = s.Of(s.SingleLine(true), s.MinWidth(0), s.Overflow(s.Clip))
 	body    = s.Of(kit.TextBody, s.FontSize(14), s.Width(s.Fill))
 	note    = s.Of(kit.TextMuted, s.TextColor(kit.Tokens.TextSecondary), s.Width(s.Fill))
 	heading = s.Of(kit.TextTitle, s.Width(s.Fill))
@@ -51,12 +51,12 @@ func search(value *ui.Signal[string], key, label string) {
 func field(name string, value func() string) {
 	ui.Row().Style(row, s.Align(s.Start)).Children(func() {
 		ui.Text(name).Style(kit.TextMuted, s.Width(78), s.NoShrink(true))
-		ui.Text(func() string { return cmp.Or(value(), "未记录") }).Style(body, flex)
+		ui.Text(func() string { return cmp.Or(value(), "未记录") }).Style(body, flex, s.BreakAll(true))
 	})
 }
 
 func notice[V ui.StringValue](v V) {
-	ui.Text(v).Style(note, s.Background(kit.Tokens.AccentSoft), s.TextColor(kit.Tokens.AccentFg), s.Padding(10, 12), s.Radius(10))
+	ui.Text(v).Style(note, s.BreakAll(true), s.Background(kit.Tokens.AccentSoft), s.TextColor(kit.Tokens.AccentFg), s.Padding(10, 12), s.Radius(10))
 }
 
 func empty(icon *ui.SVG, title, description string) {

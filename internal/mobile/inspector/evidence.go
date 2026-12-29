@@ -60,37 +60,50 @@ func ruleKind(kind string) string {
 	return kind
 }
 
-func matchesRule(rule profile.Rule, r traffic.Record) bool {
-	kind := ruleKind(r.Rule)
-	if kind == "" || kind != ruleKind(rule.Type) {
-		return false
-	}
-	if target := cmp.Or(r.Group(), r.Node(), r.DialPolicy); target != "" && target != rule.Target {
-		return false
-	}
+type ruleRef struct {
+	version, kind, payload, target string
+}
+
+func reference(version, kind, payload, target string) ruleRef {
+	kind = ruleKind(kind)
 	switch kind {
 	case "DOMAIN", "DOMAINSUFFIX", "DOMAINKEYWORD", "NETWORK":
-		return strings.EqualFold(rule.Payload, r.Payload)
+		payload = strings.ToLower(payload)
 	}
-	return rule.Payload == r.Payload
+	return ruleRef{version, kind, payload, target}
+}
+
+func observed(r traffic.Record) ruleRef {
+	return reference(r.Version, r.Rule, r.Payload, cmp.Or(r.Group(), r.Node(), r.DialPolicy))
 }
 
 // Record metadata does not contain a YAML ordinal. A historical match can
 // be located only when it identifies one rule in its own document version.
-func matchLine(d *profile.Document, r traffic.Record) int {
-	if d == nil || r.Version == "" || d.Version != r.Version || r.Rule == "" {
-		return 0
+func (ref ruleRef) index(d *profile.Document) int {
+	if d == nil || ref.version == "" || d.Version != ref.version || ref.kind == "" {
+		return -1
 	}
-	line := 0
-	for _, rule := range d.Rules {
-		if matchesRule(rule, r) {
-			if line > 0 {
-				return 0
-			}
-			line = rule.Line
+	found := -1
+	for i, rule := range d.Rules {
+		if ref.target != "" && ref.target != rule.Target {
+			continue
 		}
+		if reference(d.Version, rule.Type, rule.Payload, ref.target) != ref {
+			continue
+		}
+		if found != -1 {
+			return -1
+		}
+		found = i
 	}
-	return line
+	return found
+}
+
+func (ref ruleRef) line(d *profile.Document) int {
+	if i := ref.index(d); i >= 0 {
+		return d.Rules[i].Line
+	}
+	return 0
 }
 
 func nodeFor(d *profile.Document, r traffic.Record) profile.Proxy {
@@ -116,7 +129,8 @@ func shortVersion(version string) string {
 		return "版本未知"
 	}
 	if len(version) > 12 {
-		return version[:12]
+		runes := []rune(version)
+		return string(runes[:min(len(runes), 12)])
 	}
 	return version
 }

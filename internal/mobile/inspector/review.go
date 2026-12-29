@@ -46,7 +46,12 @@ func (v *ruleView) beginChange(from, to int, swap bool) {
 	}
 	k := request{choices: maps.Clone(ui.Untrack(v.opts.Choices))}
 	if d := v.result.Peek(); d != nil {
+		if swap && !maps.Equal(k.choices, d.choices) {
+			return
+		}
 		k.query, k.expected = d.query, d.expected
+	} else if swap {
+		return
 	}
 	source := fmt.Sprintf("移动第 %d 条规则到第 %d 条", from+1, to+1)
 	if swap {
