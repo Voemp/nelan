@@ -20,13 +20,15 @@ import (
 // Document is a snapshot. Treat it as immutable, including Raw. Parse keeps the
 // original bytes (including comments, unknown keys, BOM and line endings).
 type Document struct {
-	Raw       []byte `json:"-"`
-	Version   string
-	MixedPort int
-	Tun       bool
-	Groups    []Group
-	Proxies   []Proxy
-	Rules     []Rule
+	Raw          []byte `json:"-"`
+	Version      string
+	MixedPort    int
+	Tun          bool
+	Groups       []Group
+	Proxies      []Proxy
+	Rules        []Rule
+	Dependencies []Dependency
+	Listeners    []Listener
 
 	source *yaml.Node
 	fields map[string]field
@@ -172,6 +174,7 @@ func Parse(raw []byte) (*Document, error) {
 	if err := d.validate(); err != nil {
 		return nil, err
 	}
+	d.analyze()
 	return d, nil
 }
 
