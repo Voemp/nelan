@@ -1,0 +1,19 @@
+# Offline emulator fixture. Do not use as a normal profile.
+mixed-port: 15691
+mode: rule
+ipv6: false
+dns:
+  enable: true
+  use-hosts: false
+  use-system-hosts: false
+  enhanced-mode: fake-ip
+  nameserver: [rcode://refused]
+hosts: {echo.test: 127.0.0.1}
+proxy-groups:
+  - name: Lab
+    type: select
+    proxies: [DIRECT, REJECT]
+rules:
+  - DOMAIN,echo.test,Lab
+  - IP-CIDR,127.0.0.0/8,Lab,no-resolve
+  - MATCH,REJECT
