@@ -271,3 +271,153 @@ func TestUnmountCancelsConfigRead(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 }
+
+func TestPhoneScrollAndSearch(t *testing.T) {
+	f := readyPhone()
+	for i := range 18 {
+		id := fmt.Sprintf("node-%02d", i)
+		n := device.Node{ID: id, Name: id, IP: netip.AddrFrom4([4]byte{100, 92, 0, byte(i + 1)})}
+		f.st.Peers = append(f.st.Peers, device.Peer{Node: n})
+	}
+	c := controllerFor(t, f, idle)
+	tt := mount(t, 360, 500, true, func() { c.Page(nil) })
+	tt.SetInsets(24, 0, 16, 0)
+	render(t, tt, "many")
+	first, _ := tt.Find("组网设备")
+	tt.FingerDown(ui.Point{X: 150, Y: 420})
+	for y := 400; y >= 110; y -= 20 {
+		tt.FingerMove(ui.Point{X: 150, Y: float32(y)})
+		tt.Advance(20 * time.Millisecond)
+	}
+	tt.FingerUp(ui.Point{X: 150, Y: 110})
+	tt.Advance(2 * time.Second)
+	moved, _ := tt.Find("组网设备")
+	if first.Y-moved.Y < 200 || len(f.history()) != 0 {
+		t.Fatal("drag failed or issued an action", first, moved, f.history())
+	}
+	tt.Scroll(ui.Point{X: 150, Y: 220}, 0, 3000)
+	tt.Advance(time.Second)
+	tap(t, tt, "显示更多设备")
+	tt.Scroll(ui.Point{X: 150, Y: 220}, 0, -3000)
+	tt.Advance(time.Second)
+	if err := tt.Click("搜索设备"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("node-17")
+	tt.Advance(350 * time.Millisecond)
+	if tt.HasExactText("家中主机") || !tt.HasExactText("1 台") {
+		t.Fatal(tt.Texts())
+	}
+	tap(t, tt, "选择设备 node-17")
+	if !tt.HasText("设备离线") || tt.HasExactText("检查授权") || len(f.history()) != 0 {
+		t.Fatal(tt.Texts(), f.history())
+	}
+}
+
+func TestRevocationDuringConfirmationAndOfflineRelease(t *testing.T) {
+	f := readyPhone()
+	c := controllerFor(t, f, idle)
+	addr := startRemote(t, c)
+	tt := mount(t, 360, 760, false, func() { c.Page(func(string, []byte) { t.Error("revoked configuration delivered") }) })
+	tap(t, tt, "选择设备 家中主机")
+	until(t, tt, func() bool { b, ok := tt.AccessByRole(ui.RoleButton, "下载 YAML"); return ok && !b.Offscreen })
+	tap(t, tt, "下载 YAML")
+	if !tt.HasText("下载并审阅") {
+		t.Fatal(tt.Texts())
+	}
+	f.update(func(st *device.Snapshot) { st.Exit.Permissions.Config = false })
+	until(t, tt, func() bool { return !tt.HasText("下载并审阅") })
+	if _, ok := tt.AccessByRole(ui.RoleButton, "下载 YAML"); ok {
+		t.Fatal("revoked action still present")
+	}
+	tap(t, tt, "查看诊断")
+	tap(t, tt, "获取诊断")
+	until(t, tt, func() bool { return tt.HasText("主机诊断摘要") })
+	f.update(func(st *device.Snapshot) { st.Blocked = true; st.Exit = device.Exit{Node: st.Exit.Node} })
+	until(t, tt, func() bool { return tt.HasText("当前授权待核验") && !tt.HasText("主机诊断摘要") })
+	if tt.HasExactText("未授权") || !slices.Equal(f.history(), []string{"use A", "diagnostics A"}) {
+		t.Fatal(tt.Texts(), f.history())
+	}
+	tt.Scroll(ui.Point{X: 160, Y: 240}, 0, -1800)
+	tt.Advance(time.Second)
+	tap(t, tt, "关闭组网")
+	if !f.Snapshot().Enabled || !tt.HasText("确认关闭") {
+		t.Fatal(tt.Texts())
+	}
+	tap(t, tt, "确认关闭")
+	until(t, tt, func() bool { return tt.HasText("未组网") })
+	if !tt.HasText(addr) || !c.Remote() {
+		t.Fatal("closing mesh released the entry")
+	}
+	connect(t, addr, false)
+	tap(t, tt, "切回本地")
+	tap(t, tt, "确认切回")
+	until(t, tt, func() bool { return tt.HasText("已切回本地") })
+}
+
+func TestLocalStatusAndForegroundChangesWhileMounted(t *testing.T) {
+	f := readyPhone()
+	c := controllerFor(t, f, nil)
+	tt := mount(t, 360, 552, false, func() { c.Page(nil) })
+	tap(t, tt, "选择设备 家中主机")
+	tap(t, tt, "检查授权")
+	until(t, tt, func() bool { return tt.HasText("状态未确定") })
+	btn, ok := tt.AccessByRole(ui.RoleButton, "使用此出口")
+	if !ok || !btn.Disabled || c.Remote() {
+		t.Fatal(btn)
+	}
+	c.Background()
+	until(t, tt, func() bool { return !tt.HasText("使用此出口") })
+	c.Foreground()
+	until(t, tt, func() bool { a, ok := tt.AccessByRole(ui.RoleButton, "检查授权"); return ok && !a.Disabled })
+	if !slices.Equal(f.history(), []string{"probe A"}) {
+		t.Fatal(f.history())
+	}
+}
+
+func TestSessionVisibilityRequiresBothIdentitiesAndIndependentGrants(t *testing.T) {
+	f := readyPhone()
+	st := f.Snapshot()
+	st.Mode, st.Exit = device.Remote, f.exit
+	valid := sampleReceipt()
+	foreign, reverse, secure := valid, valid, valid
+	foreign.TerminalID = "other"
+	reverse.TerminalID, reverse.HostID = "A", "B"
+	secure.Outcome, secure.SessionID = device.HostSecure, "secure"
+	st.Hosted = []device.Evidence{reverse}
+	st.Forwarded = []device.Evidence{foreign, reverse, valid, secure}
+	if !slices.Equal(receipts(st), []device.Evidence{valid}) {
+		t.Fatal(receipts(st))
+	}
+	st.Exit.Permissions.Secure, st.Exit.SecureReady = true, true
+	st.Exit.Details = false
+	rows := receipts(st)
+	if len(rows) != 2 || rows[0].Details != (device.Details{}) || rows[1].Details != (device.Details{}) ||
+		st.Forwarded[2].Details.Rule == "" {
+		t.Fatal(rows)
+	}
+	st.Exit.Permissions.Exit = false
+	if len(receipts(st)) != 0 {
+		t.Fatal("receipts visible after revocation")
+	}
+	for _, edit := range []func(*device.Evidence){
+		func(e *device.Evidence) { e.Matched = false },
+		func(e *device.Evidence) { e.HostBytes = 0 },
+		func(e *device.Evidence) { e.TerminalBytes = 0 },
+		func(e *device.Evidence) { e.Outcome = device.Unknown },
+		func(e *device.Evidence) { e.AcceptedAt = time.Time{} },
+	} {
+		e := valid
+		edit(&e)
+		if strings.Contains(decision(e), "由主机分流") {
+			t.Fatal("overstated receipt", e)
+		}
+	}
+	valid.Outcome = device.HostDirect
+	if !strings.Contains(decision(valid), "主机直连") {
+		t.Fatal(decision(valid))
+	}
+	if !strings.Contains(diagnostics([]byte(`{"token":"private"}`)), "不可读") {
+		t.Fatal("invalid report presented as healthy")
+	}
+}

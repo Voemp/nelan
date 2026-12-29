@@ -2,6 +2,7 @@ package peers
 
 import (
 	"context"
+	"errors"
 	"reflect"
 
 	s "github.com/egoist/mygo/style"
@@ -109,12 +110,12 @@ func (p *page) refresh() {
 	if changed || entry.background || !st.Self.Online || !peer.Online || id == st.Exit.ID {
 		p.probe.Set(device.Exit{})
 	}
-	if changed || entry.background || id != "" && (!found || !peer.Online) {
-		p.dialog.Set(nil)
-	}
 	p.state.Set(st)
 	p.entry.Set(entry)
 	p.localBusy.Set(p.ctrl.localBusy())
+	if q := p.dialog.Peek(); q != nil && (changed || entry.background || q.valid != nil && !q.valid()) {
+		p.dialog.Set(nil)
+	}
 }
 
 func (p *page) run(work func(context.Context) error, success func()) {
@@ -139,6 +140,9 @@ func (p *page) run(work func(context.Context) error, success func()) {
 				return
 			}
 			if err != nil {
+				if errors.Is(err, device.ErrDenied) || errors.Is(err, device.ErrIdentity) || errors.Is(err, errChanged) {
+					p.probe.Set(device.Exit{})
+				}
 				p.alert("操作未完成", problem(err))
 			} else if success != nil {
 				success()

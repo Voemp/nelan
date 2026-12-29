@@ -180,7 +180,7 @@ func (p *page) sessions() {
 	rows := ui.NewMemoFunc(func() []device.Evidence { return receipts(p.state.Get()) }, slices.Equal)
 	expanded := ui.NewSignal(false)
 	divider()
-	ui.ButtonBase().Label("查看会话结果").Key("peers-results").
+	ui.ButtonBase().Label("查看会话结果").Expanded(expanded).Key("peers-results").
 		Style(row, s.Direction(s.Horizontal), s.MinHeight(44), s.Radius(8), s.Pressed(s.Background(kit.Tokens.ControlPressed))).
 		OnClick(func() { expanded.Set(!expanded.Peek()) }).Children(func() {
 		kit.Icon(kit.IconActivity, 20, kit.Tokens.AccentFg)
@@ -207,13 +207,21 @@ func receipt(e device.Evidence) {
 	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.PaddingY(6), s.Gap(6)).Children(func() {
 		divider()
 		ui.Text(e.Target).Style(kit.TextSection, s.Width(s.Fill))
+		status := "TCP"
+		if !e.AcceptedAt.IsZero() {
+			status += "  ·  " + e.AcceptedAt.Local().Format("15:04:05")
+		}
+		if e.Closed {
+			status += "  ·  已结束"
+		}
+		ui.Text(status+"  ·  "+e.SessionID[:min(8, len(e.SessionID))]).Style(kit.TextMuted, line)
 		ui.Text(decision(e)).Style(body, s.TextColor(kit.Tokens.AccentFg))
 		host := "主机待确认"
 		if !e.AcceptedAt.IsZero() {
 			host = fmt.Sprintf("主机收到 %d 字节", e.HostBytes)
 		}
 		ui.Text(fmt.Sprintf("%s  ·  手机实收 %d 字节", host, e.TerminalBytes)).Style(kit.TextMuted, s.Width(s.Fill))
-		if d := e.Details; d.Rule != "" {
+		if d := e.Details; e.Matched && d.Rule != "" {
 			rule := "命中 " + d.Rule
 			if d.ExitRef != "" {
 				rule += "  ·  出口代号 " + d.ExitRef

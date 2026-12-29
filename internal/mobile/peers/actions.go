@@ -17,6 +17,7 @@ import (
 type dialog struct {
 	title, body, action string
 	accept              func()
+	valid               func() bool
 }
 
 func (p *page) alert(title, body string) { p.dialog.Set(&dialog{title: title, body: body}) }
@@ -40,6 +41,10 @@ func (p *page) modal() {
 							return
 						}
 						p.dialog.Set(nil)
+						if q.valid != nil && !q.valid() {
+							p.alert("设备状态已变化", "请重新检查授权。")
+							return
+						}
 						q.accept()
 					}).Disabled(p.disabled)
 				}
@@ -85,7 +90,7 @@ func (p *page) toggle() {
 		p.run(func(ctx context.Context) error { return p.ctrl.setEnabled(ctx, !st.Enabled) }, nil)
 	}
 	if st.Enabled && st.Mode == device.Remote {
-		p.dialog.Set(&dialog{"关闭 Tailscale 组网", "回环端口会继续保留，所有经此入口的请求将暂停。重新组网并验证出口后才会恢复。", "确认关闭", toggle})
+		p.dialog.Set(&dialog{title: "关闭 Tailscale 组网", body: "回环端口会继续保留，所有经此入口的请求将暂停。重新组网并验证出口后才会恢复。", action: "确认关闭", accept: toggle})
 		return
 	}
 	toggle()
@@ -108,19 +113,30 @@ func (p *page) check() { p.run(p.ctrl.check, nil) }
 
 func (p *page) direct() {
 	exit := p.state.Peek().Exit
-	p.dialog.Set(&dialog{"切回本地网络", "将关闭本机回环端口并断开现有连接。请在使用代理的应用中移除该地址。\n\n本机直连将不经过 " + name(exit.Node) + "，主机规则不再生效，受保护的目标可能无法访问。本机无法识别全部私有目标。", "确认切回", func() {
+	p.dialog.Set(&dialog{title: "切回本地网络", body: "将关闭本机回环端口并断开现有连接。请在使用代理的应用中移除该地址。\n\n本机直连将不经过 " + name(exit.Node) + "，主机规则不再生效，受保护的目标可能无法访问。本机无法识别全部私有目标。", action: "确认切回", accept: func() {
 		p.run(func(ctx context.Context) error { return p.ctrl.direct(ctx, exit.ID) }, func() { p.scroll.ScrollTo(0, 0) })
 	}})
 }
 
 func (p *page) activate(n device.Node) {
-	owner := p.state.Peek().Self.ID
-	p.dialog.Set(&dialog{"启用前台代理", identity(n) + "\n\n请在目标应用中指定本机随机端口。SOCKS5 仅转发 TCP，不更改系统设置，不覆盖 UDP 或系统 DNS。本机其他应用也可能访问这个无密码端口。\n\n切到后台或出口离线时暂停转发，恢复前会重新核验。不会自动直连。", "确认启用", func() {
-		p.run(func(ctx context.Context) error { return p.ctrl.useRemote(ctx, owner, n.ID) }, func() {
-			p.selected.Set("")
-			p.scroll.ScrollTo(0, 0)
-		})
-	}})
+	st := p.state.Peek()
+	owner := st.Self.ID
+	title, action := "启用前台代理", "确认启用"
+	note := "请在目标应用中指定本机随机端口。"
+	if st.Mode == device.Remote {
+		title, action = "切换前台代理出口", "确认切换"
+		note = "将断开经 " + name(st.Exit.Node) + " 的连接，保留本机端口。"
+	}
+	p.dialog.Set(&dialog{title: title, body: identity(n) + "\n\n" + note + "SOCKS5 仅转发 TCP，不更改系统设置，不覆盖 UDP 或系统 DNS。本机其他应用也可能访问这个无密码端口。\n\n切到后台或出口离线时暂停转发，恢复前会重新核验。不会自动直连。", action: action,
+		valid: func() bool {
+			return p.selected.Peek() == n.ID && p.state.Peek().Exit.ID == st.Exit.ID && usable(p.probe.Peek())
+		},
+		accept: func() {
+			p.run(func(ctx context.Context) error { return p.ctrl.useRemote(ctx, owner, n.ID) }, func() {
+				p.selected.Set("")
+				p.scroll.ScrollTo(0, 0)
+			})
+		}})
 }
 
 func (p *page) inspect(n device.Node) {
@@ -142,13 +158,17 @@ func (p *page) inspect(n device.Node) {
 
 // The permissions in Snapshot.Peers are local grants to other devices.
 // Only the authenticated host's reply says what this phone may request.
-func (p *page) rights(id string) device.Exit {
-	st := p.state.Get()
+func rights(st device.Snapshot, probe device.Exit, id string) device.Exit {
 	if st.Mode == device.Remote && st.Exit.ID == id {
+		// An unreachable host leaves an identity-only placeholder. Missing
+		// permissions in that placeholder do not imply the host revoked them.
+		if st.Blocked && st.Exit.Latency == 0 {
+			return device.Exit{}
+		}
 		return st.Exit
 	}
-	if exit := p.probe.Get(); exit.ID == id {
-		return exit
+	if probe.ID == id {
+		return probe
 	}
 	return device.Exit{}
 }
@@ -166,30 +186,34 @@ func (p *page) download(n device.Node, config bool) {
 		description = "配置可能包含节点凭据和订阅地址。仅送往本机审阅页，不会自动保存、应用或上传。"
 		fetch = p.ctrl.service.DownloadConfig
 	}
-	p.dialog.Set(&dialog{title, identity(n) + "\n\n" + description, label, func() {
+	allowed := func(st device.Snapshot, probe device.Exit) bool {
+		peer, ok := st.Peer(n.ID)
+		if !st.Enabled || !ok || !peer.Online || !st.Self.Online || st.Self.ID != owner {
+			return false
+		}
+		g := rights(st, probe, n.ID).Permissions
+		return config && g.Config || !config && g.Diagnostics
+	}
+	valid := func() bool { return p.selected.Peek() == n.ID && allowed(p.state.Peek(), p.probe.Peek()) }
+	p.dialog.Set(&dialog{title: title, body: identity(n) + "\n\n" + description, action: label, valid: valid, accept: func() {
 		var raw []byte
+		probe := p.probe.Peek()
 		p.run(func(ctx context.Context) error {
-			st := p.ctrl.service.Snapshot()
-			peer, ok := st.Peer(n.ID)
-			if !ok || !peer.Online || !st.Self.Online || st.Self.ID != owner {
+			if !allowed(p.ctrl.service.Snapshot(), probe) {
 				return errChanged
 			}
 			var err error
 			raw, err = fetch(ctx, n.ID)
 			return err
 		}, func() {
-			st := p.state.Peek()
-			peer, ok := st.Peer(n.ID)
-			rights := ui.Untrack(func() device.Exit { return p.rights(n.ID) }).Permissions
-			if !ok || !peer.Online || !st.Self.Online || st.Self.ID != owner || p.selected.Peek() != n.ID ||
-				config && !rights.Config || !config && !rights.Diagnostics {
+			if !valid() {
 				p.alert("设备状态已变化", "请重新检查授权。")
 				return
 			}
 			if config {
 				p.onConfig("组网设备 · "+name(n)+" ("+n.ID+")", raw)
 			} else {
-				p.alert("主机诊断摘要", name(n)+"\n\n"+diagnostics(raw))
+				p.dialog.Set(&dialog{title: "主机诊断摘要", body: name(n) + "\n\n" + diagnostics(raw), valid: valid})
 			}
 		})
 	}})

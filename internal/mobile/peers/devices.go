@@ -105,8 +105,8 @@ func (p *page) network() {
 func (p *page) scope() {
 	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 4), s.Gap(12)).Children(func() {
 		ui.Text("本机仅作终端").Style(kit.TextSection)
-		note(kit.IconApps, "仅转发指定了本机 SOCKS5 地址的应用的 TCP 请求，不更改系统设置，也不接管整机、UDP 或系统 DNS。")
-		note(kit.IconShield, "切到后台或出口离线时暂停转发，绝不自动直连。系统可能挂起或结束应用，重新开启后请核对端口。")
+		note(kit.IconApps, "仅转发应用主动发往本机 SOCKS5 端口的 TCP 请求。不更改系统设置，不接管整机、UDP 或系统 DNS。")
+		note(kit.IconShield, "离开前台或出口离线时暂停转发。nelan 不会自动直连，其他应用可能自行回退。系统可能结束后台应用，重启后请核对端口。")
 	})
 }
 
@@ -163,7 +163,7 @@ func (p *page) deviceRow(n device.Node) {
 	selected := func() bool { return p.selected.Get() == n.ID }
 	box := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(10))
 	box.Children(func() {
-		ui.ButtonBase().Label("选择设备 "+name(n)).Key("peer-"+n.ID).Disabled(p.disabled).
+		ui.ButtonBase().Label("选择设备 "+name(n)).Description(n.IP.String()+" · "+n.ID).Expanded(selected).Key("peer-"+n.ID).Disabled(p.disabled).
 			Style(row, s.Direction(s.Horizontal), s.MinHeight(56), s.Gap(12), s.Radius(10),
 				s.Pressed(s.Background(kit.Tokens.ControlPressed))).
 			OnClick(func() {
@@ -205,25 +205,33 @@ func (p *page) details(n device.Node) {
 			return
 		}
 		current := func() bool { return p.remote() && p.state.Get().Exit.ID == n.ID }
-		rights := ui.NewMemo(func() device.Exit { return p.rights(n.ID) })
-		ui.Show(func() bool { return rights.Get().ID != "" }, func() {
-			p.permissions(rights.Get)
-			ui.Show(func() bool { return !current() && usable(rights.Get()) }, func() {
+		exit := ui.NewMemo(func() device.Exit { return rights(p.state.Get(), p.probe.Get(), n.ID) })
+		ui.Show(func() bool { return current() && exit.Get().ID == "" }, func() {
+			ui.Text("当前授权待核验，请检查出口。").Style(body)
+		})
+		ui.Show(func() bool { return exit.Get().ID != "" }, func() {
+			p.permissions(exit.Get)
+			ui.Show(func() bool { return !current() && usable(exit.Get()) }, func() {
 				ui.Show(p.localBusy, func() { ui.Text(errLocal.Error()).Style(body, s.TextColor(kit.Tokens.Warning)) })
 				action("use", "使用此出口", kit.ButtonPrimary, func() { p.activate(n) }).
 					Style(s.Width(s.Fill)).Disabled(func() bool { return p.disabled() || p.localBusy.Get() })
 			})
 			ui.Row().Style(row).Children(func() {
-				ui.Show(func() bool { return rights.Get().Permissions.Config && p.onConfig != nil }, func() {
+				ui.Show(func() bool { return exit.Get().Permissions.Config && p.onConfig != nil }, func() {
 					action("config", "下载 YAML", kit.ButtonSecondary, func() { p.download(n, true) }).Style(flex).Disabled(p.disabled)
 				})
-				ui.Show(func() bool { return rights.Get().Permissions.Diagnostics }, func() {
+				ui.Show(func() bool { return exit.Get().Permissions.Diagnostics }, func() {
 					action("diagnostics", "查看诊断", kit.ButtonSecondary, func() { p.download(n, false) }).Style(flex).Disabled(p.disabled)
 				})
 			})
 		})
 		ui.Show(func() bool { return !current() }, func() {
 			action("probe", "检查授权", kit.ButtonSoftAccent, func() { p.inspect(n) }).Style(s.Width(s.Fill)).Disabled(p.disabled)
+		})
+		ui.Watch(func() bool { return exit.Get().ID != "" }, func(known, _ bool) {
+			if known {
+				panel.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			}
 		})
 	})
 	panel.ScrollIntoView(ui.ScrollIntoViewOptions{})
