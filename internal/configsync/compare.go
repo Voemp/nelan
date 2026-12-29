@@ -35,6 +35,7 @@ type Change struct {
 	Path, Before, After, Note string
 	Line, RemoteLine          int
 	From, BeforeIndex, To     int
+	Order                     bool
 }
 
 func (c Change) Selectable() bool {
@@ -224,6 +225,9 @@ func (p *Plan) compareSection(path string, b, l, r *yaml.Node, filter, group str
 		detail := Change{Path: title, Before: summary(path, lv), After: summary(path, rv), Line: lv.line(), RemoteLine: rv.line(), From: lv.index, To: rv.index}
 		if bv.ambiguous || lv.ambiguous || rv.ambiguous {
 			detail.Kind, detail.Note = Conflict, "重名或重复条件无法唯一对应，请手动核对"
+			if path == "rules" && (detail.Before == "不支持的写法" || detail.After == "不支持的写法") {
+				detail.Note = "复杂规则无法安全合并，请手动核对"
+			}
 			p.append(detail)
 			continue
 		}
@@ -257,12 +261,16 @@ func (p *Plan) compareSection(path string, b, l, r *yaml.Node, filter, group str
 			}
 		case !same(bv.node, lv.node):
 			detail.Kind, detail.Note = Conflict, "双方都已改动，保留本地并手动核对"
+			if path == "rules" && bv.node != nil {
+				detail.Note = "双方都已改动 · 基线策略 " + summary(path, bv)
+			}
 		case lv.node == nil:
 			detail.Kind = Add
 		case rv.node == nil:
 			detail.Kind = Delete
 		default:
 			detail.Kind = Modify
+			detail.Note = changedFields(lv.node, rv.node)
 		}
 		s.edits[id] = p.append(detail)
 	}

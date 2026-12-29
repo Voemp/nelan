@@ -218,3 +218,35 @@ func summary(path string, e entry) string {
 	}
 	return "值已隐藏"
 }
+
+// Show which fields changed even when the values themselves are sensitive.
+func changedFields(before, after *yaml.Node) string {
+	if before.Kind != yaml.MappingNode || after.Kind != yaml.MappingNode {
+		return ""
+	}
+	original := make(map[string]*yaml.Node, len(before.Content)/2)
+	for i := 0; i < len(before.Content); i += 2 {
+		original[before.Content[i].Value] = before.Content[i+1]
+	}
+	var keys []string
+	for i := 0; i < len(after.Content); i += 2 {
+		k := after.Content[i].Value
+		if !same(original[k], after.Content[i+1]) {
+			keys = append(keys, displayName(k))
+		}
+		delete(original, k)
+	}
+	for i := 0; i < len(before.Content); i += 2 {
+		k := before.Content[i].Value
+		if original[k] != nil {
+			keys = append(keys, displayName(k))
+		}
+	}
+	if len(keys) == 0 {
+		return "字段顺序变化"
+	}
+	if len(keys) > 3 {
+		return fmt.Sprintf("%s 等 %d 个字段", strings.Join(keys[:3], "、"), len(keys))
+	}
+	return strings.Join(keys, "、") + " 已改动"
+}

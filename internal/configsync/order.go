@@ -81,7 +81,7 @@ func (p *Plan) compareOrder(s *section, path string, base side) {
 		if rm[id] && s.local.byID[id].node != nil && ln[id] == rn[id] {
 			delete(rm, id)
 			l, r := s.local.byID[id], s.remote.byID[id]
-			p.append(Change{Kind: Aligned, Path: entryTitle(path, id, l, r), Line: l.line(),
+			p.append(Change{Kind: Aligned, Order: true, Path: entryTitle(path, id, l, r), Line: l.line(), Before: summary(path, l), After: summary(path, r),
 				RemoteLine: r.line(), From: l.index, To: r.index, Note: "顺序已一致"})
 			delete(lm, id)
 		}
@@ -104,7 +104,7 @@ func (p *Plan) compareOrder(s *section, path string, base side) {
 			continue
 		}
 		b, l, r := base.byID[id], s.local.byID[id], s.remote.byID[id]
-		c := Change{Path: entryTitle(path, id, l, r), Line: l.line(), RemoteLine: r.line(), From: l.index, To: r.index,
+		c := Change{Path: entryTitle(path, id, l, r), Order: true, Line: l.line(), RemoteLine: r.line(), From: l.index, To: r.index,
 			BeforeIndex: next[i], Kind: Move, Before: summary(path, l), After: summary(path, r)}
 		switch {
 		case l.node == nil:
@@ -134,7 +134,8 @@ func (p *Plan) compareOrder(s *section, path string, base side) {
 			}
 			continue
 		}
-		p.append(Change{Kind: Local, Path: entryTitle(path, id, l, r), Line: l.line(), RemoteLine: r.line(), Note: "保留本地顺序"})
+		p.append(Change{Kind: Local, Order: true, Path: entryTitle(path, id, l, r), Line: l.line(), RemoteLine: r.line(),
+			Before: summary(path, l), After: summary(path, r), From: l.index, To: r.index, Note: "保留本地顺序"})
 	}
 }
 
