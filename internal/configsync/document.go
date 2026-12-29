@@ -33,6 +33,16 @@ func parse(raw []byte) (*yaml.Node, error) {
 	if err := checkNode(doc.Content[0], 0, &budget); err != nil {
 		return nil, err
 	}
+	for _, name := range []string{"rules", "proxy-groups", "proxies", "listeners"} {
+		if n := field(doc.Content[0], name); n != nil && n.Kind != yaml.SequenceNode {
+			return nil, fmt.Errorf("第 %d 行 %s 应为列表", n.Line, name)
+		}
+	}
+	for _, name := range []string{"proxy-providers", "rule-providers", "sub-rules", "dns", "tun"} {
+		if n := field(doc.Content[0], name); n != nil && n.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("第 %d 行 %s 应为映射", n.Line, name)
+		}
+	}
 	return doc.Content[0], nil
 }
 
@@ -72,9 +82,9 @@ var fieldSeparators = strings.NewReplacer("-", "", "_", "", ".", "")
 
 func privateField(name string) bool {
 	switch strings.ToLower(fieldSeparators.Replace(name)) {
-	case "githubtoken", "githubpat", "githubcredentials", "githubaccesstoken", "githubauthorization",
-		"deviceidentity", "deviceprivatekey", "tailscaleidentity", "tailscaleauthkey",
-		"pluginsession", "pluginsessions", "localgrant", "localgrants", "localauthorization",
+	case "githubtoken", "githubpat", "githubcredentials", "githubaccesstoken", "githubauthorization", "githubauthtoken",
+		"deviceidentity", "deviceprivatekey", "deviceauth", "tailscaleidentity", "tailscaleauthkey",
+		"pluginsession", "pluginsessions", "localgrant", "localgrants", "localauthorization", "localauth",
 		"nelanauth", "nelansecrets", "nelansync", "backupkey":
 		return true
 	}
