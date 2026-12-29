@@ -395,6 +395,9 @@ func (w *workspace) renderSettingsPage() {
 
 	ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.PaddingTop(18), style.PaddingX(24), style.PaddingBottom(20), style.Gap(12)).Children(func() {
+			if w.client != nil {
+				w.client.settings()
+			}
 			// Network & Proxy card
 			kit.Card(func() {
 				ui.Text("网络与代理").Style(kit.TextTitle)

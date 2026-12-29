@@ -299,6 +299,7 @@ type NetworkOptions struct {
 }
 
 type workspace struct {
+	client  *clientView
 	service *app.Service
 	options NetworkOptions
 	ctx     context.Context
@@ -420,7 +421,7 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			options: options,
 
 			activePage:       ui.NewSignal(PageHome),
-			sidebarCollapsed: ui.NewSignal(false),
+			sidebarCollapsed: ui.NewSignal(options.Client != nil && service.Appearance().Collapsed),
 
 			state:       ui.NewSignalFunc(state, nil),
 			stats:       ui.NewSignal(state.Stats),
@@ -476,6 +477,10 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		w.ctx = ctx
 		ui.OnCleanup(cancel)
+		if options.Client != nil && options.Client.Manager != nil {
+			w.client = newClientView(w)
+			w.client.viewport = c.Size()
+		}
 
 		if options.Controller != nil {
 			options.Controller.bind(
@@ -499,7 +504,11 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 								return
 							}
 						}
-						w.activePage.Set(PageHome)
+						if w.client != nil {
+							w.client.navigate(PageAccess)
+						} else {
+							w.activePage.Set(PageHome)
+						}
 					})
 				},
 				func() {
@@ -742,18 +751,22 @@ func (w *workspace) render() {
 	c := ui.Current()
 	w.titleBar = c.TitleBar()
 
-	ui.Shortcut(ui.Cmd, ui.Key1, func() { w.activePage.Set(PageHome) })
-	ui.Shortcut(ui.Cmd, ui.Key2, func() { w.activePage.Set(PageApps) })
-	ui.Shortcut(ui.Cmd, ui.Key3, func() { w.activePage.Set(PageOverride) })
-	ui.Shortcut(ui.Cmd, ui.Key4, func() { w.activePage.Set(PageLogs) })
-	ui.Shortcut(ui.Cmd, ui.Key5, func() { w.activePage.Set(PageSettings) })
-	ui.Shortcut(ui.Cmd, ui.KeyB, func() { w.sidebarCollapsed.Set(!w.sidebarCollapsed.Peek()) })
-	ui.Shortcut(ui.Cmd, ui.KeyN, func() {
-		if w.form.Peek() == nil {
-			w.openNewProfileModal()
-		}
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyF, w.focusActiveSearch)
+	if w.client != nil {
+		w.client.shortcuts()
+	} else {
+		ui.Shortcut(ui.Cmd, ui.Key1, func() { w.activePage.Set(PageHome) })
+		ui.Shortcut(ui.Cmd, ui.Key2, func() { w.activePage.Set(PageApps) })
+		ui.Shortcut(ui.Cmd, ui.Key3, func() { w.activePage.Set(PageOverride) })
+		ui.Shortcut(ui.Cmd, ui.Key4, func() { w.activePage.Set(PageLogs) })
+		ui.Shortcut(ui.Cmd, ui.Key5, func() { w.activePage.Set(PageSettings) })
+		ui.Shortcut(ui.Cmd, ui.KeyB, func() { w.sidebarCollapsed.Set(!w.sidebarCollapsed.Peek()) })
+		ui.Shortcut(ui.Cmd, ui.KeyN, func() {
+			if w.form.Peek() == nil {
+				w.openNewProfileModal()
+			}
+		})
+		ui.Shortcut(ui.Cmd, ui.KeyF, w.focusActiveSearch)
+	}
 
 	hasTitlebarUpdate := func() bool {
 		return shouldShowUpdateBadge(w.updateState.Get())
@@ -793,7 +806,11 @@ func (w *workspace) render() {
 			style.Grow(1),
 			style.MinHeight(0),
 		).Children(func() {
-			w.renderSidebar()
+			if w.client != nil {
+				w.client.sidebar()
+			} else {
+				w.renderSidebar()
+			}
 			ui.Box().Style(
 				style.Grow(1),
 				style.MinWidth(0),
@@ -813,6 +830,10 @@ func (w *workspace) render() {
 							kit.PageTransition,
 							style.Enter(style.Opacity(0)),
 						).Children(func() {
+							if w.client != nil {
+								w.client.page(page)
+								return
+							}
 							switch page {
 							case PageApps:
 								w.renderAppsPage()
@@ -846,6 +867,9 @@ func (w *workspace) render() {
 	w.renderChangePasswordModal()
 	w.renderChallengeModal()
 	w.renderQuitModal()
+	if w.client != nil {
+		w.client.dialogs()
+	}
 }
 
 type filterOption struct {
@@ -983,6 +1007,10 @@ func (w *workspace) cancelLogin(id string, c *ui.Context) {
 // Wait for connected profiles and, for TUN, a usable route plan. A rejected
 // prompt or route conflict must not retry on each backend notification.
 func (w *workspace) restoreNetworkMode(state app.State) {
+	if v := w.client; v != nil && (v.doc.Peek() != nil || v.state.Peek().Terminal || !v.enabled.Peek()) {
+		w.startupMode = store.ModeForget
+		return
+	}
 	mode := w.startupMode
 	if w.ctx.Err() != nil || (mode != store.ModeProxy && mode != store.ModeTUN) {
 		return
@@ -1010,6 +1038,19 @@ func (w *workspace) restoreNetworkMode(state app.State) {
 }
 
 func (w *workspace) toggleSystemProxy() {
+	if v := w.client; v != nil {
+		if v.state.Peek().Terminal {
+			v.navigate(PageDevices)
+			return
+		}
+		if v.state.Peek().Running {
+			v.toggle("系统代理")
+			return
+		}
+		if ui.Untrack(v.busy) || !v.enabled.Peek() {
+			return
+		}
+	}
 	if w.options.Proxy == nil || w.proxyBusy.Peek() || w.tunBusy.Peek() {
 		return
 	}
@@ -1064,6 +1105,15 @@ func (w *workspace) toggleSystemProxy() {
 }
 
 func (w *workspace) toggleTUN() {
+	if v := w.client; v != nil {
+		if v.state.Peek().Terminal || v.state.Peek().Running {
+			kit.ToastWarning(v.c, "请先停止本机内核或解除远程出口，再启用安全接入专用 TUN")
+			return
+		}
+		if ui.Untrack(v.busy) || !v.enabled.Peek() {
+			return
+		}
+	}
 	w.setTUN(!w.tunOn.Peek(), nil)
 }
 

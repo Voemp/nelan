@@ -83,6 +83,39 @@ func (d *Document) Locate(path string) (Location, bool) {
 	return f.Location, ok
 }
 
+// PublicSetting is intentionally limited to scalar network options with
+// finite domains. Arbitrary YAML keys and values must not reach diagnostics.
+func (d *Document) PublicSetting(path string) string {
+	n := d.node(path)
+	if n == nil || n.Kind != yaml.ScalarNode {
+		return ""
+	}
+	v := strings.ToLower(n.Value)
+	switch path {
+	case "port", "socks-port":
+		if p, err := strconv.ParseUint(v, 10, 16); err == nil {
+			return strconv.Itoa(int(p))
+		}
+	case "allow-lan", "dns.enable":
+		if v == "true" || v == "false" {
+			return v
+		}
+	case "mode":
+		if v == "direct" || v == "rule" || v == "global" {
+			return v
+		}
+	case "tun.stack":
+		if v == "system" || v == "gvisor" || v == "mixed" {
+			return v
+		}
+	case "dns.enhanced-mode":
+		if v == "fake-ip" || v == "redir-host" {
+			return v
+		}
+	}
+	return ""
+}
+
 // At returns the closest key or list item on this line, never a key on a
 // preceding line. The line and optional column use YAML's one-based units.
 func (d *Document) At(line, column int) (Location, bool) {
