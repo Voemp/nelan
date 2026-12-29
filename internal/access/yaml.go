@@ -251,6 +251,7 @@ func (d *document) render(raw []byte, p policy, port int, uninstall bool) (Draft
 	if err := d.editable(); err != nil {
 		return draft, err
 	}
+	minimal := d.splice(raw, p, port)
 	for _, ref := range d.foreign {
 		if !uninstall || !ref.block() {
 			return draft, ref.problem()
@@ -291,6 +292,15 @@ func (d *document) render(raw []byte, p policy, port int, uninstall bool) (Draft
 		}
 		seq.Content = items
 	}
+	if minimal != nil {
+		written, err := readDocument(minimal)
+		if err == nil && sameContent(d.root, written.root) && written.check() == nil &&
+			written.port == port && slices.Equal(written.policy, p) {
+			draft.YAML = minimal
+			draft.Changed = !bytes.Equal(raw, minimal)
+			return draft, nil
+		}
+	}
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	enc.SetIndent(2)
@@ -304,7 +314,7 @@ func (d *document) render(raw []byte, p policy, port int, uninstall bool) (Draft
 	if err := written.check(); err != nil {
 		return draft, err
 	}
-	if written.port != port || !slices.Equal(written.policy, p) {
+	if written.port != port || !slices.Equal(written.policy, p) || !sameContent(d.root, written.root) {
 		return draft, ErrStale
 	}
 	draft.YAML = out.Bytes()

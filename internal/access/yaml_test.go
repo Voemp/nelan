@@ -201,3 +201,50 @@ func TestYAMLMihomoCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestDraftMinimizesReviewDiff(t *testing.T) {
+	p := examplePolicy(t)
+	base := strings.ReplaceAll("# preserve this file\nmode:    rule   # before\nx-unknown: [a,b,  'c']\nproxies: # my servers\n    - name:   \"usual\"\n      server:   127.0.0.1\n      type: socks5\n      port: 1234\n\n# original priority\nrules:\n  # first match\n  - 'DOMAIN,ordinary.test,usual'   # custom spacing\n  - 'MATCH,REJECT'\nx-record: |-\n    A:  raw\n    B:    raw\n", "\n", "\r\n")
+	strip := func(raw []byte) string {
+		var kept []string
+		for _, line := range strings.Split(string(raw), "\r\n") {
+			if !strings.Contains(line, marker) {
+				kept = append(kept, line)
+			}
+		}
+		return strings.Join(kept, "\r\n")
+	}
+	live := renderFixture(t, []byte(base), p, false)
+	if strip(live.YAML) != base {
+		t.Fatalf("editor changed unrelated bytes\n%s", live.YAML)
+	}
+	doc, err := readDocument(live.YAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := doc.render(live.YAML, p, 14444, false)
+	if err != nil || strip(changed.YAML) != base || bytes.Contains(changed.YAML, []byte("15432")) {
+		t.Fatalf("port change churned unrelated data\n%s\n%v", changed.YAML, err)
+	}
+	off, err := compile(app.AccessScope{}, p, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := renderFixture(t, changed.YAML, off, true)
+	if strip(draft.YAML) != base {
+		t.Fatalf("uninstall changed unrelated bytes\n%s", draft.YAML)
+	}
+}
+
+func TestDraftPreservesEmptyListComments(t *testing.T) {
+	p := examplePolicy(t)
+	base := []byte("proxies: [] # keep proxies\nrules:   []  # keep rules\nx:    {key: a} # keep formatting")
+	live := renderFixture(t, base, p, false)
+	off, _ := compile(app.AccessScope{}, p, true)
+	blocked := renderFixture(t, live.YAML, off, true)
+	for _, raw := range [][]byte{live.YAML, blocked.YAML} {
+		if !bytes.Contains(raw, []byte("# keep proxies")) || !bytes.Contains(raw, []byte("# keep rules")) || !bytes.HasSuffix(raw, []byte("x:    {key: a} # keep formatting")) {
+			t.Fatalf("discarded comments or changed formatting: %s", raw)
+		}
+	}
+}
