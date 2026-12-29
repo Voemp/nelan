@@ -54,6 +54,13 @@ func Page(o Options) {
 			d := prepare(ctx, o.Review)
 			if ctx.Err() == nil && d != nil {
 				d.forecast = compareFavorites(ctx, o.Dir, o.Review)
+				// Each immutable list can contain repeated findings. Assign
+				// keys off the UI thread once, before handing it to the view.
+				for _, entries := range [][]finding{d.order, d.checks, d.forecast.items} {
+					for i := range entries {
+						entries[i].id = i + 1
+					}
+				}
 			}
 			return d, nil
 		})
@@ -148,7 +155,8 @@ func (v *view) inspector(compact bool) {
 		if compact {
 			tabs = append(tabs, kit.TabItem{ID: "diff", Label: "差异", Badge: strconv.Itoa(len(v.Review.Diff.Hunks))})
 		}
-		return append(tabs, kit.TabItem{ID: "checks", Label: "影响与预检"}, kit.TabItem{ID: "favorites", Label: "收藏目标"})
+		return append(tabs, kit.TabItem{ID: "checks", Label: "影响与预检"},
+			kit.TabItem{ID: "order", Label: "顺序与引用"}, kit.TabItem{ID: "favorites", Label: "收藏目标"})
 	}, kit.WithTabSize(kit.SizeSM), kit.WithAriaLabel("审阅详情"))
 	ui.DynamicOn(tab.Get, func(name string) {
 		switch name {
@@ -156,6 +164,8 @@ func (v *view) inspector(compact bool) {
 			v.diff()
 		case "checks":
 			v.checksList()
+		case "order":
+			v.findings(v.order, "配置顺序与引用关系")
 		case "favorites":
 			v.favoritesList()
 		}

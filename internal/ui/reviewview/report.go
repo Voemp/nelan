@@ -34,7 +34,7 @@ func publicText(text, fallback string) string {
 type finding struct {
 	title, detail, badge string
 	tone                 kit.StatusTone
-	line                 int
+	line, id             int
 }
 
 type report struct {
@@ -43,6 +43,7 @@ type report struct {
 	titles         []string
 	added, removed int
 	checks         []finding
+	order          []finding
 	controller     bool
 }
 
@@ -53,7 +54,11 @@ type diffRow struct {
 }
 
 func prepare(ctx context.Context, r *client.Review) *report {
-	d := &report{}
+	if ctx.Err() != nil {
+		return nil
+	}
+	order := compareOrder(ctx, r)
+	d := &report{order: order.items}
 	size := len(r.Diff.Hunks)
 	for _, h := range r.Diff.Hunks {
 		size += len(h.Lines)
@@ -63,6 +68,7 @@ func prepare(ctx context.Context, r *client.Review) *report {
 	for i, h := range r.Diff.Hunks {
 		d.rows = append(d.rows, diffRow{i, -1})
 		add, remove := 0, 0
+		var pair [2]int
 		var key string
 		for j, l := range h.Lines {
 			if j%1024 == 0 && ctx.Err() != nil {
@@ -72,8 +78,14 @@ func prepare(ctx context.Context, r *client.Review) *report {
 			switch l.Kind {
 			case "+":
 				add++
+				if add == 1 {
+					pair[1] = l.NewLine
+				}
 			case "-":
 				remove++
+				if remove == 1 {
+					pair[0] = l.OldLine
+				}
 			default:
 				continue
 			}
@@ -90,12 +102,15 @@ func prepare(ctx context.Context, r *client.Review) *report {
 			label = "删除"
 		}
 		if key == "" {
-			key = "YAML"
+			key = "配置行"
 		}
 		if add > 1 || remove > 1 {
 			key = fmt.Sprintf("配置片段  −%d  +%d", remove, add)
 		}
 		d.titles[i] = fmt.Sprintf("第 %d 项  ·  %s%s", h.ID, label, key)
+		if move := order.moves[pair]; move != "" && client.Version(r.Before) == r.Diff.BaseVersion {
+			d.titles[i] = fmt.Sprintf("第 %d 项  ·  %s", h.ID, move)
+		}
 	}
 	d.preflight(r)
 	return d
