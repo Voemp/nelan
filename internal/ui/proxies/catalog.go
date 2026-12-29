@@ -292,11 +292,11 @@ func matches(q string, fields ...string) bool {
 	return false
 }
 
-func (g *section) candidates(except string) string {
+func (g *section) candidates(except string, running bool) string {
 	var names []string
 	count := 0
 	for _, id := range g.items {
-		if id.name != except {
+		if id.name != except && (!running || g.active[id.name]) {
 			count++
 			if len(names) < 6 {
 				names = append(names, id.name)
@@ -310,4 +310,32 @@ func (g *section) candidates(except string) string {
 		names = append(names, fmt.Sprintf("等 %d 项", count))
 	}
 	return strings.Join(names, "、")
+}
+
+// The proxy snapshot does not identify the provider of an individual
+// runtime member. Link to the actual group inputs without inventing a
+// member reference or attributing it to any one provider.
+type sourceLink struct {
+	label string
+	loc   profile.Location
+}
+
+func (c *catalog) sources(group string) []sourceLink {
+	g := c.groups[group]
+	if g == nil || group == "" || c.document == nil {
+		return nil
+	}
+	var links []sourceLink
+	add := func(enabled bool, field, label string) {
+		if enabled {
+			if loc, ok := c.document.Locate(g.Path + "." + field); ok {
+				links = append(links, sourceLink{label, loc})
+			}
+		}
+	}
+	add(len(g.Use) > 0, "use", "提供方引用")
+	add(g.IncludeAll, "include-all", "自动包含声明")
+	add(g.IncludeAllProviders, "include-all-providers", "全部提供方声明")
+	add(g.IncludeAllProxies, "include-all-proxies", "全部节点声明")
+	return links
 }

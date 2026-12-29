@@ -150,14 +150,25 @@ func (p *page) details() {
 				})
 				note(func() string {
 					g := p.group(id.group)
-					return "其他候选  " + g.candidates(c().live[id.group].Now) + source(g)
+					group := c().live[id.group]
+					if group.All == nil {
+						return "文件成员 · 内核未确认  " + g.candidates("", false) + source(g)
+					}
+					return "内核其他候选  " + g.candidates(group.Now, true) + source(g)
 				})
 				change := func() string { return p.latest.Get()[id.group] }
 				ui.Show(func() bool { return change() != "" }, func() { note(change) })
 			}
 			if id.name != "" {
 				note(func() string {
-					return "线路  " + c().path(id.name) + "    地区、运营商未知    " + p.basis(id.name)
+					status := "内核状态未知"
+					if live, ok := c().live[id.name]; ok {
+						status = "内核未报告可用"
+						if live.Alive {
+							status = "内核报告可用"
+						}
+					}
+					return "线路  " + c().path(id.name) + "    地区、运营商未知    " + status + "    " + p.basis(id.name)
 				})
 			} else {
 				note(func() string { return p.basis(name) })
@@ -179,14 +190,10 @@ func (p *page) details() {
 							ui.Text("本文件无节点定义").Style(kit.TextCaption)
 						})
 					}
-					ui.Show(func() bool { return len(p.group(id.group).Use) != 0 }, func() {
-						small("提供方引用", func() {
-							if d := p.data.Peek(); d.document != nil && d.groups[id.group] != nil {
-								loc, _ := d.document.Locate(d.groups[id.group].Path + ".use")
-								p.locate(loc)
-							}
+					ui.For(func() []sourceLink { return p.order.Get().sources(id.group) },
+						func(link sourceLink) string { return link.loc.Path }, func(link sourceLink) {
+							small(link.label, func() { p.locate(link.loc) }).Tooltip(fieldHint(link.loc.Path, link.loc.Line))
 						})
-					})
 				}
 				ui.Show(func() bool { return id.name != "" && c().groups[id.name] != nil }, func() {
 					small("进入策略组", func() { p.Reveal(id.name, "") })

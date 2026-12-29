@@ -453,3 +453,46 @@ func TestRevealNestedObservedChoiceAndRefuseUnrelatedGroup(t *testing.T) {
 		t.Fatal("unrelated member reference offered")
 	}
 }
+
+func TestRuntimeInputsLinkToDeclarationsAndSkipUnloadedCandidates(t *testing.T) {
+	const raw = `proxies: [{name: Local, type: socks5}]
+proxy-groups:
+  - name: Route
+    type: select
+    proxies: [DIRECT, REJECT]
+    include-all-providers: true
+    include-all-proxies: true
+`
+	w := mount(t, document(t, raw), map[string]mihomo.Proxy{
+		"Route": {Type: "Selector", All: []string{"DIRECT", "Local", "Remote"}, Now: "Local"},
+		"Local": {Type: "Socks5", Alive: true},
+	}, nil)
+	w.click("查看Route · Remote详情")
+	w.box("内核其他候选  DIRECT、Remote    组来源  全部提供方、全部节点")
+	if w.HasText("成员引用") || !w.HasText("内核状态未知") {
+		t.Fatal(w.Texts())
+	}
+	w.click("全部提供方声明")
+	if w.location.Path != "proxy-groups[0].include-all-providers" {
+		t.Fatal(w.location)
+	}
+	w.click("全部节点声明")
+	if w.location.Path != "proxy-groups[0].include-all-proxies" {
+		t.Fatal(w.location)
+	}
+	w.click("查看Route · Local详情")
+	if !w.HasText("内核报告可用") || w.HasText("成员引用") {
+		t.Fatal(w.Texts())
+	}
+	w.click("成员定义")
+	if w.location.Path != "proxies[0]" {
+		t.Fatal(w.location)
+	}
+	w.running.Set(false)
+	w.Advance(time.Second)
+	w.model.Reveal("Route", "")
+	w.Advance(time.Second)
+	if !w.HasText("文件成员 · 内核未确认  DIRECT、REJECT") {
+		t.Fatal(w.Texts())
+	}
+}
