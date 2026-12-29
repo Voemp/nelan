@@ -38,6 +38,7 @@ type finding struct {
 }
 
 type report struct {
+	forecast       forecast
 	rows           []diffRow
 	titles         []string
 	added, removed int

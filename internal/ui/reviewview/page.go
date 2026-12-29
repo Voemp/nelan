@@ -51,7 +51,11 @@ func Page(o Options) {
 		// The source is immutable for this mount. MyGo cancels the job on
 		// cleanup and posts only a live owner's result to the UI thread.
 		data := ui.NewAsync[struct{}](nil, func(ctx context.Context, _ struct{}) (*report, error) {
-			return prepare(ctx, o.Review), nil
+			d := prepare(ctx, o.Review)
+			if ctx.Err() == nil && d != nil {
+				d.forecast = compareFavorites(ctx, o.Dir, o.Review)
+			}
+			return d, nil
 		})
 		ui.Loading(func() {
 			empty("正在整理差异…", "原配置保持不变。")
@@ -117,6 +121,9 @@ func (v *view) header() {
 }
 
 func (v *view) body() {
+	if v.forecast.summary != "" {
+		ui.Text(v.forecast.summary).Style(kit.TextMuted, s.NoShrink(true), s.TextColor(kit.Tokens.AccentFg))
+	}
 	narrow := ui.NewMemo(func() bool { return v.size.Get().Width < 820 })
 	ui.Show(narrow, func() {
 		v.inspector(true)
@@ -141,7 +148,7 @@ func (v *view) inspector(compact bool) {
 		if compact {
 			tabs = append(tabs, kit.TabItem{ID: "diff", Label: "差异", Badge: strconv.Itoa(len(v.Review.Diff.Hunks))})
 		}
-		return append(tabs, kit.TabItem{ID: "checks", Label: "影响与预检"})
+		return append(tabs, kit.TabItem{ID: "checks", Label: "影响与预检"}, kit.TabItem{ID: "favorites", Label: "收藏目标"})
 	}, kit.WithTabSize(kit.SizeSM), kit.WithAriaLabel("审阅详情"))
 	ui.DynamicOn(tab.Get, func(name string) {
 		switch name {
@@ -149,6 +156,8 @@ func (v *view) inspector(compact bool) {
 			v.diff()
 		case "checks":
 			v.checksList()
+		case "favorites":
+			v.favoritesList()
 		}
 	})
 }
@@ -169,7 +178,7 @@ func (v *view) footer() {
 				return "正在处理，请稍候…"
 			}
 			if v.partial() {
-				return fmt.Sprintf("已选 %d 项，重新预览后再确认。", v.chosen.Len())
+				return fmt.Sprintf("已选 %d 项。当前影响按全部变更推演，请重新预览。", v.chosen.Len())
 			}
 			if len(v.Review.Blockers) != 0 {
 				return "请先处理阻断项。"
