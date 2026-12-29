@@ -14,6 +14,9 @@ var ErrSelection = errors.New("请选择本次预览中的有效变更")
 type Preview struct {
 	BaseVersion, Version string
 	Hunks                []Hunk
+	// InvalidBase signals an externally damaged file. Its old lines are
+	// completely masked. Only a valid replacement can be confirmed.
+	InvalidBase bool
 
 	base, next []byte
 	edits      []edit
@@ -38,6 +41,10 @@ func (p *Preview) Raw() []byte { return bytes.Clone(p.next) }
 // Compare validates the candidate and computes an ordered line diff.
 // A nil base represents a first import.
 func Compare(base, candidate []byte) (*Preview, error) {
+	return compare(base, candidate, false)
+}
+
+func compare(base, candidate []byte, allowDamaged bool) (*Preview, error) {
 	next, err := Parse(candidate)
 	if err != nil {
 		return nil, err
@@ -45,7 +52,7 @@ func Compare(base, candidate []byte) (*Preview, error) {
 	var old *Document
 	if base != nil {
 		old, err = Parse(base)
-		if err != nil {
+		if err != nil && !allowDamaged {
 			return nil, err
 		}
 	}
@@ -53,6 +60,10 @@ func Compare(base, candidate []byte) (*Preview, error) {
 	if old != nil {
 		p.BaseVersion = old.Version
 		p.base = old.Raw
+	} else if base != nil {
+		p.InvalidBase = true
+		p.BaseVersion = digest(base)
+		p.base = bytes.Clone(base)
 	}
 	before, after := lines(p.base), lines(p.next)
 	p.edits = changes(before, after)
@@ -95,7 +106,7 @@ func (p *Preview) Select(ids ...int) (*Preview, error) {
 	for _, line := range before[at:] {
 		b.WriteString(line)
 	}
-	return Compare(p.base, []byte(b.String()))
+	return compare(p.base, []byte(b.String()), p.InvalidBase)
 }
 
 func lines(raw []byte) []string {

@@ -17,6 +17,9 @@ var simpleKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,48}$`)
 func redact(d *Document, source []string) []string {
 	out := make([]string, len(source))
 	if d == nil {
+		for i := range out {
+			out[i] = hidden
+		}
 		return out
 	}
 	texts := make([]strings.Builder, len(out))
