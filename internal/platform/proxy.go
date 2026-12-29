@@ -1,7 +1,7 @@
 // Package platform adapts nelan to operating system network configuration.
-// The proxy files configure the system proxy on Windows and macOS and
+// The proxy files configure the system proxy on Windows, macOS and Linux and
 // restore it after a normal disable or an abnormal exit. The route files
-// install the IPv4 routes of the TUN data plane on Windows and macOS and
+// install the IPv4 routes of the TUN data plane on these platforms and
 // remove them after a normal stop or an abnormal exit.
 package platform
 
@@ -28,7 +28,7 @@ type Endpoint struct {
 
 // ServiceProxy holds the proxy settings of one network scope. Windows has a
 // single scope named "Internet" shared by HTTP and HTTPS. macOS has one
-// scope per network service, each with separate Web and Secure endpoints.
+// scope per network service. Linux has one scope per desktop settings store.
 type ServiceProxy struct {
 	Name   string   `json:"name"`
 	Web    Endpoint `json:"web"`
@@ -38,6 +38,10 @@ type ServiceProxy struct {
 	// are read for detection only; nelan never writes them.
 	PACEnabled bool   `json:"pacEnabled,omitempty"`
 	PACURL     string `json:"pacUrl,omitempty"`
+
+	// UnsetKeys distinguishes absent desktop keys from explicit empty values
+	// when a backend supports deleting individual overrides on restoration.
+	UnsetKeys uint8 `json:"unsetKeys,omitempty"`
 }
 
 // ProxySettings is the system proxy state across every network scope.
@@ -55,6 +59,12 @@ type proxyBackend interface {
 	// Notify tells the operating system that the settings changed.
 	// Best effort; it never fails the operation.
 	Notify()
+}
+
+// Some desktops have one activation switch and separately written host
+// and port keys. Their valid partial states depend on the write order.
+type proxyRestorePlanner interface {
+	restoreTargets(journal, *ProxySettings) ([]ServiceProxy, error)
 }
 
 // Proxy configures and restores the system proxy. The journal at
@@ -180,27 +190,34 @@ func (p *Proxy) restore(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("读取系统代理设置失败：%w", err)
 	}
+	var targets []ServiceProxy
+	if planner, ok := p.backend.(proxyRestorePlanner); ok {
+		targets, err = planner.restoreTargets(journal, current)
+		if err != nil {
+			return fmt.Errorf("无法安全恢复系统代理，日志已保留：%w", err)
+		}
+	} else {
+		for _, written := range journal.Written.Services {
+			cur := findService(current, written.Name)
+			saved := findService(journal.Saved, written.Name)
+			if cur == nil || saved == nil {
+				continue // The network service no longer exists.
+			}
+			next := *cur
+			next.Web = restoreEndpoint(cur.Web, written.Web, saved.Web)
+			next.Secure = restoreEndpoint(cur.Secure, written.Secure, saved.Secure)
+			if next != *cur {
+				targets = append(targets, next)
+			}
+		}
+	}
 	var failed []string
 	restored := false
-	for _, written := range journal.Written.Services {
-		cur := findService(current, written.Name)
-		if cur == nil {
-			continue // The network service no longer exists.
-		}
-		saved := findService(journal.Saved, written.Name)
-		if saved == nil {
-			continue
-		}
-		next := *cur
-		next.Web = restoreEndpoint(cur.Web, written.Web, saved.Web)
-		next.Secure = restoreEndpoint(cur.Secure, written.Secure, saved.Secure)
-		if next == *cur {
-			continue
-		}
+	for _, next := range targets {
 		if err := retryWrite(ctx, func(ctx context.Context) error {
 			return p.backend.WriteService(ctx, next)
 		}); err != nil {
-			failed = append(failed, fmt.Sprintf("%s：%v", written.Name, err))
+			failed = append(failed, fmt.Sprintf("%s：%v", next.Name, err))
 			continue
 		}
 		restored = true

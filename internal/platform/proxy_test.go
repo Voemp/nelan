@@ -408,7 +408,7 @@ func TestEnableFailsOnCorruptJournal(t *testing.T) {
 
 func TestProxySupported(t *testing.T) {
 	switch runtime.GOOS {
-	case "windows", "darwin":
+	case "windows", "darwin", "linux":
 		if !ProxySupported() {
 			t.Fatalf("%s 应支持系统代理", runtime.GOOS)
 		}
