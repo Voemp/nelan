@@ -30,9 +30,12 @@ type Options struct {
 
 type view struct {
 	Options
-	size   ui.Reader[ui.Size]
-	chosen *ui.Set[int]
-	cursor *ui.Signal[diffRow]
+	size      ui.Reader[ui.Size]
+	all       *ui.Signal[bool]
+	marks     *ui.Set[int]
+	cursor    *ui.Signal[diffRow]
+	scroll    *ui.ScrollState
+	positions map[string]*ui.ScrollState
 	*report
 }
 
@@ -40,7 +43,8 @@ type view struct {
 // performed here. The host must recheck the live and disk versions on apply.
 func Page(o Options) {
 	root := ui.Column().Style(fill, s.Gap(10), s.Overflow(s.Clip)).Key("review-page").Label("配置审阅")
-	v := &view{Options: o, size: root.Size(), chosen: ui.NewSet[int](), cursor: ui.NewSignal(diffRow{-1, -1})}
+	v := &view{Options: o, size: root.Size(), marks: ui.NewSet[int](), all: ui.NewSignal(false),
+		cursor: ui.NewSignal(diffRow{-1, -1}), scroll: ui.NewScrollState(), positions: make(map[string]*ui.ScrollState)}
 	root.Children(func() {
 		if !consistent(o.Review) {
 			empty("无法确认预览版本", "缺少配置或差异与版本不一致，请返回后重新预览。")
@@ -177,7 +181,33 @@ func (v *view) canPick() bool {
 }
 
 func (v *view) partial() bool {
-	return v.canPick() && v.chosen.Len() > 0 && v.chosen.Len() < len(v.Review.Diff.Hunks)
+	n := v.selectedCount()
+	return v.canPick() && n > 0 && n < len(v.Review.Diff.Hunks)
+}
+
+// A check mark is an exception to the current bulk choice. Selecting every
+// hunk does not have to allocate or notify one signal per offscreen item.
+func (v *view) selectedCount() int {
+	if v.all.Get() {
+		return len(v.Review.Diff.Hunks) - v.marks.Len()
+	}
+	return v.marks.Len()
+}
+
+func (v *view) selectedIDs() []int {
+	if !v.all.Peek() {
+		ids := v.marks.PeekKeys()
+		slices.Sort(ids)
+		return ids
+	}
+	hunks := v.Review.Diff.Hunks
+	ids := make([]int, 0, len(hunks)-v.marks.PeekLen())
+	for _, h := range hunks {
+		if !v.marks.PeekHas(h.ID) {
+			ids = append(ids, h.ID)
+		}
+	}
+	return ids
 }
 
 func (v *view) footer() {
@@ -188,7 +218,7 @@ func (v *view) footer() {
 				return "正在处理，请稍候…"
 			}
 			if v.partial() {
-				return fmt.Sprintf("已选 %d 项。当前影响按全部变更推演，请重新预览。", v.chosen.Len())
+				return fmt.Sprintf("已选 %d 项。当前影响按全部变更推演，请重新预览。", v.selectedCount())
 			}
 			if len(v.Review.Blockers) != 0 {
 				return "请先处理阻断项。"
@@ -197,9 +227,8 @@ func (v *view) footer() {
 		}).Style(kit.TextCaption, flex, s.MaxLines(3)).TooltipTruncated()
 		ui.Show(v.partial, func() {
 			button("预览所选", "review-partial", kit.ButtonPrimary, func() {
-				ids := v.chosen.PeekKeys()
+				ids := v.selectedIDs()
 				if !v.busy() && len(ids) > 0 && len(ids) < len(v.Review.Diff.Hunks) {
-					slices.Sort(ids)
 					v.Partial(ids)
 				}
 			}, kit.WithDisabled(v.busy))

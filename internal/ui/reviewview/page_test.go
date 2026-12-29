@@ -102,6 +102,12 @@ func TestPagePartialAndKeyboard(t *testing.T) {
 	click(t, tt, "清空")
 	click(t, tt, "全选")
 	shown(t, tt, "已选 3 / 3")
+	click(t, tt, "选择第 1 项")
+	click(t, tt, "预览所选")
+	if !slices.Equal(partial, []int{2, 3}) {
+		t.Fatal("exception to full selection lost", partial)
+	}
+	click(t, tt, "选择第 1 项")
 	busy.Set(true)
 	tt.Advance(200 * time.Millisecond)
 	for _, item := range []string{"确认应用全部", "编辑", "取消", "清空"} {
@@ -166,6 +172,15 @@ func TestLargeImportBounded(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	if line != 16002 {
 		t.Fatal("keyboard did not reach end", line)
+	}
+	tt.Resize(500, 630)
+	tt.Advance(300 * time.Millisecond)
+	shown(t, tt, "test-15999.example")
+	click(t, tt, "影响与预检")
+	click(t, tt, "差异")
+	shown(t, tt, "test-15999.example")
+	if tt.HasText("test-00000.example") {
+		t.Fatal("scroll position lost on tab switch")
 	}
 }
 

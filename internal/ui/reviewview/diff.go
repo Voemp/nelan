@@ -29,24 +29,17 @@ func (v *view) diff() {
 		ui.Box().Style(flex)
 		if v.canPick() {
 			ui.Text(func() string {
-				return fmt.Sprintf("已选 %d / %d", v.chosen.Len(), len(hunks))
+				return fmt.Sprintf("已选 %d / %d", v.selectedCount(), len(hunks))
 			}).Style(caption, figures)
 			kit.Button(func() string {
-				if v.chosen.Len() > 0 {
+				if v.selectedCount() > 0 {
 					return "清空"
 				}
 				return "全选"
 			}, kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost), kit.WithKey("review-all"),
 				kit.WithDisabled(v.busy), kit.WithOnClick(func() {
-					if v.chosen.PeekLen() != 0 {
-						v.chosen.Clear()
-						return
-					}
-					ids := make([]int, len(hunks))
-					for i, h := range hunks {
-						ids[i] = h.ID
-					}
-					v.chosen.Replace(ids...)
+					v.all.Set(ui.Untrack(v.selectedCount) == 0)
+					v.marks.Clear()
 				}))
 		}
 	})
@@ -72,14 +65,15 @@ func (v *view) diff() {
 		if r.offset >= 0 {
 			v.locate(hunks[r.hunk].Lines[r.offset].NewLine)
 		} else if v.canPick() && !v.busy() {
-			v.chosen.Toggle(hunks[r.hunk].ID)
+			v.marks.Toggle(hunks[r.hunk].ID)
 		}
 	}).Style(fill).Key("review-diff").Label("配置差异与上下文")
+	list.Element.TrackScroll(v.scroll)
 }
 
 func (v *view) hunk(i int, state ui.ListRow) {
 	id, title := v.Review.Diff.Hunks[i].ID, v.titles[i]
-	chosen := func() bool { return v.chosen.Has(id) }
+	chosen := func() bool { return v.all.Get() != v.marks.Has(id) }
 	if !v.canPick() {
 		ui.Row().Style(lineStyle, s.Background(kit.Tokens.SubCardBg), s.When(state.Selected, s.Background(kit.Tokens.AccentSoft))).Children(func() {
 			ui.Text(title).Style(kit.TextBody, line, flex, s.TextColor(kit.Tokens.AccentFg)).TooltipTruncated()
@@ -91,7 +85,7 @@ func (v *view) hunk(i int, state ui.ListRow) {
 		Style(s.Direction(s.Horizontal), lineStyle, s.Gap(9), s.PaddingX(12), s.Cursor(s.CursorPointer),
 			s.Background(kit.Tokens.SubCardBg), s.Hover(s.Background(kit.Tokens.SubCardHover)),
 			s.When(state.Selected, s.Background(kit.Tokens.AccentSoftHover)), s.When(chosen, s.Background(kit.Tokens.AccentSoft))).
-		OnClick(func() { v.chosen.Toggle(id) }).Children(func() {
+		OnClick(func() { v.marks.Toggle(id) }).Children(func() {
 		ui.Box().Style(s.Size(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 			s.BorderWidth(1), s.BorderColor(kit.Tokens.BorderStrong), s.Background(kit.Tokens.ControlBg),
 			s.When(chosen, s.Background(kit.Tokens.Accent), s.BorderColor(kit.Tokens.Accent))).Children(func() {

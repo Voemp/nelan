@@ -18,7 +18,10 @@ func (v *view) checksList() {
 }
 
 func (v *view) findings(items []finding, label string) {
-	ui.List(items, func(item finding) int { return item.id }, func(item finding, state ui.ListRow) {
+	if v.positions[label] == nil {
+		v.positions[label] = ui.NewScrollState()
+	}
+	list := ui.List(items, func(item finding) int { return item.id }, func(item finding, state ui.ListRow) {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(9, 8), s.Gap(5), s.Background(kit.Tokens.CardBg),
 			s.When(state.Selected, s.Background(kit.Tokens.AccentSoft))).Children(func() {
 			ui.Row().Style(row).Children(func() {
@@ -33,6 +36,7 @@ func (v *view) findings(items []finding, label string) {
 	}).Select(ui.NewSignal(-1)).RowLabel(func(item finding) string {
 		return item.badge + "，" + item.title + "，" + item.detail
 	}).OnActivate(func(item finding) { v.locate(item.line) }).Style(fill).Label(label)
+	list.Element.TrackScroll(v.positions[label])
 }
 
 func (v *view) locate(line int) {

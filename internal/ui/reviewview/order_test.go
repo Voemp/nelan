@@ -116,4 +116,12 @@ func TestChangesAndLargeOrderedList(t *testing.T) {
 	tt.Key(0, ui.KeyHome)
 	tt.Key(0, ui.KeyEnter)
 	shown(t, tt, "已选 2 / 12000")
+	click(t, tt, "清空")
+	click(t, tt, "全选")
+	shown(t, tt, "已选 12000 / 12000")
+	click(t, tt, "选择第 1 项")
+	shown(t, tt, "已选 11999 / 12000")
+	click(t, tt, "收藏目标")
+	click(t, tt, "顺序与引用")
+	shown(t, tt, "新第 12000 条")
 }
