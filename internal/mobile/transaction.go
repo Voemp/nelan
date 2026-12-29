@@ -6,7 +6,6 @@ import (
 	"errors"
 	"reflect"
 	"time"
-	"unicode/utf8"
 
 	"nelan/internal/profile"
 )
@@ -30,7 +29,7 @@ const (
 )
 
 func (m *session) prepare(ctx context.Context, source, base string, raw []byte) (*candidate, error) {
-	if len(raw) == 0 || len(raw) > maxYAML || !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+	if !usable(raw) {
 		return nil, errSource
 	}
 	m.mu.Lock()
