@@ -83,6 +83,26 @@ func (d *Document) Locate(path string) (Location, bool) {
 	return f.Location, ok
 }
 
+// At returns the closest key or list item on this line, never a key on a
+// preceding line. The line and optional column use YAML's one-based units.
+func (d *Document) At(line, column int) (Location, bool) {
+	var best Location
+	if d == nil || line <= 0 {
+		return best, false
+	}
+	for _, f := range d.fields {
+		if f.Line != line || column > 0 && f.Column > column {
+			continue
+		}
+		if best.Line == 0 || column > 0 && f.Column > best.Column || column == 0 && f.Column < best.Column {
+			best = f.Location
+		} else if f.Column == best.Column && f.Path != best.Path {
+			best.Ambiguous = true
+		}
+	}
+	return best, best.Line > 0
+}
+
 // Resolve follows a moved rule, member or named object. It never guesses
 // between duplicates or falls back to highlighting an unrelated old line.
 func (d *Document) Resolve(old Location) (Location, bool) {

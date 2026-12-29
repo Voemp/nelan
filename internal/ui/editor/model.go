@@ -156,6 +156,15 @@ func (m *Model) Find() {
 // Focused reports whether the code editor has keyboard focus.
 func (m *Model) Focused() bool { return m.view.Valid() && m.state.Focused() }
 
+// Position returns just the caret position for linking the current field.
+// Do not expose buffer contents to a sharing or analytics surface.
+func (m *Model) Position() (int, int) {
+	b := m.state.Buffer.Snapshot()
+	off := m.state.Cursor()
+	p := b.Pos(off)
+	return p.Line + 1, utf8.RuneCountInString(b.Slice(b.LineStart(p.Line), off)) + 1
+}
+
 // Locate reveals a one-based draft line without taking keyboard focus from
 // the invoking control. Invalid locations leave the current selection alone.
 func (m *Model) Locate(line int) {
