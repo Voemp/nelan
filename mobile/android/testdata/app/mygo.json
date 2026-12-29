@@ -1,0 +1,7 @@
+{
+  "name": "Nelan Android bridge check",
+  "identifier": "top.voemp.nelan.bridgecheck",
+  "version": "0.0.1",
+  "out": "build",
+  "android": { "minSdk": 26 }
+}
