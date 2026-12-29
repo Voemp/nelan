@@ -248,3 +248,43 @@ func TestDraftPreservesEmptyListComments(t *testing.T) {
 		}
 	}
 }
+
+func TestAliasReferencesCannotSurviveUninstall(t *testing.T) {
+	p := examplePolicy(t)
+	initial := renderFixture(t, []byte(baseConfig), p, false)
+	for _, extension := range []string{
+		"x-rule: &entry 'MATCH,NELAN-ACCESS'\nsub-rules: {other: [*entry]}\n",
+		"x-group: &entries [DIRECT, NELAN-ACCESS]\nother: *entries\n",
+		"x-rule: &group ['MATCH,NELAN-ACCESS']\nsub-rules: {other: *group}\n",
+	} {
+		raw := append(bytes.Clone(initial.YAML), extension...)
+		refs, err := References(raw)
+		if err != nil || !slices.ContainsFunc(refs, func(r Reference) bool { return r.Kind == "alias" && r.Line > 0 }) {
+			t.Fatalf("unknown indirect reference %+v, %v", refs, err)
+		}
+		doc, err := readDocument(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.check() == nil {
+			t.Fatal("alias bypassed validation")
+		}
+		guards, err := compile(app.AccessScope{}, p, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = doc.render(raw, guards, 0, true); err == nil {
+			t.Fatal("removed a proxy behind a shared anchor")
+		}
+	}
+	for _, extension := range []string{
+		"x-in: &direct {type: socks, name: other, proxy: DIRECT}\nlisteners: [*direct]\n",
+		"x-in: &direct {type: socks, proxy: DIRECT}\nlisteners:\n  - <<: *direct\n    name: direct\n",
+		"x-list: &list [{type: socks, name: other, proxy: DIRECT}]\nlisteners: *list\n",
+	} {
+		doc, err := readDocument(append(bytes.Clone(initial.YAML), extension...))
+		if err == nil && doc.check() == nil {
+			t.Fatal("inherited listener bypassed main rules")
+		}
+	}
+}

@@ -186,7 +186,13 @@ func (d *document) editable() error {
 		return errors.New("请直接设置 Mihomo 的 mode 字段")
 	}
 	if listeners := field(d.root, "listeners"); listeners != nil {
+		if listeners.Kind != yaml.SequenceNode {
+			return errors.New("请先展开独立入口列表，再检查安全接入规则")
+		}
 		for _, listener := range listeners.Content {
+			if listener.Kind != yaml.MappingNode || field(listener, "<<") != nil {
+				return fmt.Errorf("请在第 %d 行展开独立入口，确认它使用主规则", listener.Line)
+			}
 			for _, key := range []string{"proxy", "rule"} {
 				if v := field(listener, key); v != nil && v.Value != "" {
 					return fmt.Errorf("第 %d 行的独立入口绕过主规则，无法保证安全接入阻断", v.Line)

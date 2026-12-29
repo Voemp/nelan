@@ -55,6 +55,13 @@ func scanReferences(root *yaml.Node) ([]reference, error) {
 					return err
 				}
 			}
+		case yaml.AliasNode:
+			// A rule or group can inherit a reference from an arbitrary
+			// extension field. Never rewrite its shared anchor, and never
+			// expand an alias graph recursively.
+			if n.Alias != nil && mentionsAccess(n.Alias) {
+				refs = append(refs, reference{Reference{Path: path, Line: n.Line, Kind: "alias"}, n})
+			}
 		case yaml.ScalarNode:
 			if !strings.Contains(n.Value, ProxyName) {
 				return nil
