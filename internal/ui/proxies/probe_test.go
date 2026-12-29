@@ -174,6 +174,42 @@ func TestSingleProbeRedactsErrorAndRetainsCoreBasis(t *testing.T) {
 	}
 }
 
+func TestURLTestGroupNeverSubstitutesItsOwnTarget(t *testing.T) {
+	w, backend := mountProbes(t)
+	if _, ok := w.Find("测试Auto整组延迟"); ok {
+		t.Fatal("url-test group endpoint ignores the approved target")
+	}
+	w.click("测试Auto当前线路延迟")
+	w.enterTarget("https://choice.example.test")
+	if !w.HasText("这里只测试当前线路") || len(backend.calls) != 0 {
+		t.Fatal(w.Texts())
+	}
+	w.click("确认测速")
+	call := backend.call(t)
+	if call.group || call.target != "https://choice.example.test" || call.name != "Auto" {
+		t.Fatal(call)
+	}
+	backend.reply <- response{delays: map[string]time.Duration{"Auto": time.Millisecond}}
+	w.awaitText("成功 1 项")
+	w.click("关闭")
+	w.click("查看Auto策略")
+	if !w.HasText("choice.example.test") || w.model.samples.Peek()["B"].reported {
+		t.Fatal(w.Texts())
+	}
+	w.click("关闭代理详情")
+	w.click("测试Work整组延迟")
+	w.enterTarget("https://choice.example.test")
+	next := maps.Clone(w.live.Peek())
+	g := next["Work"]
+	g.Type = "URLTest"
+	next["Work"] = g
+	w.live.Set(next)
+	w.Advance(time.Second)
+	if !w.HasText("范围已变化") || w.HasText("确认测速") {
+		t.Fatal(w.Texts())
+	}
+}
+
 func TestProbeCancelAndSnapshotReplacement(t *testing.T) {
 	for _, action := range []string{"escape", "cancel", "unmount", "revision", "membership", "offline"} {
 		t.Run(action, func(t *testing.T) {

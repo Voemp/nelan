@@ -311,8 +311,14 @@ func (p *page) header(name string, handle ui.ListRow) {
 			})
 			p.connections(name)
 			if p.Delay != nil {
-				icon(gauge, "测试"+name+"整组延迟", func() { p.begin(name, true) },
-					kit.WithDisabled(func() bool { return p.Busy() || len(p.data.Get().live[name].All) == 0 }))
+				ui.DynamicOn(func() bool { return p.data.Get().usesOwnTarget(name) }, func(currentOnly bool) {
+					scope := "整组延迟"
+					if currentOnly {
+						scope = "当前线路延迟"
+					}
+					icon(gauge, "测试"+name+scope, func() { p.begin(name, !currentOnly) },
+						kit.WithDisabled(func() bool { return p.Busy() || len(p.data.Get().live[name].All) == 0 }))
+				})
 			}
 			if p.Locate != nil {
 				icon(kit.IconLogs, "定位"+name+"组定义", func() { p.locate(p.data.Peek().definition(name)) })

@@ -65,7 +65,17 @@ func (p *page) basis(name string) string {
 type probePlan struct {
 	name, version string
 	group         bool
+	currentOnly   bool
 	members       []string
+}
+
+// The bundled Mihomo v1.19.36 outboundgroup.URLTest.URLTest ignores
+// the requested group URL and uses the configured one. The proxy endpoint
+// still honors the explicit target and probes just the selected route.
+func (c *catalog) usesOwnTarget(name string) bool {
+	g := c.groups[name]
+	return g != nil && strings.EqualFold(g.Type, "url-test") ||
+		strings.EqualFold(strings.ReplaceAll(c.live[name].Type, "-", ""), "URLTest")
 }
 
 func (c *catalog) version() string {
@@ -80,12 +90,12 @@ func (plan *probePlan) valid(c *catalog) bool {
 	if !ok || c.document == nil || plan.version != c.version() {
 		return false
 	}
-	return !plan.group || len(plan.members) > 0 && slices.Equal(plan.members, live.All)
+	return !plan.group || !c.usesOwnTarget(plan.name) && len(plan.members) > 0 && slices.Equal(plan.members, live.All)
 }
 
 func (p *page) begin(name string, group bool) {
 	c := p.data.Peek()
-	plan := &probePlan{name: name, version: c.version(), group: group, members: []string{name}}
+	plan := &probePlan{name: name, version: c.version(), group: group, currentOnly: c.usesOwnTarget(name), members: []string{name}}
 	if group {
 		plan.members = slices.Clone(c.live[name].All)
 	}
@@ -110,6 +120,9 @@ func validTarget(target string) bool {
 func (plan *probePlan) scope() string {
 	if plan.group {
 		return fmt.Sprintf("本机 Mihomo 将通过本组的全部 %d 个运行时成员分别访问目标，预计 %d 次探测。搜索和折叠不会缩小范围。", len(plan.members), len(plan.members))
+	}
+	if plan.currentOnly {
+		return "本机 Mihomo 将经此组当前选路访问目标，预计 1 次探测。url-test 整组测速会改用组内配置的地址，因此这里只测试当前线路。"
 	}
 	return "本机 Mihomo 将通过此线路访问目标，预计 1 次探测。若选择的是策略组，内核按当时的策略选路。"
 }
@@ -192,7 +205,7 @@ func (p *page) probeDialog(plan *probePlan, panel ui.Element) {
 				}).Style(kit.TextCaption, s.When(bad, s.TextColor(kit.Tokens.Danger)), s.Width(s.Fill))
 			case review, testing:
 				ui.Text(target).Style(kit.TextSection, s.BreakAll(true), s.Width(s.Fill), s.MaxLines(4)).Tooltip(target)
-				ui.Text("目标可见出口地址，直连时可见本机网络出口。重定向或重试可能增加请求次数。").Style(kit.TextMuted, s.Width(s.Fill))
+				ui.Text("目标可见出口地址，直连时可见本机网络出口。每次探测会发送 HEAD 请求，开启统一延迟时可能发送两次。").Style(kit.TextMuted, s.Width(s.Fill))
 			case finished:
 				ui.Text(message).Style(kit.TextBody, s.Width(s.Fill))
 			case changed:

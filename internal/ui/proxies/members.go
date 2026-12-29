@@ -157,6 +157,8 @@ func (p *page) details() {
 				note(func() string {
 					return "线路  " + c().path(id.name) + "    地区、运营商未知    " + p.basis(id.name)
 				})
+			} else {
+				note(func() string { return p.basis(name) })
 			}
 			ui.Row().Style(line, s.PaddingX(0), s.Gap(4), s.Wrap(true)).Children(func() {
 				if p.Locate != nil {
