@@ -168,6 +168,7 @@ type Controller struct {
 	onFocusChallenge    func(string)
 	onSyncNetwork       func()
 	onShowSettings      func()
+	onClientCommand     func(clientCommand)
 	pendingQuit         bool
 	pendingFocusProfile string
 	pendingShowSettings bool
@@ -267,6 +268,7 @@ func (ctrl *Controller) unbind() {
 	ctrl.onFocusChallenge = nil
 	ctrl.onSyncNetwork = nil
 	ctrl.onShowSettings = nil
+	ctrl.onClientCommand = nil
 	ctrl.mu.Unlock()
 }
 
@@ -279,6 +281,7 @@ type TUNAccess interface {
 
 // NetworkOptions configures platform/network dependencies and lifecycle callbacks.
 type NetworkOptions struct {
+	Client          *ClientOptions
 	OpenAtLogin     func() bool
 	SetOpenAtLogin  func(bool) error
 	SetTrayIcon     func(monochrome bool) error
