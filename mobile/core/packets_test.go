@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -312,6 +313,29 @@ func TestPacketFlowBoundsRevocationAndRestart(t *testing.T) {
 	control(t, req)
 	if ReadPacket(buf, 0) != 0 {
 		t.Fatal("a new session inherited old packets")
+	}
+}
+
+func TestPacketReloadKeepsPreviouslyIssuedDNSAddress(t *testing.T) {
+	req := startPackets(t)
+	ip := mobileClient(t, nil)
+	fake := resolveMobile(t, ip, "udp")
+	target := netip.AddrPortFrom(fake, uint16(echoServer(t)))
+	// A compiler failure must restore the old host mapper and policy. Then
+	// perform a successful reload with the same DNS pool. Do not re-query.
+	bad := strings.Replace(req.YAML, "type: select", "type: select, expected-status: broken", 1)
+	out := Call(Request{Op: "reload", YAML: bad, Revision: digest(bad), Base: req.Revision})
+	if out.OK || !out.Running || out.Revision != req.Revision {
+		t.Fatal("failed packet reload lost approved configuration")
+	}
+	mustEcho(t, mobileDial(t, ip, "tcp", target))
+	next := req.YAML + "# another approved version\n"
+	control(t, Request{Op: "reload", YAML: next, Revision: digest(next), Base: req.Revision})
+	mustEcho(t, mobileDial(t, ip, "tcp", target))
+	out = control(t, Request{Op: "snapshot"})
+	if len(out.Connections) != 1 || out.Connections[0].Host != "echo.test" ||
+		out.Connections[0].Revision != digest(next) || out.Rules[0].Hits != 1 {
+		t.Fatal("wrong DNS binding or stale tracker after reload")
 	}
 }
 

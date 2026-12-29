@@ -170,7 +170,7 @@ func start(req Request) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := compile(r)
+	cfg, err := compile(r, nil)
 	if err != nil {
 		mixed.close()
 		return nil, err
@@ -273,7 +273,7 @@ func (s *session) reload(req Request) error {
 	// before entering it. Keep the original listeners and compiled policy
 	// available until the replacement has passed all checks.
 	s.pause()
-	cfg, err := compile(candidate)
+	cfg, err := compile(candidate, s.config)
 	if err != nil {
 		if next != s.mixed {
 			next.close()

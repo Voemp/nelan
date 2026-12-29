@@ -54,14 +54,17 @@ func (s *selector) ListenPacketContext(ctx context.Context, m *C.Metadata) (C.Pa
 
 type configuration struct {
 	*config.Config
-	preview Response
-	choices map[string]*selector
-	dials   atomic.Pointer[ingress]
+	preview   Response
+	choices   map[string]*selector
+	dials     atomic.Pointer[ingress]
+	resolvers dns.Resolvers
+	mapper    *dns.ResolverEnhancer
+	service   *dns.Service
 }
 
 // Call only after all old ingress has quiesced. Upstream parses its own raw
 // representation of the reviewed document, including its rule wrappers.
-func compile(r *reviewed) (result *configuration, err error) {
+func compile(r *reviewed, previous *configuration) (result *configuration, err error) {
 	defer func() {
 		if recover() != nil {
 			result, err = nil, errYAML
@@ -121,6 +124,25 @@ func compile(r *reviewed) (result *configuration, err error) {
 			proxy.ProxyAdapter = &guardedAdapter{proxy.Adapter(), &state.dials}
 		}
 	}
+	if d := cfg.DNS; d.Enable {
+		ip6 := d.IPv6 && cfg.General.IPv6
+		state.resolvers = dns.NewResolver(dns.Config{
+			Main: d.NameServer, Default: d.DefaultNameserver, IPv6: ip6, IPv6Timeout: d.IPv6Timeout,
+			ProxyServer: d.ProxyServerNameserver, DirectServer: d.DirectNameServer, DirectFollowPolicy: d.DirectFollowPolicy,
+			CacheAlgorithm: d.CacheAlgorithm, CacheMaxSize: d.CacheMaxSize,
+		})
+		state.mapper = dns.NewEnhancer(dns.EnhancerConfig{
+			IPv6: ip6, EnhancedMode: d.EnhancedMode, FakeIPPool: d.FakeIPPool, FakeIPSkipper: d.FakeIPSkipper,
+			FakeIPTTL: d.FakeIPTTL, FakeIPDisableMapping: d.FakeIPDisableMapping, UseHosts: d.UseHosts,
+		})
+		// An app can retain a previously issued address across a reload. Keep
+		// the binding and allocator position when the DNS mode and pool agree.
+		if previous != nil && previous.mapper != nil && previous.DNS.EnhancedMode == d.EnhancedMode &&
+			previous.DNS.FakeIPRange.Masked() == d.FakeIPRange.Masked() {
+			state.mapper.PatchFrom(previous.mapper)
+		}
+		state.service = dns.NewService(state.resolvers, state.mapper)
+	}
 	return state, nil
 }
 
@@ -134,19 +156,10 @@ func (c *configuration) activate() {
 	resolver.DisableIPv6 = !c.General.IPv6
 	resolver.DefaultHosts = resolver.NewHosts(c.Hosts)
 	if d := c.DNS; d.Enable {
-		ip6 := d.IPv6 && c.General.IPv6
-		r := dns.NewResolver(dns.Config{
-			Main: d.NameServer, Default: d.DefaultNameserver, IPv6: ip6, IPv6Timeout: d.IPv6Timeout,
-			ProxyServer: d.ProxyServerNameserver, DirectServer: d.DirectNameServer, DirectFollowPolicy: d.DirectFollowPolicy,
-			CacheAlgorithm: d.CacheAlgorithm, CacheMaxSize: d.CacheMaxSize,
-		})
-		mapper := dns.NewEnhancer(dns.EnhancerConfig{
-			IPv6: ip6, EnhancedMode: d.EnhancedMode, FakeIPPool: d.FakeIPPool, FakeIPSkipper: d.FakeIPSkipper,
-			FakeIPTTL: d.FakeIPTTL, FakeIPDisableMapping: d.FakeIPDisableMapping, UseHosts: d.UseHosts,
-		})
+		r := c.resolvers
 		resolver.DefaultResolver = r
-		resolver.DefaultHostMapper = mapper
-		resolver.DefaultService = dns.NewService(r, mapper)
+		resolver.DefaultHostMapper = c.mapper
+		resolver.DefaultService = c.service
 		resolver.UseSystemHosts = d.UseSystemHosts
 		resolver.ProxyServerHostResolver = r.Resolver
 		if r.ProxyResolver.Invalid() {
