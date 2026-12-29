@@ -162,7 +162,12 @@ func (v *clientView) dashboard() {
 	ui.Column().Style(fillPane, s.Padding(12, 18, 8), s.Gap(9)).Children(func() {
 		ui.Row().Style(clientRow).Children(func() {
 			ui.Text("首页").Style(kit.TextHeading)
-			ui.Text(func() string { return "config.yaml  ·  " + v.version() }).Style(kit.TextCaption, s.Grow(1), clipLabel)
+			ui.Text(func() string {
+				if v.applied.Get() && v.state.Get().Running {
+					return "已校验并启用  ·  " + v.version()
+				}
+				return "config.yaml  ·  " + v.version()
+			}).Style(kit.TextCaption, s.Grow(1), clipLabel, s.When(v.applied.Get, s.TextColor(kit.Tokens.Success)))
 			action("应用连不上", "home-app-issue", kit.ButtonGhost, v.appProblem)
 			action("安全接入", "home-access", kit.ButtonGhost, func() { v.navigate(PageAccess) }, kit.WithIcon(kit.IconShield))
 			kit.Button(func() string {
@@ -182,7 +187,9 @@ func (v *clientView) dashboard() {
 		}), s.Gap(12), s.NoShrink(true)).Children(func() {
 			hero := ui.Column().Key("client-status").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill), s.Padding(12, 16),
 				s.Justify(s.SpaceBetween), s.Radius(14), ui.GradientFill(kit.HeroGradient), s.Overflow(s.Clip))
-			hero.Draw(func(p *ui.Painter, r ui.Rect) { paintHeroPortalMark(p, r, .63) })
+			hero.Draw(func(p *ui.Painter, r ui.Rect) {
+				paintHeroPortalMark(p, r, min(.63, max(0, (r.W-260)/160)))
+			})
 			hero.Children(func() {
 				ui.Text(func() string {
 					st := v.state.Get()

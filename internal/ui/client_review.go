@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"nelan/internal/client"
@@ -220,6 +221,12 @@ func (v *clientView) approve() {
 		v.navigate(cmp.Or(back, PageHome))
 		if info != "" {
 			kit.ToastWarning(v.c, info)
+		} else if v.w.activePage.Peek() == PageHome && !v.state.Peek().Terminal {
+			if v.clearApplied != nil {
+				v.clearApplied()
+			}
+			v.applied.Set(true)
+			v.clearApplied = v.c.After(4*time.Second, func() { v.applied.Set(false) })
 		} else {
 			kit.ToastSuccess(v.c, "配置已通过校验并在内核启用")
 		}

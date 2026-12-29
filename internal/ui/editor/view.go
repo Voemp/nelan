@@ -67,6 +67,7 @@ func (m *Model) mount(expanded bool) {
 	if !expanded {
 		panel.Style(s.MaxHeight(245))
 	}
+	size := panel.Size()
 	panel.Children(func() {
 		m.header(expanded)
 		divider()
@@ -104,8 +105,18 @@ func (m *Model) mount(expanded bool) {
 			}
 		})
 		m.hover(hover, expanded)
-		divider()
-		m.footer(expanded)
+		footer := func() {
+			divider()
+			m.footer(expanded)
+		}
+		if expanded {
+			footer()
+		} else {
+			// The smallest desktop window has room for the toolbar and
+			// two source lines. Keep the caret visible and put the rest
+			// of the actions in the section menu or expanded view.
+			ui.Show(func() bool { return size.Get().Height >= 118 }, footer)
+		}
 	})
 }
 
@@ -177,6 +188,9 @@ func (m *Model) sections(menu *ui.Menu) {
 	menu.Item("转到行…").OnClick(func() { m.state.Run(code.GoToLine) })
 	menu.Item("查找配置").OnClick(m.Find)
 	menu.Item("折叠或展开全部区段").OnClick(m.toggleFolds)
+	if !m.expanded && m.opts.Preview != nil && m.state.Buffer.Modified() {
+		menu.Item("预览更改").OnClick(m.Preview)
+	}
 	if m.opts.Export != nil {
 		menu.Item("导出 YAML").OnClick(m.Export).Disabled(m.state.Composing())
 	}

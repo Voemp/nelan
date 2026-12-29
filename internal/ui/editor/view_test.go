@@ -65,6 +65,24 @@ func TestCursorRemainsVisibleWhenRestoringSidebar(t *testing.T) {
 	}
 }
 
+func TestCompactEditorKeepsTwoLinesAtMinimumHeight(t *testing.T) {
+	h := mountEditor(t)
+	h.height.Set(84)
+	h.width.Set(188)
+	h.Advance(250 * time.Millisecond)
+	if height := h.model.view.Bounds().H; height < 38 {
+		t.Fatalf("too little room for source lines: %v", height)
+	}
+	h.model.Locate(14)
+	h.Advance(250 * time.Millisecond)
+	selection := h.model.state.Selection()
+	h.height.Set(192)
+	h.Advance(250 * time.Millisecond)
+	if h.model.state.Selection() != selection {
+		t.Fatal("lost selection on resize")
+	}
+}
+
 func TestEditorChangeMarkers(t *testing.T) {
 	h := mountEditor(t)
 	m := h.model

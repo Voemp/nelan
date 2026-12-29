@@ -67,6 +67,8 @@ type clientView struct {
 	access                          *ui.Signal[access.Status]
 	enabled                         *ui.Signal[bool]
 	working                         *ui.Signal[string]
+	applied                         *ui.Signal[bool]
+	clearApplied                    func()
 	width                           *ui.Signal[float32]
 	theme                           *ui.Signal[string]
 	question                        *ui.Signal[*question]
@@ -114,7 +116,7 @@ func newClientView(w *workspace) *clientView {
 		ClientOptions: o, w: w, c: c, state: ui.NewSignal(s), doc: ui.NewSignal(s.Document),
 		mesh: ui.NewSignalFunc(mesh, nil), enabled: ui.NewSignal(enabled), access: ui.NewSignal(status),
 		working: ui.NewSignal("正在检查启动状态"), width: ui.NewSignal(float32(cmp.Or(initial.Sidebar, 248))), theme: ui.NewSignal(initial.Theme),
-		question: ui.NewSignal[*question](nil), search: ui.NewSignal(false), query: ui.NewSignal(""),
+		applied: ui.NewSignal(false), question: ui.NewSignal[*question](nil), search: ui.NewSignal(false), query: ui.NewSignal(""),
 		chosen: ui.NewSignal(""), diagram: ui.NewSignal(topology.ViewSimple), review: ui.NewSignal[*client.Review](nil),
 		history: make(map[string]*client.Index), favorites: ui.NewSignalFunc[[]policy.Favorite](nil, nil),
 		policy: ui.NewSignal[*policy.Policy](nil), choices: ui.NewSignalFunc[map[string]string](nil, maps.Equal),
@@ -160,6 +162,11 @@ func newClientView(w *workspace) *clientView {
 		Connections: func(name string) { v.connections(traffic.Filter{Route: name}, "") },
 	})
 	ui.OnCleanup(v.assist.Revoke)
+	ui.OnCleanup(func() {
+		if v.clearApplied != nil {
+			v.clearApplied()
+		}
+	})
 	ui.OnCleanup(func() { close(v.prefs) })
 	go func() {
 		for pref := range v.prefs {
@@ -276,6 +283,7 @@ func (v *clientView) update() {
 	old := v.state.Peek()
 	if old != next {
 		if old.Document != next.Document {
+			v.applied.Set(false)
 			if old.Document != nil {
 				v.history[old.Document.Version] = old.Index
 				if len(v.history) > 16 {
