@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -633,5 +634,116 @@ func TestBridgePlainYAMLWithAnchorsAndMerges(t *testing.T) {
 	}
 	if err := b.Preflight([]byte("rules: [\"MATCH,NELAN-\\x41CCESS\"]\n")); err == nil {
 		t.Fatal("escaped unmanaged reference went undetected")
+	}
+}
+
+func TestBridgeRechecksDeviceAfterHandshake(t *testing.T) {
+	var allowed atomic.Bool
+	allowed.Store(true)
+	c, peer := net.Pipe()
+	defer peer.Close()
+	g := &testGateway{id: "a", rules: []routing.Resource{resource("site", "app.test")}, dial: func(context.Context, string) (net.Conn, error) {
+		allowed.Store(false)
+		return c, nil
+	}}
+	s := openGateway(t, g)
+	b := enabledBridge(t, s, nil)
+	approve(t, b, nil)
+	b.SetAuthorizer(func(string) bool { return allowed.Load() })
+	if conn, err := b.DialDevice(t.Context(), "laptop", "tcp", "app.test:443"); conn != nil || !errors.Is(err, ErrDeviceDenied) {
+		t.Fatalf("late revoke let the connection escape: %v, %v", conn, err)
+	}
+	verifyClosed(t, peer)
+	if s.Stats().ActiveFlows != 0 || b.Status().Active != 0 {
+		t.Fatal("stale stream retained")
+	}
+}
+
+func TestBridgeRejectsInvalidAndUnsupportedDestinations(t *testing.T) {
+	r := resource("site", "app.test")
+	r.Protocol = "all"
+	g := &testGateway{id: "a", rules: []routing.Resource{r}}
+	s := openGateway(t, g)
+	b := enabledBridge(t, s, nil)
+	approve(t, b, nil)
+	for _, address := range []string{"app.test", "app.test:0", "*.test:443", "a,b.test:443", "app.test..:443"} {
+		if !b.Protected("tcp", address) || b.Guard("tcp", address).Allowed {
+			t.Fatalf("unsafe target: %s", address)
+		}
+		if _, err := b.DialContext(t.Context(), "tcp", address); !errors.Is(err, ErrInvalidTarget) {
+			t.Fatalf("%s: %v", address, err)
+		}
+	}
+	if !b.Protected("udp", "app.test:443") || b.Guard("udp", "app.test:443").Allowed {
+		t.Fatal("UDP bypassed guard")
+	}
+	if _, err := b.DialContext(t.Context(), "udp", "app.test:443"); !errors.Is(err, ErrTCPOnly) {
+		t.Fatal(err)
+	}
+	if g.calls.Load() != 0 {
+		t.Fatal("invalid request reached VPN")
+	}
+}
+
+func TestBridgeConcurrentRevocationsAndShutdown(t *testing.T) {
+	g := &testGateway{id: "a", rules: []routing.Resource{resource("site", "app.test")}}
+	s := openGateway(t, g)
+	b := enabledBridge(t, s, nil)
+	active := approve(t, b, nil)
+	b.SetAuthorizer(func(id string) bool { return id == "laptop" })
+	var work sync.WaitGroup
+	start := make(chan struct{})
+	for range 4 {
+		work.Go(func() {
+			<-start
+			for range 32 {
+				if c, err := b.DialDevice(t.Context(), "laptop", "tcp", "app.test:443"); err == nil {
+					_ = c.Close()
+				}
+				if c, err := b.DialContext(t.Context(), "tcp", "app.test:443"); err == nil {
+					_ = c.Close()
+				}
+				if !b.Protected("tcp", "app.test:443") {
+					t.Error("guard lost during transition")
+				}
+				_ = b.Status()
+			}
+		})
+	}
+	work.Go(func() {
+		<-start
+		for range 5 {
+			if err := s.SetEnabled("a", "site", false); err != nil {
+				t.Error(err)
+			}
+			if err := s.SetEnabled("a", "site", true); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	work.Go(func() {
+		<-start
+		for range 8 {
+			b.SetAuthorizer(nil)
+			if err := b.SetEnabled(false); err != nil {
+				t.Error(err)
+			}
+			if err := b.SetEnabled(true); err != nil {
+				t.Error(err)
+			}
+			b.SetAuthorizer(func(id string) bool { return id == "laptop" })
+			_, _ = b.Candidate(active)
+		}
+		if err := b.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	close(start)
+	work.Wait()
+	if s.Stats().ActiveFlows != 0 || b.Status().Active != 0 || b.Status().Address != "" {
+		t.Fatal("listener or flow survived shutdown")
+	}
+	if err := b.Preflight(active); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("restart after close: %v", err)
 	}
 }
