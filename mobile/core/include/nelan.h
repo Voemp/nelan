@@ -13,7 +13,11 @@ void NelanFree(char *response);
 
 /* Android only. Keep this function valid until stop returns, then clear it.
  * It runs synchronously on Go worker threads. Never call NelanCall or
- * NelanSetProtect from it. Return 1 only if VpnService.protect succeeded. */
+ * NelanSetProtect from it. For a regular VPN/TUN, return 1 only after
+ * VpnService.protect(fd) succeeds. For a separately authorized root TUN,
+ * return 1 only after verifying that active UID routing rules exclude the
+ * app and that this socket belongs to that same excluded app UID.
+ * Return 0 on any failure or uncertainty. */
 typedef int (*NelanProtect)(int fd);
 void NelanSetProtect(NelanProtect callback);
 
