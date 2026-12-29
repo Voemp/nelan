@@ -68,6 +68,9 @@ struct NelanCommand {
         switch op {
         case .start, .reload, .review:
             guard let yaml = input["yaml"] as? String, !yaml.isEmpty else { throw NelanProblem.invalid }
+            guard yaml.utf8.count <= 2 * 1024 * 1024 else {
+                throw NelanProblem("too_large", "移动端 YAML 不能超过 2 MiB")
+            }
             args["yaml"] = yaml
             if op != .review {
                 let digest = SHA256.hash(data: Data(yaml.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -85,6 +88,7 @@ struct NelanCommand {
                 guard let value = input[key] as? String, !value.isEmpty else { throw NelanProblem.invalid }
                 args[key] = value
             }
+            if let base = input["base"] as? String, !base.isEmpty { args["base"] = base }
         case .snapshot, .stop, .revoke:
             break
         }

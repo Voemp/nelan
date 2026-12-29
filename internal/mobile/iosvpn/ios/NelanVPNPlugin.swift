@@ -130,9 +130,25 @@ private struct NelanVPNControl {
             throw command.op == .review ? NelanProblem.reviewUnavailable : NelanProblem.unavailable
         }
         do {
-            let response = try await message(command, session: session, group: group)
+            let response: NelanJSON
+            do {
+                response = try await message(command, session: session, group: group)
+            } catch where command.op == .reload && session.status == .connected && !Task.isCancelled {
+                // A broken reply does not say whether the change committed.
+                // Query the real owner once, never apply a reload twice.
+                let snapshot = try NelanCommand(Data(#"{"op":"snapshot"}"#.utf8))
+                let actual = try await message(snapshot, session: session, group: group)
+                guard actual["ok"] as? Bool == true,
+                      actual["revision"] as? String == command.revision else { throw NelanProblem.unavailable }
+                response = actual
+            }
             let current = self.phase(of: manager, previous: group.phase)
-            if command.op != .review && current != .running { return current.result(NelanProblem.interrupted.json) }
+            if command.op != .review {
+                guard current == .running else { return current.result(NelanProblem.interrupted.json) }
+                guard response["running"] as? Bool == true else {
+                    return response["ok"] as? Bool == false ? response : NelanProblem.unavailable.json
+                }
+            }
             return current.result(response)
         } catch where command.op == .review && phase != .running {
             throw NelanProblem.reviewUnavailable
