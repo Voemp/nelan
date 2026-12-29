@@ -52,7 +52,7 @@ func windowsRoute(row windows.MibIpForwardRow2) (Route, error) {
 	if gw.IsUnspecified() {
 		gw = netip.Addr{}
 	}
-	return Route{Prefix: p.Masked(), Index: int(row.InterfaceIndex), Gateway: gw, Metric: row.Metric,
+	return Route{Prefix: p.Masked(), Index: int(row.InterfaceIndex), Identity: row.InterfaceLuid, Gateway: gw, Metric: row.Metric,
 		Protocol: int(row.Protocol), Special: row.Loopback != 0}, nil
 }
 

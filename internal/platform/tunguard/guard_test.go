@@ -54,7 +54,7 @@ func (h *mockHost) activate(t *testing.T, path string) {
 	dev := Interface{Name: j.Plan.Device, Index: 28, Identity: 999, Up: true, Tunnel: true,
 		Addresses: slices.Concat(j.Plan.Inet4Address, j.Plan.Inet6Address)}
 	s.Interfaces = append(s.Interfaces, dev)
-	s.Routes = append(s.Routes, Route{Prefix: j.Plan.Inet4Address[0].Masked(), Index: dev.Index})
+	s.Routes = append(s.Routes, Route{Prefix: j.Plan.Inet4Address[0].Masked(), Index: dev.Index, Identity: dev.Identity})
 	for _, target := range j.Targets {
 		addr := j.Plan.Inet4Address[0].Addr()
 		if target.Addr().Is6() {
@@ -63,7 +63,7 @@ func (h *mockHost) activate(t *testing.T, path string) {
 		if s.Platform != "darwin" {
 			addr = addr.Next()
 		}
-		r := Route{Prefix: target, Index: dev.Index, Gateway: addr}
+		r := Route{Prefix: target, Index: dev.Index, Identity: dev.Identity, Gateway: addr}
 		if s.Platform == "linux" {
 			r.Table = j.Plan.IPRoute2TableIndex
 		}
@@ -407,5 +407,87 @@ func TestJournalCorruptionAndExclusivePublication(t *testing.T) {
 		if err != nil || string(got) != bad {
 			t.Fatalf("rewrote corrupt log: %v", err)
 		}
+	}
+}
+
+func TestVerifyRejectsRenamedInterfacesAndMismatchedRoutes(t *testing.T) {
+	for _, tc := range []string{"index reused", "identity reused", "inconsistent route", "foreign address"} {
+		t.Run(tc, func(t *testing.T) {
+			g, h, path := setup(t, "windows")
+			h.state.Interfaces = append(h.state.Interfaces, Interface{Name: "Other", Index: 28, Identity: 999})
+			if err := g.Prepare(t.Context(), mustPlan(t, "tun: {enable: true}")); err != nil {
+				t.Fatal(err)
+			}
+			h.state.Interfaces = h.state.Interfaces[:2]
+			h.activate(t, path)
+			dev := &h.state.Interfaces[2]
+			if tc != "index reused" {
+				dev.Index = 30
+			}
+			if tc != "identity reused" {
+				dev.Identity = 1001
+			}
+			for i := 2; i < len(h.state.Routes); i++ {
+				h.state.Routes[i].Index = dev.Index
+				h.state.Routes[i].Identity = dev.Identity
+			}
+			switch tc {
+			case "inconsistent route":
+				h.state.Routes[3].Identity++
+			case "foreign address":
+				dev.Addresses = append(dev.Addresses, netip.MustParsePrefix("10.9.0.1/24"))
+			}
+			if err := g.Verify(t.Context()); !errors.Is(err, ErrConflict) {
+				t.Fatalf("accepted replacement: %v", err)
+			}
+			assertJournal(t, path, true)
+		})
+	}
+}
+
+func TestGuardDoesNotOverwriteReplacedJournal(t *testing.T) {
+	for _, op := range []string{"verify", "recheck", "recover"} {
+		t.Run(op, func(t *testing.T) {
+			g, h, path := setup(t, "windows")
+			if err := g.Prepare(t.Context(), mustPlan(t, "tun: {enable: true}")); err != nil {
+				t.Fatal(err)
+			}
+			if op != "recover" {
+				h.activate(t, path)
+			}
+			if op == "recheck" {
+				if err := g.Verify(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The replacement deliberately retains the previous session token.
+			changed := append(before, '\n')
+			g.probe = func(ctx context.Context) (Snapshot, error) {
+				if err := os.WriteFile(path, changed, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return h.probe(ctx)
+			}
+			if op == "recover" {
+				err = g.Recover(t.Context())
+			} else {
+				err = g.Verify(t.Context())
+			}
+			if !errors.Is(err, ErrPending) {
+				t.Fatalf("accepted replacement: %v", err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !slices.Equal(after, changed) {
+				t.Fatalf("overwrote another journal: %v", err)
+			}
+			g.probe = h.probe
+			if err := g.Verify(t.Context()); !errors.Is(err, ErrUnverified) {
+				t.Fatalf("adopted altered log: %v", err)
+			}
+		})
 	}
 }

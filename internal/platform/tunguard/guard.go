@@ -24,7 +24,7 @@ type Guard struct {
 	mu       sync.Mutex
 	path     string
 	probe    Probe
-	token    string
+	session  *record
 	evidence *Evidence
 }
 
@@ -66,7 +66,7 @@ func (g *Guard) Preflight(ctx context.Context, p Plan) error {
 func (g *Guard) preflight(ctx context.Context, p Plan) (record, error) {
 	if _, found, err := readRecord(g.path); err != nil {
 		return record{}, err
-	} else if found || g.token != "" {
+	} else if found || g.session != nil {
 		return record{}, ErrPending
 	}
 	s, err := g.snapshot(ctx)
@@ -95,7 +95,12 @@ func (g *Guard) preflight(ctx context.Context, p Plan) (record, error) {
 	if err != nil {
 		return record{}, err
 	}
-	return record{Version: version, Platform: s.Platform, Plan: p, Targets: targets, Before: before}, nil
+	j := record{Version: version, Platform: s.Platform, Plan: p, Targets: targets, Before: before}
+	j.previous = make(map[int]uint64, len(s.Interfaces))
+	for _, iface := range s.Interfaces {
+		j.previous[iface.Index] = iface.Identity
+	}
+	return j, nil
 }
 
 // Prepare publishes a synced, exclusive write-ahead record. Only a nil
@@ -111,10 +116,10 @@ func (g *Guard) Prepare(ctx context.Context, p Plan) error {
 		return err
 	}
 	j.Token = rand.Text()
-	if err := publish(g.path, j, true); err != nil {
+	if err := publish(g.path, &j, true); err != nil {
 		return fmt.Errorf("预写 Mihomo TUN 恢复日志失败：%w", err)
 	}
-	g.token = j.Token
+	g.session = &j
 	g.evidence = nil
 	return ctx.Err()
 }
@@ -129,7 +134,7 @@ func (g *Guard) Verify(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !found || g.token == "" || g.token != j.Token {
+	if !found || g.session == nil || g.session.digest != j.digest {
 		return fmt.Errorf("%w：没有本次接管的预写日志", ErrUnverified)
 	}
 	s, err := g.snapshot(ctx)
@@ -146,17 +151,26 @@ func (g *Guard) Verify(ctx context.Context) error {
 	if !sameRows(j.Before, before) {
 		return fmt.Errorf("%w：原默认路由已改变", ErrConflict)
 	}
+	for index, id := range g.session.previous {
+		if index == observed.Index || id != 0 && id == observed.Identity {
+			return fmt.Errorf("%w：TUN 使用了接管前已有的接口身份", ErrConflict)
+		}
+	}
 	if j.Observed != nil {
 		old := j.Observed
 		if old.Device != observed.Device || old.Index != observed.Index || old.Identity != observed.Identity ||
 			!sameRows(old.Routes, observed.Routes) || !sameRows(old.Rules, observed.Rules) {
 			return fmt.Errorf("%w：已验证的设备、路由或策略规则已被替换", ErrConflict)
 		}
+		if err := j.unchanged(g.path); err != nil {
+			return err
+		}
 	} else {
 		j.Observed = &observed
-		if err := publish(g.path, j, false); err != nil {
+		if err := publish(g.path, &j, false); err != nil {
 			return fmt.Errorf("记录 TUN 验证结果失败：%w", err)
 		}
+		g.session.digest = j.digest
 	}
 	g.evidence = &observed
 	return nil
@@ -188,12 +202,12 @@ func (g *Guard) Recover(ctx context.Context) error {
 		return err
 	}
 	if !found {
-		if g.token != "" {
+		if g.session != nil {
 			return fmt.Errorf("%w：运行期间恢复日志丢失", ErrUnverified)
 		}
 		return nil
 	}
-	if g.token != "" && g.token != j.Token {
+	if g.session != nil && g.session.digest != j.digest {
 		return ErrPending
 	}
 	s, err := g.snapshot(ctx)
@@ -213,10 +227,13 @@ func (g *Guard) Recover(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := j.unchanged(g.path); err != nil {
+		return err
+	}
 	if err := os.Remove(g.path); err != nil {
 		return fmt.Errorf("移除已恢复的 TUN 日志失败：%w", err)
 	}
-	g.token = ""
+	g.session = nil
 	return nil
 }
 

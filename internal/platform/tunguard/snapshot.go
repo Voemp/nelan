@@ -34,6 +34,7 @@ type Interface struct {
 type Route struct {
 	Prefix   netip.Prefix
 	Index    int
+	Identity uint64     // Windows route interface LUID
 	Gateway  netip.Addr // zero for on-link routes
 	Table    int        // Linux routing table, zero on other platforms
 	Metric   uint32
@@ -182,7 +183,7 @@ func (s Snapshot) physicalDefault(r Route) bool {
 	}
 	for _, i := range s.Interfaces {
 		if i.Index == r.Index {
-			return !i.Tunnel
+			return !i.Tunnel && r.Identity == i.Identity
 		}
 	}
 	return false
@@ -226,6 +227,11 @@ func (s Snapshot) inspect(p Plan, targets []netip.Prefix, active bool) ([]Route,
 			}
 		}
 		e.Device, e.Index, e.Identity = device.Name, device.Index, device.Identity
+		for _, a := range device.Addresses {
+			if a.Addr().IsGlobalUnicast() && !slices.Contains(p.Inet4Address, a) && !slices.Contains(p.Inet6Address, a) {
+				return nil, e, fmt.Errorf("%w：TUN 设备上存在计划外的单播地址", ErrConflict)
+			}
+		}
 	}
 	for _, iface := range s.Interfaces {
 		if iface.Index == e.Index {
@@ -247,6 +253,9 @@ func (s Snapshot) inspect(p Plan, targets []netip.Prefix, active bool) ([]Route,
 		seen, planned := want[r.Prefix]
 		inTable := linux && p.AutoRoute && r.Table == p.IPRoute2TableIndex
 		if active && r.Index == e.Index {
+			if s.Platform == "windows" && r.Identity != e.Identity {
+				return nil, e, fmt.Errorf("%w：路由与 TUN 设备的接口标识不匹配", ErrConflict)
+			}
 			// An automatically created on-link entry can share the TUN
 			// subnet with a planned Darwin gateway route. It is never
 			// evidence that the corresponding gateway route was installed.

@@ -2,6 +2,7 @@ package tunguard
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,11 @@ type record struct {
 	Targets  []netip.Prefix `json:"targets"`
 	Before   []Route        `json:"before,omitempty"`
 	Observed *Evidence      `json:"observed,omitempty"`
+
+	// Only retained in memory. A fresh controller can check for release,
+	// but cannot adopt the adapter or accept a changed journal as its own.
+	digest   [sha256.Size]byte
+	previous map[int]uint64
 }
 
 func readRecord(path string) (record, bool, error) {
@@ -62,10 +68,22 @@ func readRecord(path string) (record, bool, error) {
 	if o := j.Observed; o != nil && (o.Index <= 0 || o.Device != j.Plan.Device || len(o.Routes) != len(targets)) {
 		return record{}, false, invalid
 	}
+	j.digest = sha256.Sum256(data)
 	return j, true, nil
 }
 
-func publish(path string, j record, exclusive bool) error {
+func (j record) unchanged(path string) error {
+	current, found, err := readRecord(path)
+	if err != nil {
+		return err
+	}
+	if !found || current.digest != j.digest {
+		return fmt.Errorf("%w：恢复日志在核验期间已变化", ErrPending)
+	}
+	return nil
+}
+
+func publish(path string, j *record, exclusive bool) error {
 	data, err := json.Marshal(j)
 	if err != nil {
 		return err
@@ -101,17 +119,14 @@ func publish(path string, j record, exclusive bool) error {
 			return fmt.Errorf("无法独占发布 TUN 日志：%w", err)
 		}
 	} else {
-		current, found, err := readRecord(path)
-		if err != nil {
+		if err := j.unchanged(path); err != nil {
 			return err
-		}
-		if !found || current.Token != j.Token {
-			return ErrPending
 		}
 		if err := os.Rename(tmp, path); err != nil {
 			return err
 		}
 	}
+	j.digest = sha256.Sum256(data)
 	if runtime.GOOS != "windows" {
 		parent, err := os.Open(dir)
 		if err != nil {
