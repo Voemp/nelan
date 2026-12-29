@@ -274,6 +274,14 @@ func (v *clientView) openSearch() {
 	v.search.Set(true)
 }
 
+func (v *clientView) showPeer(id string) {
+	if _, ok := v.mesh.Peek().Peer(id); !ok {
+		kit.ToastInfo(v.c, "设备已不在当前组网中，未切换选择")
+		return
+	}
+	v.navigate(PageDevices)
+}
+
 type searchResult struct {
 	label, where string
 	run          func()
@@ -323,7 +331,17 @@ func (v *clientView) results() []searchResult {
 		}
 	}
 	for _, p := range v.mesh.Get().Peers {
-		add(p.Name, "设备", func() { v.navigate(PageDevices) })
+		if p.ID == "" {
+			continue
+		}
+		detail := p.ID
+		if p.IP.IsValid() {
+			detail = p.IP.String()
+		}
+		add(cmp.Or(p.Name, p.ID), "设备 · "+detail, func() { v.showPeer(p.ID) })
+		if len(hits) >= 7 {
+			return hits
+		}
 	}
 	for _, r := range v.records() {
 		if r.ID == "" {

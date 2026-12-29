@@ -49,10 +49,12 @@ func (p *page) list() {
 		ui.Text("我的设备").Style(kit.TextSection)
 		ui.Text(func() string { return fmt.Sprintf("%d 台", len(p.rows.Get())) }).Style(kit.TextCaption)
 	})
-	kit.TextField(p.query, kit.WithLeadingIcon(kit.IconSearch), kit.WithInputSize(kit.SizeSM),
+	var search ui.Element
+	kit.TextField(p.query, kit.WithInputRef(&search), kit.WithLeadingIcon(kit.IconSearch), kit.WithInputSize(kit.SizeSM),
 		kit.WithPlaceholder("搜索设备或 IP"), kit.WithAriaLabel("搜索设备或 IP"), kit.WithFullWidth())
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
 	ui.Column().Style(fill, s.Width(s.Fill)).Children(func() {
-		ui.List(p.rows.Get, func(v device.Peer) string { return v.ID }, func(v device.Peer, _ ui.ListRow) {
+		list := ui.List(p.rows.Get, func(v device.Peer) string { return v.ID }, func(v device.Peer, _ ui.ListRow) {
 			selected := func() bool { return v.ID == p.chosen.Get().ID }
 			color, status := kit.Tokens.TextMuted, "离线"
 			if v.Online {
@@ -78,8 +80,24 @@ func (p *page) list() {
 				ui.Text(status).Style(kit.TextCaption, s.NoShrink(true))
 			})
 		}).Select(p.id).RowLabel(func(v device.Peer) string { return "选择设备 " + nodeName(v.Node) }).
-			RowHeight(60).RowStyle(s.Of(s.Padding(0), s.Align(s.Center), s.Cursor(s.CursorPointer))).
-			Style(fill, s.Width(s.Fill), s.Background(s.Transparent))
+			RowHeight(60).RowStyle(s.Of(s.Padding(0), s.Align(s.Center), s.Cursor(s.CursorPointer)))
+		list.Style(fill, s.Width(s.Fill), s.Background(s.Transparent))
+		if p.jump != nil {
+			ui.Watch(p.jump.Get, func(id, _ string) {
+				if id == "" {
+					return
+				}
+				p.jump.Set("")
+				if id == p.id.Peek() {
+					for i, peer := range p.rows.Peek() {
+						if peer.ID == id {
+							list.ScrollTo(i, s.Center)
+							break
+						}
+					}
+				}
+			})
+		}
 	})
 }
 

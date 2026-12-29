@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"net/netip"
 	"testing"
 	"time"
 
@@ -137,6 +138,32 @@ func TestGlobalSearchRevealsRuleAfterHiddenEditorUpdate(t *testing.T) {
 	w.Advance(240 * time.Millisecond)
 	if line, _ := v.editor.Position(); line != d.Rules[0].Line || v.editor.Text() != uiSample {
 		t.Fatalf("hidden editor selected line %d, want %d in current text", line, d.Rules[0].Line)
+	}
+}
+
+func TestGlobalSearchDistinguishesPeersAndRejectsExpiredID(t *testing.T) {
+	w, v := mountSearch(t, uiSample)
+	a := device.Peer{Node: device.Node{ID: "first", Name: "Laptop", IP: netip.MustParseAddr("127.0.0.2")}}
+	b := device.Peer{Node: device.Node{ID: "second", Name: a.Name, IP: netip.MustParseAddr("127.0.0.3")}}
+	v.mesh.Set(device.Snapshot{Peers: []device.Peer{a, b}})
+	w.searchFor("Laptop")
+	if !w.has("设备 · 127.0.0.2") || !w.has("设备 · 127.0.0.3") {
+		t.Fatalf("identical device names have no distinguishing address: %q", w.Texts())
+	}
+	expired := ui.Untrack(v.results)[0]
+	v.mesh.Set(device.Snapshot{Peers: []device.Peer{b}})
+	w.Advance(48 * time.Millisecond)
+	expired.run()
+	if v.w.activePage.Peek() != PageHome {
+		t.Fatal("expired peer opened another device")
+	}
+	w.Key(ui.Cmd, ui.KeyA)
+	w.Type("127.0.0.3")
+	w.Advance(48 * time.Millisecond)
+	w.Key(0, ui.KeyEnter)
+	w.Advance(240 * time.Millisecond)
+	if v.w.activePage.Peek() != PageDevices || v.search.Peek() {
+		t.Fatal("address search did not open the current device result")
 	}
 }
 

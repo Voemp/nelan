@@ -35,6 +35,9 @@ var _ Controller = (*device.Service)(nil)
 
 type Options struct {
 	Service Controller
+	// Reveal carries a one-shot peer ID from global search. A mounted page
+	// consumes the request and clears it, including on its initial mount.
+	Reveal *ui.Signal[string]
 	// Takeover runs off the UI thread. It must return an error if system
 	// capture could not be applied or released.
 	Takeover device.Takeover
@@ -59,6 +62,7 @@ type page struct {
 	ask    *ui.Signal[*confirmation]
 	query  *ui.Signal[string]
 	id     *ui.Signal[string]
+	jump   *ui.Signal[string]
 	probe  *ui.Signal[device.Exit]
 	rows   *ui.Memo[[]device.Peer]
 	chosen *ui.Memo[device.Peer]
@@ -121,6 +125,23 @@ func Page(opts Options) {
 		}
 		return device.Peer{}
 	})
+	if opts.Reveal != nil {
+		p.jump = ui.NewSignal("")
+		ui.Watch(opts.Reveal.Get, func(id, _ string) {
+			if id == "" {
+				return
+			}
+			opts.Reveal.Set("")
+			p.sync()
+			if _, ok := p.state.Peek().Peer(id); !ok {
+				kit.ToastInfo(p.c, "设备已不在当前组网中，未切换选择")
+				return
+			}
+			p.query.Set("")
+			p.id.Set(id)
+			p.jump.Set(id)
+		})
+	}
 	events, unsubscribe := p.Service.Subscribe()
 	ui.OnCleanup(func() {
 		cancel()
