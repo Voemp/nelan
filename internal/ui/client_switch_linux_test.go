@@ -7,12 +7,16 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -91,6 +95,7 @@ tun:
   dns-mode: disabled
   route-address: [198.18.0.0/16]
 rules:
+  - IP-CIDR,127.0.0.1/32,DIRECT,no-resolve
   - MATCH,REJECT
 `, port)
 		path := filepath.Join(dir, "input.yaml")
@@ -145,6 +150,27 @@ rules:
 		check(false, false, false)
 		w.press("系统代理")
 		check(true, false, true)
+
+		// A competing policy rule must be left in place.
+		// Keep one request stream open through the mixed port so we also
+		// detect a core restart hidden by otherwise successful rollback.
+		peer := liveLoopbackStream(t, port)
+		before, change := peer(), m.State().Change
+		run("ip", "rule", "add", "priority", "9001", "to", "203.0.113.0/24", "lookup", "main")
+		occupied := run("ip", "rule", "show")
+		w.press("TUN")
+		w.awaitLive("路由冲突提示", func() bool {
+			return strings.Contains(strings.Join(w.Texts(), " "), "TUN 接管冲突")
+		})
+		if occupied == rules || run("ip", "rule", "show") != occupied || peer() != before || m.State().Change != change {
+			t.Fatal("failed takeover changed policy, live connection or undo")
+		}
+		run("ip", "rule", "del", "priority", "9001", "to", "203.0.113.0/24", "lookup", "main")
+		check(true, false, true)
+		w.press("撤销切换")
+		check(false, false, false)
+		w.press("系统代理")
+		check(true, false, true)
 		w.press("TUN")
 		check(false, true, true)
 		w.press("撤销切换")
@@ -157,5 +183,47 @@ rules:
 		check(false, true, false)
 		w.press("TUN")
 		check(false, false, true)
+
+		const pac = "https://policy.invalid/desktop.pac"
+		run("gsettings", "set", schema, "autoconfig-url", pac)
+		change = m.State().Change
+		w.press("系统代理")
+		w.awaitLive("PAC 冲突提示", func() bool {
+			return strings.Contains(strings.Join(w.Texts(), " "), "PAC 自动配置")
+		})
+		check(false, false, true)
+		if run("gsettings", "get", schema, "autoconfig-url") != "'"+pac+"'" || m.State().Change != change ||
+			strings.Contains(strings.Join(w.Texts(), " "), pac) {
+			t.Fatal("failed takeover changed or exposed PAC address or changed undo")
+		}
+		run("gsettings", "set", schema, "autoconfig-url", "")
+		w.press("撤销切换")
+		check(false, true, false)
+		w.press("TUN")
+		check(false, false, true)
 	})
+}
+
+func liveLoopbackStream(t *testing.T, port int) func() string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Peer", r.RemoteAddr)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	tr := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "socks5", Host: client.Loopback(port)})}
+	c := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	t.Cleanup(c.CloseIdleConnections)
+	return func() string {
+		t.Helper()
+		resp, err := c.Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		addr := resp.Header.Get("X-Peer")
+		if resp.StatusCode != http.StatusNoContent || addr == "" {
+			t.Fatal("missing loopback response")
+		}
+		return addr
+	}
 }
