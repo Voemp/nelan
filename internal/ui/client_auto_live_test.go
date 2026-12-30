@@ -288,7 +288,7 @@ func TestClientAutoLiveSelectionAndUndo(t *testing.T) {
 		t.Fatal("missing comparison or confirmation", w.Texts())
 	}
 	state := w.Manager.State()
-	if len(state.Selections) != 1 || state.Selections[0].Group != "Work" ||
+	if len(state.Selections) != 1 || state.Selections[0].Group != "Work" || !strings.HasPrefix(state.Selections[0].Reason, "自动选择") ||
 		state.Selections[0].Previous != "Slow" || state.Selections[0].Next != "Fast" {
 		t.Fatalf("actual switch not recorded: %+v", state.Selections)
 	}
@@ -304,6 +304,10 @@ func TestClientAutoLiveSelectionAndUndo(t *testing.T) {
 	w.awaitLive("撤销选路", func() bool {
 		return w.Checked("Work · Slow") && !w.has("正在撤销") && !w.has("正在切换代理")
 	})
+	state = w.Manager.State()
+	if state.Change.Revision != 0 || len(state.Selections) != 2 || state.Selections[1].Reason != "撤销切换" {
+		t.Fatal("report undo created another selection", state.Change, state.Selections)
+	}
 	w.Key(0, ui.KeyEscape)
 	w.Advance(240 * time.Millisecond)
 	w.checkRoute("Slow")

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func (w *workspace) report(group, now string) {
@@ -57,6 +59,50 @@ func TestSwitchUndoOnlyAfterConfirmedTransitionAndKeepsOrder(t *testing.T) {
 	}
 	if string(d.Raw) != fixture || !(w.box("Work · B").X < w.box("Work · Auto").X && w.box("Work · Auto").X < w.box("Work · A").X) {
 		t.Fatal("switch reordered the file or display")
+	}
+}
+
+func TestGroupUndoRequiresExactRemainingWorkspaceRevision(t *testing.T) {
+	var revision *ui.Signal[uint64]
+	var sent []Choice
+	w := mount(t, document(t, fixture), snapshot(), func(o *Options) {
+		revision = ui.NewSignal(uint64(41))
+		o.UndoRevision = func(group, from, to string) uint64 {
+			if group == "Work" && from == "Auto" && to == "B" {
+				return revision.Get()
+			}
+			return 0
+		}
+		o.Select = func(r Choice) { sent = append(sent, r) }
+	})
+	w.click("Work · B")
+	w.report("Work", "B")
+	w.box("撤销Work切换")
+	revision.Set(42)
+	w.Advance(time.Second)
+	if _, ok := w.Find("撤销Work切换"); ok || len(sent) != 1 {
+		t.Fatal("undo survived a different workspace action", sent)
+	}
+}
+
+func TestHostRejectionClearsOnlyMatchingChoice(t *testing.T) {
+	var sent []Choice
+	w := mount(t, document(t, fixture), snapshot(), func(o *Options) {
+		o.Select = func(r Choice) { sent = append(sent, r) }
+	})
+	w.click("Work · B")
+	sent[0].Rejected()
+	w.Advance(time.Second)
+	w.click("Work · A")
+	sent[0].Rejected()
+	w.Advance(time.Second)
+	if w.model.pending.Peek() == nil {
+		t.Fatal("old failure canceled a later choice")
+	}
+	sent[1].Rejected()
+	w.report("Work", "A")
+	if _, ok := w.Find("撤销Work切换"); ok || w.model.pending.Peek() != nil {
+		t.Fatal("attributed late result to rejected choice")
 	}
 }
 

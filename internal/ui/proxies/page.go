@@ -22,17 +22,20 @@ import (
 // run on the UI thread except Delay, which must accept cancellation. Select
 // requests a runtime change. Only a subsequent Live snapshot can confirm it.
 type Options struct {
-	Document    func() *profile.Document
-	Live        func() map[string]mihomo.Proxy
-	Records     func() []traffic.Record
-	Busy        func() bool
-	Running     func() bool
-	Select      func(group, node string)
-	Delay       func(ctx context.Context, name, target string, group bool) (map[string]time.Duration, error)
-	Locate      func(profile.Location)
-	Connections func(name string)
-	Import      func()
-	Preview     func(source string, raw []byte)
+	Document func() *profile.Document
+	Live     func() map[string]mihomo.Proxy
+	Records  func() []traffic.Record
+	Busy     func() bool
+	Running  func() bool
+	Select   func(Choice)
+	// Returns the workspace's last undoable revision for the exact transition,
+	// or zero after a later choice, network switch or configuration change.
+	UndoRevision func(group, from, to string) uint64
+	Delay        func(ctx context.Context, name, target string, group bool) (map[string]time.Duration, error)
+	Locate       func(profile.Location)
+	Connections  func(name string)
+	Import       func()
+	Preview      func(source string, raw []byte)
 }
 
 // Model is owned by the workspace. Reuse it across Page mounts to retain the
@@ -186,8 +189,13 @@ func (m *Model) observe(c, prev *catalog) {
 		rec := switchRecord{at: ui.Current().Now(), to: now.Now}
 		reason := "原因未报告"
 		if request != nil && request.group == g.Name && request.from == before.Now && request.matches(c, now.Now) && request.to == now.Now {
-			reason, rec.request = request.reason, request
-			if report := m.reports.Peek()[g.Name]; report != nil && report.request == request {
+			if m.UndoRevision != nil {
+				rec.revision = ui.Untrack(func() uint64 { return m.UndoRevision(request.group, request.from, request.to) })
+			}
+			if m.UndoRevision == nil || rec.revision != 0 || request.reason == undoReason {
+				reason, rec.request = request.reason, request
+			}
+			if report := m.reports.Peek()[g.Name]; report != nil && report.request == request && rec.request != nil {
 				confirmed := *report
 				confirmed.confirmed = true
 				m.saveReport(g.Name, &confirmed)

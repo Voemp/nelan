@@ -391,7 +391,8 @@ func TestAutoSynchronousControllerSnapshotAndRevisionReset(t *testing.T) {
 	var w *workspace
 	w = mount(t, document(t, fixture), snapshot(), func(o *Options) {
 		o.Delay = probes.delay
-		o.Select = func(group, node string) {
+		o.Select = func(r Choice) {
+			group, node := r.Group, r.To
 			next := maps.Clone(w.live.Peek())
 			g := next[group]
 			g.Now = node

@@ -49,10 +49,11 @@ func mount(t *testing.T, d *profile.Document, live map[string]mihomo.Proxy, conf
 		w.mounted, w.busy, w.running = ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(true)
 		o := Options{
 			Document: w.doc.Get, Live: w.live.Get, Records: w.records.Get, Running: w.running.Get, Busy: w.busy.Get,
-			Locate:      func(loc profile.Location) { w.location = loc },
-			Select:      func(group, node string) { w.selected = append(w.selected, group+"/"+node) },
-			Connections: func(n string) { w.connections = n },
-			Import:      func() { w.imported = true },
+			Locate:       func(loc profile.Location) { w.location = loc },
+			Select:       func(r Choice) { w.selected = append(w.selected, r.Group+"/"+r.To) },
+			UndoRevision: func(string, string, string) uint64 { return 1 },
+			Connections:  func(n string) { w.connections = n },
+			Import:       func() { w.imported = true },
 		}
 		if configure != nil {
 			configure(&o)

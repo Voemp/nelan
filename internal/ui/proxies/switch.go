@@ -9,6 +9,16 @@ import (
 
 const undoReason = "撤销切换"
 
+// Choice is captured at the time of approval. Rejected must be called on the
+// UI thread when the host could not confirm the request, before publishing a
+// later observation that might coincidentally match.
+type Choice struct {
+	Version, Group, From, To, Reason string
+	Members                          []string
+	UndoRevision                     uint64
+	Rejected                         func()
+}
+
 // Select has no success return. Associate a request with a later observation
 // only while the same document, group, roster and expected transition match.
 type switchRequest struct {
@@ -20,6 +30,7 @@ type switchRecord struct {
 	at       time.Time
 	to, text string
 	request  *switchRequest
+	revision uint64
 }
 
 func (r *switchRequest) matches(c *catalog, expected string) bool {
@@ -52,9 +63,22 @@ func (p *page) requestSwitch(id item, reason string) *switchRequest {
 	g := c.live[id.group]
 	r := &switchRequest{version: c.version(), group: id.group, from: g.Now, to: id.name,
 		reason: reason, members: slices.Clone(g.All)}
+	choice := Choice{Version: r.version, Group: r.group, From: r.from, To: r.to, Reason: r.reason, Members: r.members,
+		Rejected: func() {
+			if p.pending.Peek() == r {
+				p.clearPending()
+			}
+		},
+	}
+	if reason == undoReason {
+		choice.UndoRevision = p.latest.Peek()[id.group].revision
+		if choice.UndoRevision == 0 {
+			return nil
+		}
+	}
 	p.pending.Set(r)
 	p.cancelPending = ui.Current().After(20*time.Second, p.clearPending)
-	p.Select(id.group, id.name)
+	p.Select(choice)
 	if c.version() == p.data.Peek().version() {
 		p.locate(c.reference(id))
 	}
@@ -62,8 +86,12 @@ func (p *page) requestSwitch(id item, reason string) *switchRequest {
 }
 
 func (p *page) undoable(group string) *switchRequest {
-	r := p.latest.Get()[group].request
+	rec := p.latest.Get()[group]
+	r := rec.request
 	if r == nil || r.reason == undoReason || !r.matches(p.data.Get(), r.to) {
+		return nil
+	}
+	if rec.revision == 0 || p.UndoRevision == nil || rec.revision != p.UndoRevision(group, r.from, r.to) {
 		return nil
 	}
 	return r

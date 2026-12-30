@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -159,8 +160,15 @@ func newClientView(w *workspace) *clientView {
 	v.proxies = proxies.New(proxies.Options{
 		Document: v.doc.Get, Records: v.records, Busy: v.busy,
 		Live:    func() map[string]mihomo.Proxy { return v.state.Get().Proxies },
-		Running: func() bool { return v.state.Get().Running && !v.networkPending() },
-		Select:  v.chooseProxy, Delay: v.Manager.Delay, Preview: v.preview, Import: v.pick,
+		Running: func() bool { return v.state.Get().Running && !v.state.Get().Terminal && !v.networkPending() },
+		UndoRevision: func(group, from, to string) uint64 {
+			change := v.state.Get().Change
+			if change.Title == group && change.Before == from && change.After == to && strings.HasPrefix(change.Path, "proxy-groups[") {
+				return change.Revision
+			}
+			return 0
+		},
+		Select: v.chooseProxy, Delay: v.Manager.Delay, Preview: v.preview, Import: v.pick,
 		Locate:      func(loc profile.Location) { v.locate(loc, true) },
 		Connections: func(name string) { v.connections(traffic.Filter{Route: name}, "") },
 	})
@@ -465,15 +473,34 @@ func (v *clientView) appearance() {
 	v.prefs <- pref
 }
 
-func (v *clientView) chooseProxy(group, node string) {
-	base := client.Version(v.doc.Peek())
-	v.do("正在切换代理", func(ctx context.Context) error {
-		return v.Manager.Select(ctx, base, group, node)
+func (v *clientView) chooseProxy(choice proxies.Choice) {
+	label := "正在切换代理"
+	if choice.UndoRevision != 0 {
+		label = "正在撤销"
+	}
+	v.do(label, func(ctx context.Context) error {
+		var err error
+		if choice.UndoRevision != 0 {
+			_, err = v.Manager.Undo(ctx, choice.UndoRevision, nil)
+		} else {
+			err = v.Manager.SelectFrom(ctx, client.SelectionRequest{
+				Version: choice.Version, Group: choice.Group, Previous: choice.From,
+				Next: choice.To, Members: choice.Members, Reason: choice.Reason,
+			})
+		}
+		if err != nil {
+			v.post(choice.Rejected)
+		}
+		return err
 	}, func() {
+		if choice.UndoRevision != 0 {
+			v.switchToast("info", "已撤销上一次切换")
+			return
+		}
 		change := v.state.Peek().Change
-		if change.Title == group && change.After == node {
+		if change.Title == choice.Group && change.After == choice.To {
 			v.locatePath(change.Path, false)
-			v.switchToast("success", group+" · "+change.Before+" → "+node)
+			v.switchToast("success", choice.Group+" · "+change.Before+" → "+choice.To)
 		}
 	})
 }
