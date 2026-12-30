@@ -15,7 +15,12 @@ import (
 	"nelan/internal/ui/kit"
 )
 
-type change struct{ base, group, from, to string }
+// Non-group sections cannot collide with user-defined names.
+const (
+	routeClosed      = "closed"
+	routeDefinitions = "definitions"
+)
+
 type proxyPage struct {
 	query *ui.Signal[string]
 	last  *ui.Signal[change]
@@ -27,9 +32,10 @@ func newProxyPage() proxyPage {
 }
 
 type routeRow struct {
-	key, name, detail, group           string
-	line                               int
-	header, manual, selected, expanded bool
+	key, name, detail, section string
+	line                       int
+	header, selected, expanded bool
+	action                     change
 }
 
 // The saved document orders the groups, while availability and selection
@@ -48,25 +54,35 @@ func routes(d *profile.Document, st *state, query, expanded string) []routeRow {
 		meta[g.Name] = routeRow{name: g.Name, detail: "代理组 · " + g.Type, line: g.Line}
 	}
 	live := make(map[string]group)
-	if st.Known && st.Live.Running && st.Live.Revision == d.Version {
+	if st.Known && st.Live.Running && !st.Live.transitioning() && st.Live.Revision == d.Version && st.Index.Pending == nil {
 		for _, g := range st.Live.Groups {
 			live[g.Name] = g
 		}
 	}
 	var rows []routeRow
-	if expanded == "" && len(d.Groups) > 0 {
-		expanded = d.Groups[0].Name
+	if expanded == "" {
+		expanded = routeDefinitions
+		if len(d.Groups) > 0 {
+			expanded = "group:" + d.Groups[0].Name
+		}
 	}
 	for i, g := range d.Groups {
 		cur, active := live[g.Name]
 		prefix := "g" + strconv.Itoa(i)
-		header := routeRow{key: prefix, header: true, group: g.Name, name: g.Name, line: g.Line, expanded: q != "" || expanded == g.Name}
+		section := "group:" + g.Name
+		header := routeRow{key: prefix, header: true, section: section, name: g.Name, line: g.Line, expanded: q != "" || expanded == section}
 		manual := active && strings.EqualFold(cur.Type, "select")
-		mode := "未运行"
+		mode := "待核实"
+		if st.Known && !st.Live.Running && !st.Live.transitioning() {
+			mode = "未运行"
+		}
 		if active {
 			mode = "自动"
 			if manual {
 				mode = "手动"
+				if st.Live.SelectionID == "" {
+					mode = "手动 · 只读"
+				}
 			}
 		}
 		header.detail = fmt.Sprintf("%s · %s · %d 项", mode, g.Type, len(g.Members))
@@ -76,17 +92,26 @@ func routes(d *profile.Document, st *state, query, expanded string) []routeRow {
 		full := match(g.Name)
 		var members []routeRow
 		if header.expanded {
+			var allowed map[string]bool
+			if manual && cur.Now != "" && st.Live.SelectionID != "" {
+				allowed = make(map[string]bool, len(cur.All))
+				for _, name := range cur.All {
+					allowed[name] = true
+				}
+			}
 			for j, m := range g.Members {
 				if !full && !match(m.Name) && !match(meta[m.Name].detail) {
 					continue
 				}
 				r := meta[m.Name]
-				r.name, r.group, r.key = m.Name, g.Name, prefix+"-"+strconv.Itoa(j)
+				r.name, r.key = m.Name, prefix+"-"+strconv.Itoa(j)
 				if r.line == 0 {
 					r.line = m.Line
 				}
-				r.manual = manual && slices.Contains(cur.All, m.Name)
 				r.selected = active && cur.Now == m.Name
+				if !r.selected && allowed[cur.Now] && allowed[m.Name] {
+					r.action = change{base: d.Version, selectionID: st.Live.SelectionID, group: g.Name, from: cur.Now, to: m.Name}
+				}
 				r.detail = cmp.Or(r.detail, "内置出口")
 				if r.selected {
 					r.detail += " · 当前"
@@ -102,8 +127,7 @@ func routes(d *profile.Document, st *state, query, expanded string) []routeRow {
 	}
 	// List definitions even when they are not referenced by any group.
 	if len(d.Proxies) > 0 {
-		const groupKey = "\x00definitions"
-		open := expanded == groupKey || q != "" || len(d.Groups) == 0
+		open := expanded == routeDefinitions || q != ""
 		var found []routeRow
 		for i, p := range d.Proxies {
 			if open && (match(p.Name) || match(p.Type)) {
@@ -113,7 +137,7 @@ func routes(d *profile.Document, st *state, query, expanded string) []routeRow {
 			}
 		}
 		if q == "" || len(found) > 0 {
-			rows = append(rows, routeRow{header: true, key: "definitions", group: groupKey, name: "节点定义", detail: fmt.Sprintf("按文件顺序 · %d 项", len(d.Proxies)), expanded: open})
+			rows = append(rows, routeRow{header: true, key: routeDefinitions, section: routeDefinitions, name: "节点定义", detail: fmt.Sprintf("按文件顺序 · %d 项", len(d.Proxies)), expanded: open})
 			rows = append(rows, found...)
 		}
 	}
@@ -125,13 +149,11 @@ func (v *phoneView) proxyList() {
 	ui.Column().Style(fill, s.Padding(8, 12), s.Gap(10), s.Background(kit.Tokens.CardBg)).Children(func() {
 		kit.TextField(p.query, kit.WithKey("proxy-query"), kit.WithAriaLabel("搜索代理"), kit.WithLeadingIcon(kit.IconSearch), kit.WithPlaceholder("搜索代理组、节点或协议"), kit.WithFullWidth(), kit.WithInputSize(kit.SizeLG))
 		ui.Show(func() bool {
-			a := p.last.Get()
-			s := v.st.Get()
-			return a.from != "" && s.Known && s.Live.Running && s.Live.Revision == a.base && s.Choices[a.group] == a.to
+			return p.last.Get().current(v.st.Get())
 		}, func() {
 			ui.Row().Style(row).Children(func() {
-				ui.Text(func() string { a := p.last.Get(); return a.group + " 已切换到 " + a.to }).Style(kit.TextBody, flex, line)
-				button("撤销", "proxy-undo", kit.ButtonSoftAccent, func() { a := p.last.Peek(); v.choose(change{a.base, a.group, a.to, a.from}, true) }, kit.WithDisabled(v.working))
+				ui.Text(func() string { a := p.last.Get(); return a.group + " 已切换到 " + a.from }).Style(kit.TextBody, flex, line)
+				button("撤销", "proxy-undo", kit.ButtonSoftAccent, func() { v.choose(p.last.Peek(), true) }, kit.WithDisabled(v.working))
 			})
 		})
 		ui.DynamicOn(v.doc.Get, func(d *profile.Document) {
@@ -144,7 +166,7 @@ func (v *phoneView) proxyList() {
 			ui.Show(func() bool { return len(rows.Get()) == 0 }, func() { ui.Text("没有符合条件的代理").Style(subtle) })
 			ui.List(rows.Get, func(r routeRow) string { return r.key }, func(r routeRow, _ ui.ListRow) {
 				act := r.name
-				if r.manual && !r.selected {
+				if r.action.to != "" {
 					act = "切换到 " + r.name
 				}
 				ui.Row().Style(row, s.Gap(2)).Children(func() {
@@ -153,12 +175,12 @@ func (v *phoneView) proxyList() {
 						case r.header:
 							p.query.Set("")
 							if r.expanded {
-								p.group.Set("-")
+								p.group.Set(routeClosed)
 							} else {
-								p.group.Set(r.group)
+								p.group.Set(r.section)
 							}
-						case r.manual && !r.selected:
-							v.choose(change{d.Version, r.group, v.st.Peek().Choices[r.group], r.name}, false)
+						case r.action.to != "":
+							v.choose(r.action, false)
 						default:
 							v.locate(r.line)
 						}
@@ -187,20 +209,17 @@ func (v *phoneView) proxyList() {
 }
 
 func (v *phoneView) choose(a change, undo bool) {
+	var inverse change
 	v.run("正在核实代理选择", func(ctx context.Context) error {
-		if err := v.m.refresh(ctx); err != nil {
-			return err
-		}
-		if v.m.snapshot().Choices[a.group] != a.from {
-			return profile.ErrStale
-		}
-		return v.m.selectNode(ctx, a.base, a.group, a.to)
+		var err error
+		inverse, err = v.m.selectNode(ctx, a)
+		return err
 	}, func() {
 		if undo {
 			v.proxies.last.Set(change{})
 			v.say("已恢复原选择", false)
 		} else {
-			v.proxies.last.Set(a)
+			v.proxies.last.Set(inverse)
 		}
 	})
 }

@@ -114,8 +114,16 @@ func TestPhoneWithNativeMihomo(t *testing.T) {
 	if len(s.Records) != 1 || s.Records[0].Target() != l.Addr().String() || s.Records[0].Version != p.Next.Version || s.Records[0].Group() != "线路" || s.Hits[p.Next.Rules[0].Line] == 0 {
 		t.Fatalf("missing tracker %d, hits=%v", len(s.Records), s.Hits)
 	}
-	if err = m.selectNode(ctx, p.Next.Version, "线路", "REJECT"); err != nil {
+	action := change{base: p.Next.Version, selectionID: s.Live.SelectionID, group: "线路", from: "DIRECT", to: "REJECT"}
+	undo, err := m.selectNode(ctx, action)
+	if err != nil || !undo.current(m.snapshot()) || undo.selectionID == action.selectionID {
+		t.Fatalf("unconfirmed change: %v", err)
+	}
+	if _, err = m.selectNode(ctx, undo); err != nil {
 		t.Fatal(err)
+	}
+	if _, err = m.selectNode(ctx, action); err == nil || m.snapshot().Choices["线路"] != "DIRECT" {
+		t.Fatal("replayed an old action after undo")
 	}
 	if err = m.commit(ctx, review(t, m, raw+"# updated\n"), reload, scope{}); err != nil {
 		t.Fatal(err)

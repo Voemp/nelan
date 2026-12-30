@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -61,13 +62,15 @@ func (f *nativeFixture) exchange(ctx context.Context, data string) (string, erro
 		f.state.State = "running"
 		f.state.Running = true
 		f.state.Revision = q.Revision
+		f.state.SelectionID = rand.Text()
 		f.state.Groups = []group{{Name: "线路", Type: "select", Now: "DIRECT", All: []string{"DIRECT", "REJECT"}}}
 		f.state.Rules = []rule{{Line: 9, Hits: 7}}
 	case "select":
-		if q.Base != f.state.Revision {
+		if q.Base != f.state.Revision || q.SelectionID != f.state.SelectionID {
 			return fjson(response{})
 		}
 		f.state.Groups[0].Now = q.Node
+		f.state.SelectionID = rand.Text()
 	case "stop", "revoke":
 		f.state = response{OK: true, State: "stopped"}
 	default:
@@ -137,10 +140,13 @@ func TestPhoneApprovalReloadAndInterruption(t *testing.T) {
 	if err := m.commit(ctx, p, connect, start); err != nil || !m.localBusy() {
 		t.Fatal(err)
 	}
-	if err := m.selectNode(ctx, p.Next.Version, "线路", "REJECT"); err != nil || m.snapshot().Choices["线路"] != "REJECT" {
+	a := change{base: p.Next.Version, selectionID: m.snapshot().Live.SelectionID, group: "线路", from: "DIRECT", to: "REJECT"}
+	undo, err := m.selectNode(ctx, a)
+	if err != nil || m.snapshot().Choices["线路"] != "REJECT" || !undo.current(m.snapshot()) {
 		t.Fatal(err)
 	}
-	if err := m.selectNode(ctx, p.Next.Version, "线路", "不可用"); err == nil || f.count("select") != 1 {
+	undo.to = "不可用"
+	if _, err := m.selectNode(ctx, undo); err == nil || f.count("select") != 1 {
 		t.Fatal("unknown node selected")
 	}
 	f.state.Connections = []connection{{ID: "session", Start: time.Now().Add(-time.Minute), Revision: p.Next.Version, Host: "local.invalid", DestinationPort: 443, Chains: []string{"DIRECT", "线路"}}}

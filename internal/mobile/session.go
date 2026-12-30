@@ -31,6 +31,7 @@ type request struct {
 	RootConfirmed bool   `json:"rootConfirmed,omitempty"`
 	Group         string `json:"group,omitempty"`
 	Node          string `json:"node,omitempty"`
+	SelectionID   string `json:"selectionID,omitempty"`
 }
 
 type group struct {
@@ -55,7 +56,7 @@ type response struct {
 	Error, Code                                          string
 	State, Status, Mode, PackageName                     string
 	Running, CleanupPending                              bool
-	Version, Revision                                    string
+	Version, Revision, SelectionID                       string
 	MixedPort                                            int
 	Groups                                               []group
 	Rules                                                []rule
@@ -377,34 +378,51 @@ func (m *session) stop(ctx context.Context, revoke bool) error {
 	return m.refreshLocked(ctx)
 }
 
-func (m *session) selectNode(ctx context.Context, base, name, node string) error {
+// change captures the state seen by the user. Only a confirmed response can
+// create the inverse action, bound to its new runtime selection ID.
+type change struct{ base, selectionID, group, from, to string }
+
+func (a change) current(s *state) bool {
+	return a.from != "" && a.to != "" && a.selectionID != "" && s.Known && s.Live.Running &&
+		!s.Live.transitioning() && s.Index.Pending == nil && s.Index.Current.Version == a.base &&
+		s.Live.Revision == a.base && s.Live.SelectionID == a.selectionID && s.Choices[a.group] == a.from
+}
+
+func (m *session) selectNode(ctx context.Context, a change) (change, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return change{}, err
+	}
+	if err := m.refreshLocked(ctx); err != nil {
+		return change{}, err
+	}
 	s := m.snapshot()
-	if !s.Known || !s.Live.Running || s.Live.Revision != base || s.Index.Current.Version != base {
-		return profile.ErrStale
+	if !a.current(s) {
+		return change{}, profile.ErrStale
 	}
 	found := false
 	for _, g := range s.Live.Groups {
-		if g.Name == name && strings.EqualFold(g.Type, "select") && slices.Contains(g.All, node) {
+		if g.Name == a.group && strings.EqualFold(g.Type, "select") && g.Now == a.from && slices.Contains(g.All, a.to) && slices.Contains(g.All, a.from) {
 			found = true
 			break
 		}
 	}
 	if !found {
-		return errors.New("当前手动组没有此选项")
+		return change{}, errors.New("当前手动组没有此选项")
 	}
-	r, err := m.call(ctx, request{Op: "select", Base: base, Group: name, Node: node})
+	r, err := m.call(ctx, request{Op: "select", Base: a.base, SelectionID: a.selectionID, Group: a.group, Node: a.to})
 	if err != nil {
 		_ = m.refreshLocked(ctx)
-		return err
+		return change{}, err
 	}
-	if !r.Running || r.Revision != base {
-		return m.uncertain(profile.ErrStale)
+	if !r.Running || r.Revision != a.base {
+		return change{}, m.uncertain(profile.ErrStale)
 	}
 	m.publish(s.Index, s.Document, r, "")
-	if m.snapshot().Choices[name] != node {
-		return errors.New("内核尚未确认新选择")
+	undo := change{base: a.base, selectionID: r.SelectionID, group: a.group, from: a.to, to: a.from}
+	if r.SelectionID == a.selectionID || !undo.current(m.snapshot()) {
+		return change{}, errors.New("内核尚未确认新选择")
 	}
-	return nil
+	return undo, nil
 }
