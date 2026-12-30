@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,20 +76,77 @@ func newIsolatedNode(t *testing.T, control, name string, opts Options) *Service 
 	return s
 }
 
-func tsnetExitFixture(t *testing.T, bin string) {
-	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
-	defer cancel()
+func isolatedControl(t *testing.T, login bool) *testcontrol.Server {
+	t.Helper()
 	t.Setenv("NELAN_CONFIG_DIR", t.TempDir())
 	netns.SetEnabled(false)
 	t.Cleanup(func() { netns.SetEnabled(true) })
 	ctrl := &testcontrol.Server{
 		AllOnline: true, DERPMap: loopbackDERP(t),
-		Logf: logger.Discard,
+		RequireAuth: login, RequireMachineAuth: login, Logf: logger.Discard,
 	}
 	ctrl.HTTPTestServer = httptest.NewUnstartedServer(ctrl)
 	ctrl.HTTPTestServer.Start()
 	t.Cleanup(ctrl.HTTPTestServer.Close)
-	url := ctrl.HTTPTestServer.URL
+	return ctrl
+}
+
+func TestIsolatedTSNetApproval(t *testing.T) {
+	testutil.IsolatedNetwork(t, func(t *testing.T, _ string) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		ctrl := isolatedControl(t, true)
+		url := ctrl.HTTPTestServer.URL
+		node := newIsolatedNode(t, url, "approval", Options{Dir: t.TempDir()})
+		// The test control service alone consumes its own loopback URL.
+		// It is deliberately excluded from the user's login link.
+		var loggedIn, approved bool
+		for {
+			node.mu.Lock()
+			client := node.live.mesh.(*tailnet).client
+			node.mu.Unlock()
+			status, err := client.Status(ctx)
+			must(t, err)
+			_ = node.Check(ctx)
+			st := node.Snapshot()
+			if node.LoginURL() != "" || st.Sharing || len(st.Peers) != 0 {
+				t.Fatal("unexpected public link or access before approval")
+			}
+			if st.Self.Online {
+				if !approved || !loggedIn || !st.CanReconnect || st.LoginRequired || st.ApprovalRequired {
+					t.Fatal("incorrect approval sequence")
+				}
+				t.Log("local login and device approval confirmed")
+				return
+			}
+			if st.CanReconnect || st.Self.ID != "" {
+				t.Fatal("premature identity")
+			}
+			if !loggedIn && st.LoginRequired && strings.HasPrefix(status.AuthURL, url+"/auth/") {
+				if !ctrl.CompleteAuth(status.AuthURL) {
+					t.Fatal("test login unavailable")
+				}
+				loggedIn = true
+			}
+			if loggedIn && !approved && st.ApprovalRequired && status.Self != nil && !status.Self.PublicKey.IsZero() {
+				if !ctrl.CompleteDeviceApproval(url, url+"/admin", &status.Self.PublicKey) {
+					t.Fatal("local approval failed")
+				}
+				approved = true
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("login=%t approval=%t backend=%s", loggedIn, approved, status.BackendState)
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	})
+}
+
+func tsnetExitFixture(t *testing.T, bin string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
+	defer cancel()
+	url := isolatedControl(t, false).HTTPTestServer.URL
 	opts, host, origin := exitHost(t, ctx, t.TempDir(), bin)
 	target := net.JoinHostPort("device-flow.test", strconv.Itoa(origin.Addr().(*net.TCPAddr).Port))
 	a := newIsolatedNode(t, url, "exit-a", opts)
