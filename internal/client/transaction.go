@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"nelan/internal/app"
 	"nelan/internal/mihomo"
 	"nelan/internal/profile"
 )
@@ -50,14 +51,17 @@ func (m *Manager) Apply(ctx context.Context, r *Review) error {
 	if m.closed {
 		return net.ErrClosed
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if r == nil || r.File == nil || r.Diff == nil || r.Next == nil || Version(r.Before) != Version(m.doc) || !bytes.Equal(r.Diff.Raw(), r.File.Raw()) || !bytes.Equal(r.Next.Raw, r.File.Raw()) {
 		return profile.ErrStale
 	}
 	if len(r.Blockers) > 0 {
 		return errors.New(strings.Join(r.Blockers, "\n"))
 	}
-	if m.proxy != nil && m.proxy.Active() && m.proxy.Target() == "" {
-		return ErrAccessProxy
+	if err := m.checkProxyOwner(); err != nil {
+		return err
 	}
 	proxy := m.terminal == "" && m.proxyActive() && !r.Next.Tun
 	if err := m.applyLocked(ctx, r.File, proxy); err != nil {
@@ -68,6 +72,37 @@ func (m *Manager) Apply(ctx context.Context, r *Review) error {
 }
 
 func (m *Manager) proxyActive() bool { return m.proxy != nil && m.proxy.Active() }
+
+// Derive the expected address from our listener, never from the setting we
+// are about to release. The legacy proxy shares the same ProxyMode.
+func (m *Manager) ownedTarget() string {
+	if m.terminal != "" {
+		return m.terminal
+	}
+	if m.live != nil && !m.live.Tun {
+		return Loopback(m.live.MixedPort)
+	}
+	return ""
+}
+
+func (m *Manager) checkProxyOwner() error {
+	if !m.proxyActive() {
+		return nil
+	}
+	if target := m.proxy.Target(); target == "" {
+		return ErrAccessProxy
+	} else if target != m.ownedTarget() {
+		return app.ErrProxyTargetChanged
+	}
+	return nil
+}
+
+func (m *Manager) releaseOwnedProxy(ctx context.Context) error {
+	if target := m.ownedTarget(); target != "" && m.proxy != nil && m.proxy.Target() == target {
+		return m.proxy.ReleaseTarget(ctx, target)
+	}
+	return nil
+}
 
 // applyLocked is the sole write path, including immediate tun.enable edits.
 // Only compensate with what was actually running. The previous disk bytes can
@@ -142,6 +177,9 @@ func (m *Manager) applyLocked(ctx context.Context, p *profile.Preview, proxy boo
 // activate runs only under the serialized mutation lock. An in-flight reload
 // has a period in which the controller cannot prove the version of new dials.
 func (m *Manager) activate(ctx context.Context, d *profile.Document, proxy bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if d == nil {
 		return ErrNoConfig
 	}
@@ -151,13 +189,19 @@ func (m *Manager) activate(ctx context.Context, d *profile.Document, proxy bool)
 	if d.Tun && proxy {
 		return errors.New("请只选择一种接管方式")
 	}
+	if err := m.checkProxyOwner(); err != nil {
+		return err
+	}
+	if m.legacy != nil && m.legacy.Active() {
+		return ErrAccessTun
+	}
 	if m.access != nil {
 		if err := m.access.Preflight(d.Raw); err != nil {
 			return err
 		}
 	}
 	if m.terminal == "" && m.proxyActive() && (d.Tun || !proxy || m.proxy.Target() != Loopback(d.MixedPort)) {
-		if err := m.proxy.Set(ctx, false); err != nil {
+		if err := m.setProxy(ctx, false); err != nil {
 			return err
 		}
 	}
@@ -209,11 +253,14 @@ func (m *Manager) activate(ctx context.Context, d *profile.Document, proxy bool)
 }
 
 func (m *Manager) setProxy(ctx context.Context, on bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if m.proxy == nil {
 		return errors.New("当前系统代理不可用，请检查权限和恢复日志")
 	}
 	if !on {
-		return m.proxy.Set(ctx, false)
+		return m.proxy.ReleaseTarget(ctx, m.ownedTarget())
 	}
 	if m.terminal != "" {
 		return m.proxy.PointAt(ctx, m.terminal)
@@ -267,6 +314,9 @@ func (m *Manager) Switch(ctx context.Context, mode Mode, enabled bool, base stri
 	if m.closed {
 		return draft, net.ErrClosed
 	}
+	if err := ctx.Err(); err != nil {
+		return draft, err
+	}
 	if base != Version(m.doc) {
 		return draft, profile.ErrStale
 	}
@@ -276,8 +326,8 @@ func (m *Manager) Switch(ctx context.Context, mode Mode, enabled bool, base stri
 	if m.live == nil || !m.core.Status().Running {
 		return draft, mihomo.ErrNotRunning
 	}
-	if m.proxyActive() && m.proxy.Target() == "" {
-		return draft, ErrAccessProxy
+	if err := m.checkProxyOwner(); err != nil {
+		return draft, err
 	}
 	if err := m.checkDisk(); err != nil {
 		return draft, err
@@ -344,6 +394,12 @@ func (m *Manager) Undo(ctx context.Context, revision uint64, draft []byte) ([]by
 	defer m.publish()
 	u := m.undo
 	if m.closed || u == nil || u.Revision != revision || m.live == nil || !m.core.Status().Running || u.version != Version(m.doc) || m.proxyActive() != u.proxy || m.terminal != "" {
+		return draft, ErrUndo
+	}
+	if err := ctx.Err(); err != nil {
+		return draft, err
+	}
+	if u.group == "" && m.checkProxyOwner() != nil {
 		return draft, ErrUndo
 	}
 	if err := m.checkDisk(); err != nil {

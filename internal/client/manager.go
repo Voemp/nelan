@@ -180,6 +180,9 @@ func (m *Manager) Start(ctx context.Context, automatic bool) (err error) {
 	if m.closed {
 		return net.ErrClosed
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	defer func() {
 		if err != nil {
 			m.problem = err.Error()
@@ -258,6 +261,9 @@ func (m *Manager) Stop(ctx context.Context) error {
 	if m.closed {
 		return net.ErrClosed
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := m.stopLocked(ctx); err != nil {
 		return err
 	}
@@ -277,9 +283,7 @@ func (m *Manager) Close(ctx context.Context) error {
 	}
 	m.closed = true
 	var errs []error
-	if m.proxy != nil && m.proxy.Active() && m.proxy.Target() != "" {
-		errs = append(errs, m.proxy.Set(ctx, false))
-	}
+	errs = append(errs, m.releaseOwnedProxy(ctx))
 	errs = append(errs, m.halt(ctx))
 	if m.entry != nil {
 		errs = append(errs, m.entry.Close())
@@ -293,8 +297,8 @@ func (m *Manager) Close(ctx context.Context) error {
 }
 
 func (m *Manager) stopLocked(ctx context.Context) error {
-	if m.proxy != nil && m.proxy.Active() && m.proxy.Target() != "" && m.terminal == "" {
-		if err := m.proxy.Set(ctx, false); err != nil {
+	if m.terminal == "" {
+		if err := m.releaseOwnedProxy(ctx); err != nil {
 			return err
 		}
 	}
@@ -335,7 +339,7 @@ func (m *Manager) Poll(ctx context.Context) error {
 		return net.ErrClosed
 	}
 	if m.live == nil {
-		if m.proxyActive() != m.State().Proxy {
+		if m.proxyActive() != m.State().Proxy || m.proxy != nil && m.proxy.Target() != m.State().ProxyTarget {
 			m.publish()
 		}
 		return nil

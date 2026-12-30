@@ -44,8 +44,8 @@ func (m *Manager) Takeover(ctx context.Context, remote bool, dial network.Dial) 
 	if m.journal || m.live != nil && m.live.Tun || m.legacy != nil && m.legacy.Active() {
 		return errors.New("请先关闭 TUN 并确认路由恢复，再使用设备出口")
 	}
-	if m.proxy.Active() && m.proxy.Target() == "" {
-		return ErrAccessProxy
+	if err := m.checkProxyOwner(); err != nil {
+		return err
 	}
 	if dial == nil {
 		return errors.New("设备出口不可用")
@@ -62,9 +62,10 @@ func (m *Manager) Takeover(ctx context.Context, remote bool, dial network.Dial) 
 	if err != nil {
 		return err
 	}
-	old := m.proxy.Target()
-	if old != "" {
-		if err := m.proxy.Set(ctx, false); err != nil {
+	var old string
+	if m.proxy.Active() {
+		old = m.ownedTarget()
+		if err := m.proxy.ReleaseTarget(ctx, old); err != nil {
 			_ = entry.Close()
 			return err
 		}
@@ -118,7 +119,7 @@ func (m *Manager) releaseTerminal(ctx context.Context) error {
 	if m.proxy.Target() != m.entry.Address() {
 		return errTerminalChanged
 	}
-	if err := m.proxy.Set(ctx, false); err != nil {
+	if err := m.proxy.ReleaseTarget(ctx, m.entry.Address()); err != nil {
 		return err
 	}
 	_ = m.entry.Close()
