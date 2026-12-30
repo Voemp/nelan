@@ -35,16 +35,18 @@ mobile/ios/build.sh
 | `review` | `yaml` | 不触发授权。已有授权时通过 [provider 消息](https://developer.apple.com/documentation/networkextension/netunnelprovidersession/sendprovidermessage(_:responsehandler:)) 预检。若返回 `review_unavailable`，由宿主用 `profile.Parse` 做本地预览并提示连接前仍需内核校验。 |
 | `start` | `yaml`、`revision` | 用户确认后创建或启用本应用的 VPN 配置。扩展补入 `mode=packet` 和私有缓存目录。内核校验通过、系统完成设置且版本匹配后才报告连接成功。 |
 | `reload` | `yaml`、`revision`、`base` | 仅从当前版本切换。内核拒绝时检查旧版本仍旧在运行。回执丢失时查询实际状态，避免重复应用。 |
-| `select` | `group`、`node`、可选 `base` | 切换手动策略组，可用 `base` 防止过期操作。 |
-| `snapshot` | 无 | 重新读取系统配置。已连接时再查询内核运行版本、分组、规则、连接和计数。 |
+| `select` | `group`、`node`，可选 `base`、`selectionID` | 切换手动策略组。界面同时传入运行版本和选择标识，防止过期操作。 |
+| `snapshot` | 无 | 重新读取系统配置。已连接时再查询内核的 `revision`、`selectionID`、分组、规则、连接和计数。 |
 | `stop` | 无 | 请求系统停用当前隧道并等待断开，保留授权。 |
 | `revoke` | 无 | 停止后移除本应用拥有的 VPN 配置。遇到归属不明或重复的配置会拒绝操作。 |
 
 `revision` 是原始 UTF-8 YAML 的小写十六进制 SHA-256。换行、空白、Unicode 编码均不能改变。单份上限为 2 MiB。`base` 指向操作前的运行版本。连接成功后透传内核的 `groups`、`rules`、`connections`、`uploadTotal`、`downloadTotal` 等字段，额外提供 `state`、`status` 与 `mode`。
 
+切换节点时，从同一份运行快照取 `revision` 作为 `base`，并原样传入 `selectionID`。撤销时使用切换成功后返回的新标识。即使 YAML 和选中节点都已恢复原样，内核仍会拒绝旧标识，保留当前选择。遇到过期操作应刷新快照，让用户重新选择。为兼容旧调用方，`select` 允许省略任一字段。传入时两者都必须是非空字符串，宿主和扩展都会校验。
+
 ## 安全边界与验证
 
 - 每次请求单独生成随机密钥，通过系统 IPC 传递短期票据。App Group 缓存只含阶段标记和使用 AES-GCM 保护的临时消息。消息受[完整文件保护](https://developer.apple.com/documentation/foundation/nsdata/writingoptions/completefileprotection)，读取后删除。请求和响应使用不同的认证数据。系统 VPN 偏好中仅记录扩展归属。没有本次票据时，从系统设置直接启动或自动重启会失败，需要回到应用重新确认。
 - IPv4 接口为 `198.18.0.1/30`，MTU 为 1400，包含默认 IPv4 路由。进程内隧道端点标记为回环地址，虚拟 DNS 单独使用 `198.18.0.2`。内核处理 TCP 和 UDP。IPv6 不在本次范围内，更具体的系统路由和绑定到特定接口的流量仍可能[绕过默认路由](https://developer.apple.com/documentation/networkextension/routing-your-vpn-network-traffic)。内核策略丢包、非法帧和重载暂停不会让后续包停止转发。系统停止、撤权、数据通道关闭或无法确认运行版本时，扩展结束会话。
-- `tests/run.sh` 使用 iPhoneOS SDK 分别检查锁定的 MyGo 宿主与扩展源码。随后在本机运行临时文件、协议、回退与收发测试，最后链接真正的本机 Go 静态库，以内存 DNS 查询验证双向收发和停止。测试不写系统路由、不安装 VPN 配置、不连接外部 DNS。
+- `tests/run.sh` 使用 iPhoneOS SDK 分别检查锁定的 MyGo 宿主与扩展源码。随后在本机运行临时文件、协议、回退与收发测试，最后链接真正的本机 Go 静态库，验证节点切换、撤销和旧请求被拒绝，使用内存 DNS 查询验证双向收发和停止。测试不写系统路由、不安装 VPN 配置、不连接外部 DNS。
 - 仍需在有授权的 iPhone 或 iPad 上验证拒绝与接受授权、系统设置撤权、锁屏、切换网络、扩展被系统终止、两端签名权限以及真实流量范围。验证前不要把编译成功或模拟器结果视作真机接管成功。

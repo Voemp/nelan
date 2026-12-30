@@ -22,9 +22,44 @@ enum CoreChecks {
 
     private static func command(_ op: String, _ yaml: String = "", base: String? = nil) throws -> NelanCommand {
         let revision = SHA256.hash(data: Data(yaml.utf8)).map { String(format: "%02x", $0) }.joined()
-        var input: NelanJSON = ["op": op, "yaml": yaml, "revision": revision, "group": "route", "node": "REJECT"]
+        var input: NelanJSON = ["op": op, "yaml": yaml, "revision": revision]
         input["base"] = base
         return try NelanCommand(JSONSerialization.data(withJSONObject: input))
+    }
+
+    private static func checkSelections(_ core: NelanCore) throws {
+        func select(_ node: String, base: String, selectionID: String) throws -> NelanCommand {
+            try NelanCommand(JSONSerialization.data(withJSONObject: [
+                "op": "select", "group": "route", "node": node, "base": base, "selectionID": selectionID
+            ]))
+        }
+        func current(_ result: NelanJSON) -> String? {
+            (result["groups"] as? [NelanJSON])?.first?["now"] as? String
+        }
+
+        let before = try core.message(command("snapshot"))
+        let base = before["revision"] as! String
+        let originalID = before["selectionID"] as! String
+        precondition(base == core.revision && !originalID.isEmpty && current(before) == "DIRECT")
+        let staleBase = try core.message(select("REJECT", base: "stale", selectionID: originalID))
+        precondition(staleBase["ok"] as? Bool == false && staleBase["code"] as? String == "stale_base")
+
+        let choose = try select("REJECT", base: base, selectionID: originalID)
+        let chosen = try core.message(choose)
+        let chosenID = chosen["selectionID"] as! String
+        precondition(chosen["ok"] as? Bool == true && current(chosen) == "REJECT" && chosenID != originalID)
+        let undo = try core.message(select("DIRECT", base: base, selectionID: chosenID))
+        let restoredID = undo["selectionID"] as! String
+        precondition(undo["ok"] as? Bool == true && current(undo) == "DIRECT" && restoredID != chosenID)
+
+        // The YAML and node match the original snapshot, but its select must stay invalid.
+        let stale = try core.message(choose)
+        precondition(stale["ok"] as? Bool == false && stale["running"] as? Bool == true)
+        let after = try core.message(command("snapshot"))
+        for state in [stale, after] {
+            precondition(state["revision"] as? String == base && current(state) == "DIRECT")
+            precondition(state["selectionID"] as? String == restoredID)
+        }
     }
 
     static func main() throws {
@@ -39,9 +74,7 @@ enum CoreChecks {
         precondition(preview["ok"] as? Bool == true && preview["revision"] as? String == start.revision)
         let started = try core.start(start, home: home)
         precondition(started["ok"] as? Bool == true && core.revision == start.revision)
-        let choice = try core.message(command("select", base: start.revision))
-        let groups = choice["groups"] as! [NelanJSON]
-        precondition(groups.first?["now"] as? String == "REJECT")
+        try checkSelections(core)
         let rejected = try core.message(command("reload", "dns: {enable: false}", base: start.revision))
         precondition(rejected["ok"] as? Bool == false && core.revision == start.revision)
         let next = try command("reload", source + "\n# reviewed\n", base: start.revision)

@@ -93,7 +93,11 @@ struct NelanCommand {
                 guard let value = input[key] as? String, !value.isEmpty else { throw NelanProblem.invalid }
                 args[key] = value
             }
-            if let base = input["base"] as? String, !base.isEmpty { args["base"] = base }
+            // Older callers can omit these checks. Never drop a malformed one.
+            for key in ["base", "selectionID"] where input[key] != nil {
+                guard let value = input[key] as? String, !value.isEmpty else { throw NelanProblem.invalid }
+                args[key] = value
+            }
         case .snapshot, .stop, .revoke:
             break
         }
