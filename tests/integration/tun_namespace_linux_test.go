@@ -24,6 +24,7 @@ import (
 
 	"nelan/internal/client"
 	"nelan/internal/mihomo"
+	"nelan/internal/platform/ruleowner"
 	"nelan/internal/platform/tunguard"
 	"nelan/tests/testutil"
 )
@@ -89,6 +90,50 @@ func TestMihomoIsolatedLinuxTUN(t *testing.T) {
 		t.Fatal("expected an empty namespace with only an inactive loopback interface", err)
 	}
 	tunFixture(t, bin)
+	// Last: leave an intentionally ambiguous set in this disposable
+	// namespace. The OS discards it when the isolated process exits.
+	replacedPolicyFixture(t, bin)
+}
+
+func replacedPolicyFixture(t *testing.T, bin string) {
+	t.Helper()
+	ctx := t.Context()
+	raw := []byte(strings.Replace(fmt.Sprintf(namespaceProfile, testutil.MixedLoopback(t).Port), "  enable: false", "  enable: true", 1))
+	p, err := tunguard.ParsePlan(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "replaced.json")
+	g := tunguard.New(path, nil)
+	if err := g.Prepare(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	core := mihomo.New(t.TempDir(), bin)
+	defer core.Stop(context.Background())
+	if err := core.Apply(ctx, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := (client.RouteGuard{Guard: g}).Verify(ctx); err != nil {
+		t.Fatal(err)
+	}
+	interruptTunCore(t, bin, core, syscall.SIGKILL)
+	rules := func() string { return namespaceIP(t, "-4", "-d", "rule") + "\n" + namespaceIP(t, "-6", "-d", "rule") }
+	original := rules()
+	protocol := strconv.Itoa(int(ruleowner.Protocol()))
+	for _, verb := range []string{"del", "add"} {
+		namespaceIP(t, "-4", "rule", verb, "priority", "9010", "protocol", protocol, "nop")
+	}
+	if now := rules(); now != original {
+		t.Fatal("replacement must be indistinguishable in a static dump", original, now)
+	}
+	for range 2 {
+		if err := g.Recover(ctx); !errors.Is(err, tunguard.ErrPending) || rules() != original {
+			t.Fatal("a snapshot alone allowed deleting a recreated entry", err, rules())
+		}
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("lost evidence for pending recovery", err)
+	}
 }
 
 func namespaceIP(t *testing.T, args ...string) string {
