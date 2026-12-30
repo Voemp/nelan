@@ -3,7 +3,6 @@
 package desktop
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -63,9 +62,13 @@ func TestLinuxDeviceNotifications(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	// Weston can exit successfully even when its program failed. Print
+	// the marker only after a clean exit, including the race detector's
+	// final checks. Pass all paths as arguments, never as shell code.
 	cmd := exec.CommandContext(ctx, "dbus-run-session", "--config-file="+conf, "--",
 		weston, "--backend=headless", "--renderer=pixman", "--shell=kiosk",
-		"--no-config", "--socket=nelan-notify", "--", exe, notificationChild)
+		"--no-config", "--socket=nelan-notify", "--", "/bin/sh", "-ec",
+		`"$1" "$2" && printf '%s\n' "$3"`, "notify", exe, notificationChild, notificationDone)
 	cmd.Dir = root
 	cmd.Env = []string{
 		"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + root + "/home", "TMPDIR=" + root + "/tmp",
@@ -86,13 +89,22 @@ func TestLinuxDeviceNotifications(t *testing.T) {
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 	output, err := cmd.CombinedOutput()
-	if err != nil || !bytes.Contains(output, []byte(notificationDone)) {
-		t.Fatalf("native notification child: %v\n%s", err, output)
-	}
+	// An echo of Weston's command line also contains the marker.
+	completed := false
 	for line := range strings.Lines(string(output)) {
-		if strings.HasPrefix(line, "D-Bus ") {
-			t.Log(strings.TrimSpace(line))
+		line = strings.TrimSpace(line)
+		if line == notificationDone {
+			completed = true
 		}
+		if strings.HasPrefix(line, "D-Bus ") {
+			t.Log(line)
+		}
+	}
+	if err == nil && !completed {
+		err = errors.New("Weston stopped without a successful child exit")
+	}
+	if err != nil {
+		t.Fatalf("native notification child: %v\n%s", err, output)
 	}
 }
 
@@ -110,7 +122,6 @@ func init() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Println(notificationDone)
 	os.Exit(0)
 }
 
