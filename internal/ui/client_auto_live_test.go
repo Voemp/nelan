@@ -182,7 +182,7 @@ rules:
 
 // The controller and HTTP probes run on wall time. Pace the Tester's 16 ms
 // frames so its round and switch deadlines cannot outrun the real sidecar.
-func (w *autoLiveWorkspace) awaitLive(label string, ready func() bool) {
+func (w *clientTester) awaitLive(label string, ready func() bool) {
 	w.t.Helper()
 	tick := time.NewTicker(16 * time.Millisecond)
 	defer tick.Stop()

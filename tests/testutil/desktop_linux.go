@@ -48,7 +48,9 @@ func PrivateDesktop(t *testing.T, desktop, kde string) string {
 
 	address := "unix:path=" + filepath.Join(home, "session")
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", address)
-	cmd := exec.CommandContext(t.Context(), "dbus-daemon", "--session", "--nofork", "--print-address=1", "--address="+address)
+	// Testing cancels t.Context before invoking cleanup callbacks. The
+	// manager must be able to restore its settings during those callbacks.
+	cmd := exec.Command("dbus-daemon", "--session", "--nofork", "--print-address=1", "--address="+address)
 	read, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
