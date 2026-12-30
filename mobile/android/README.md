@@ -76,3 +76,14 @@ go build -mod=readonly -o "$env:TEMP\nelan-loopback" ./mobile/android/testdata/l
 5. 空包名不能提交。选择未安装或共享 UID 的应用时，检查接管保持关闭。普通安装包选择 root TUN 时，在确认前按钮禁用，确认后提示缺少权限，不创建接口或监听器。不要为测试申请特权。
 
 该流程验证的是模拟器中的系统 VPN 和单应用隔离。不能据此推断物理设备表现、实际特权路由、公共互联网可达性或 IPv6 覆盖。
+
+### 断线通知
+
+在仓库根目录运行 `go tool mygo build -platform android/amd64 mobile/android/testdata/notice`。将 `mobile/android/testdata/notice/build/android/` 中的调试 APK 仅安装到上述离线模拟器。这个[独立测试应用](testdata/notice/main.go)使用客户端的通知组件，包名为 `top.voemp.nelan.noticecheck`，不加载 VPN 服务，也不会登录组网。
+
+1. 点「模拟一次断线」，拒绝通知权限。应用显示「系统未投递 1」，回调计数为 0。
+2. 再次模拟断线并允许通知。下拉系统通知栏，点「检查 A 状态」。确认显示 `收到 2 check`，回调计数为 1。
+3. 分别模拟两次断线，依次点「切换到本地直连」和通知正文。确认显示 `收到 3 direct` 和 `收到 4 panel`，总计收到三次回调。
+4. 再发一条通知，点「模拟恢复」。检查通知已撤回、回调计数未增加。验证后移除测试应用。
+
+该测试只核对系统交付与动作。真实页面的二次确认、过期提示、保留审阅草稿和恢复前阻断由 `go test ./internal/mobile ./internal/mobile/peers` 验证。

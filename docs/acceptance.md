@@ -47,7 +47,7 @@
 - [x] E3a 在隔离网络中启动两台 tsnet 用户态设备、本地测试控制端、DERP 中继和 STUN。B 无 YAML，通过 HTTP CONNECT 由 A 的真实 Mihomo 分流。检查双向数据、实际规则、连接 ID、出口、撤销、暂停、恢复和本机解除失败重试。另在私有 D-Bus 会话中验证 Linux 通知派发。
 - [ ] E3b 两台真实设备验证 Tailscale 登录和授权、实际回程、离线通知、唤醒、组网连通性及安全接入隔离。桌面终端仅覆盖系统代理，移动终端仅供显式配置本机 SOCKS5 的应用使用。
 - [x] E4a Android 与 iOS 的 MyGo 触摸界面复用配置、规则、诊断和设备模型。系统授权、保存、应用、重载、切换与撤销、退后台和恢复分别验证。移动端只接收[内核支持的自包含配置](../mobile/core/README.md#配置边界)。
-- [x] E4b Android 两个 ABI 的 APK/AAB 构建与 JNI 校验。离线 x86_64 模拟器验证系统 VPN 和 TUN，应用范围、DNS、IPv4 TCP/UDP、规则与回包、退出释放、历史恢复及缺少权限时拒绝独立 root TUN。
+- [x] E4b Android 两个 ABI 的 APK/AAB 构建与 JNI 校验。离线 x86_64 模拟器验证系统 VPN 和 TUN，应用范围、DNS、IPv4 TCP/UDP、规则与回包、退出释放、历史恢复及缺少权限时拒绝独立 root TUN。另用[独立通知应用](../mobile/android/README.md#断线通知)验证拒绝与允许通知、两个按钮、正文和撤回。
 - [ ] E4c Android 物理设备待核对不同系统的后台行为、通知和长时间运行。在服务进程已有授权的设备上验证 root TUN 规则的建立、转发与清理。未承诺 IPv6 接管。
 - [x] E5a iOS 宿主、单次加密交接、Packet Tunnel 扩展和构建脚本已接入。Linux 使用 Swift、系统接口替身及真实 Go 静态库核对双进程消息、授权拒绝、DNS 收发、回执丢失、撤销和重连。
 - [ ] E5b 需要 macOS、Xcode、对应 App ID、App Group、Network Extension 权限和签名，核验系统授权、实际路由、回程、内存与中断恢复。发布前还需核对隧道用途，详见 [iOS 接入说明](../mobile/ios/README.md)。
@@ -67,6 +67,7 @@
 | Linux TUN | `TestMihomoIsolatedLinuxTUN` 验证 TCP 与 UDP DNS 解析、IPv4 和 IPv6 各 800 字节实际收发、内核命中、正常停止、SIGTERM、SIGKILL 后逐条回收与冲突解除后重试。另测日志被改、控制器重建、同内容策略删除再添加时不清理 | 使用虚拟局域网和回环目标，关闭系统 DNS 写入。实际桌面、物理网络、休眠和组网联动仍待 E2b |
 | Linux 首页与通知 | `TestIsolatedHomeSwitches` 逐步对照开关状态、代理地址、网卡、路由策略、两份恢复记录和 YAML 字节。路由冲突时保留现有 TCP 流和上次撤销，拒绝覆盖或显示 PAC 地址。`TestLinuxDeviceNotifications` 验证通知内容、两个按钮、正文点击、乱序与取消 | 首页用 MyGo 测试器驱动真实内核和临时设置库。通知经真实 MyGo、GTK、GIO 和 D-Bus 到达临时服务，未操作用户的通知中心 |
 | 移动端 | `TestPhoneTouchWorkflow`、`TestPhoneWithNativeMihomo`、`internal/mobile/peers` 和 `internal/mobile/inspector`。移动内核测试实际收发数据包，Android 另做[离线模拟器验证](../mobile/android/README.md#离线模拟器验证) | 特定应用的验证使用两个独立测试 APK。移动终端离开前台暂停，恢复前重新核实本机 VPN 和远程授权 |
+| 设备断线提醒 | `TestNotificationBoundToOneOutage`、`TestPresenter*`、`TestOutage*`、`TestRecoveryActionsUseCurrentOutageAndRequireConsent` 检查同一台主机多次掉线、授权等待、界面回收和旧消息迟到。恢复、改选出口或成功切回直连后撤回对应通知。系统操作不会自动解除接管或丢弃配置候选 | 手机设备页使用隔离服务和真实回环 SOCKS5 测试。Android 通知栏验证使用独立宿主。iOS 的系统通知仍待签名实测 |
 
 在仓库根目录运行 `CGO_ENABLED=0 go test -mod=readonly -count=1 ./...`。真实内核用例须先构建包内资源，再将 `NELAN_MIHOMO_TEST_BINARY` 设为该平台内核的绝对路径。真窗口另运行 `go test -tags e2e -count=1 ./tests/...`。可将 `NELAN_SCREENSHOT_DIR` 指向空的临时目录保存验证图。默认不提交生成图片、二进制或临时账号信息。
 
