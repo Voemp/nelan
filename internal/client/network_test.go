@@ -5,11 +5,109 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
+	"strings"
 	"testing"
 
 	"nelan/internal/app"
 	"nelan/internal/profile"
 )
+
+func TestNetworkSwitchSequence(t *testing.T) {
+	m, core, settings, _, raw := setup(t)
+	if err := apply(t, m, raw); err != nil {
+		t.Fatal(err)
+	}
+	draft := append(bytes.Clone(raw), "# editor only\n"...)
+	var previous uint64
+	for _, step := range []struct {
+		mode              Mode
+		enabled, sys, tun bool
+		path              string
+		events            []string
+	}{
+		{System, true, true, false, "mixed-port", []string{"proxy-on"}},
+		{Tunnel, true, false, true, "tun.enable", []string{"proxy-off", "journal", "apply:true", "verify"}},
+		{System, true, true, false, "tun.enable", []string{"apply:false", "recover", "proxy-on"}},
+		{System, false, false, false, "mixed-port", []string{"proxy-off"}},
+		{Tunnel, true, false, true, "tun.enable", []string{"journal", "apply:true", "verify"}},
+		{Tunnel, false, false, false, "tun.enable", []string{"apply:false", "recover"}},
+	} {
+		*core.events = nil
+		before := m.State()
+		next, err := m.Switch(t.Context(), step.mode, step.enabled, before.Document.Version, draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := m.State()
+		if !st.Running || st.Proxy != step.sys || st.Tun != step.tun || m.journal != step.tun || st.Document.Tun != step.tun ||
+			(settings.address != "") != step.sys || settings.address != st.ProxyTarget || !slices.Equal(*core.events, step.events) {
+			t.Fatal("wrong mode or operation order", step.mode, step.enabled, *core.events)
+		}
+		if st.Change.Revision <= previous || st.Change.Path != step.path ||
+			st.Change.Before != setting(before.Proxy, before.Tun) || st.Change.After != setting(step.sys, step.tun) {
+			t.Fatal("incorrect change feedback", st.Change)
+		}
+		if _, err := m.Undo(t.Context(), previous, next); !errors.Is(err, ErrUndo) {
+			t.Fatal("stale undo accepted", err)
+		}
+		if !bytes.Contains(next, []byte("# editor only")) || bytes.Contains(core.raw, []byte("# editor only")) || !bytes.Equal(core.raw, st.Document.Raw) {
+			t.Fatal("draft leaked or disappeared")
+		}
+		assertApproved(t, m, core.raw)
+		previous, draft = st.Change.Revision, next
+	}
+}
+
+func TestTunUndoRestoresOriginalDraftBytes(t *testing.T) {
+	for _, typ := range []string{"absent", "draft-created-later", "flow", "spelling", "draft-options"} {
+		t.Run(typ, func(t *testing.T) {
+			m, core, _, _, raw := setup(t)
+			switch typ {
+			case "flow":
+				raw = append(raw, "tun: {stack: mixed} # keep\n"...)
+			case "spelling":
+				raw = append(raw, "tun: {enable: FALSE} # keep\n"...)
+			}
+			raw = bytes.ReplaceAll(raw, []byte("\n"), []byte("\r\n"))
+			if err := apply(t, m, raw); err != nil {
+				t.Fatal(err)
+			}
+			draft := append(bytes.Clone(raw), "# unrelated draft\r\n"...)
+			if typ == "draft-options" {
+				draft = append(draft, "tun: {stack: mixed} # draft only\r\n"...)
+			}
+			if typ == "draft-created-later" {
+				draft = nil
+			}
+			edited, err := m.Switch(t.Context(), Tunnel, true, m.doc.Version, draft)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if draft == nil {
+				draft, edited = raw, m.doc.Raw
+			}
+			rev := m.State().Change.Revision
+			conflict := []byte(strings.Replace(string(edited), "enable: true", "enable: false", 1))
+			if got, err := m.Undo(t.Context(), rev, conflict); !errors.Is(err, profile.ErrDraftConflict) || !bytes.Equal(got, conflict) || !m.State().Tun {
+				t.Fatal("overwrote a same-field edit", err)
+			}
+			// Further typing may move the field. Neither comments that look
+			// like the setting nor unrelated new fields belong to this undo.
+			later := func(b []byte) []byte {
+				return []byte("# enable: true\r\n" + string(b) + "log-level: info\r\n")
+			}
+			got, err := m.Undo(t.Context(), rev, later(edited))
+			if err != nil || !bytes.Equal(got, later(draft)) || !bytes.Equal(core.raw, raw) || m.State().Change.Revision != 0 {
+				t.Fatalf("undo rewrote unrelated bytes: %q (%v)", got, err)
+			}
+			assertApproved(t, m, raw)
+			if _, err := m.Switch(t.Context(), Tunnel, true, m.doc.Version, got); err != nil {
+				t.Fatal("undo left a false draft conflict", err)
+			}
+		})
+	}
+}
 
 func TestLocalActionsLeaveReplacedProxyAlone(t *testing.T) {
 	for _, owner := range []string{"access", "other-target"} {

@@ -392,6 +392,54 @@ type undo struct {
 	old                                *profile.Document
 	version, group, selected, previous string
 	proxy, wasProxy                    bool
+	tunBefore, tunAfter                []byte
+}
+
+func sharedPrefix(a, b []byte) int {
+	i := 0
+	for i < len(a) && i < len(b) && a[i] == b[i] {
+		i++
+	}
+	return i
+}
+
+// MergeTun makes one contiguous edit. Remember just that edit, including
+// any inserted mapping or original spelling, never the entire user draft.
+func (u *undo) rememberTun(before, after []byte) {
+	for len(before) > 0 && len(after) > 0 && before[len(before)-1] == after[len(after)-1] {
+		before, after = before[:len(before)-1], after[:len(after)-1]
+	}
+	start := sharedPrefix(before, after)
+	u.tunBefore, u.tunAfter = bytes.Clone(before[start:]), bytes.Clone(after[start:])
+}
+
+func (u *undo) restoreDraft(live, draft []byte) ([]byte, error) {
+	_, toggled, err := profile.MergeTun(live, draft, u.old.Tun)
+	if err != nil || draft == nil {
+		return toggled, err
+	}
+	// Use the validated scalar's current position, even if later edits
+	// moved it. A matching string in a comment cannot be an undo target.
+	pos, n := sharedPrefix(draft, toggled), len(u.tunAfter)
+	if n == 0 || pos >= len(draft) {
+		return nil, profile.ErrDraftConflict
+	}
+	start := max(0, pos-n+1)
+	window := draft[start:min(len(draft), pos+n)]
+	at := bytes.Index(window, u.tunAfter)
+	if at < 0 || at != bytes.LastIndex(window, u.tunAfter) {
+		return nil, profile.ErrDraftConflict
+	}
+	at += start
+	restored := slices.Replace(bytes.Clone(draft), at, at+n, u.tunBefore...)
+	if !bytes.Equal(restored, toggled) {
+		// Removing generated YAML must leave a valid draft compatible with
+		// the original field, including inherited settings and aliases.
+		if _, _, err := profile.MergeTun(u.old.Raw, restored, !u.old.Tun); err != nil {
+			return nil, err
+		}
+	}
+	return restored, nil
 }
 
 func setting(proxy, tun bool) string {
@@ -485,6 +533,13 @@ func (m *Manager) Switch(ctx context.Context, mode Mode, enabled bool, base stri
 	}
 	m.revision++
 	m.undo = &undo{Change: Change{Title: "接管方式", Path: path, Before: setting(wasProxy, wasTun), After: setting(nextProxy, nextTun), Revision: m.revision}, old: before, version: m.doc.Version, proxy: nextProxy, wasProxy: wasProxy}
+	if nextTun != wasTun {
+		if draft != nil {
+			m.undo.rememberTun(draft, merged)
+		} else {
+			m.undo.rememberTun(before.Raw, m.doc.Raw)
+		}
+	}
 	m.remember()
 	return merged, nil
 }
@@ -525,7 +580,7 @@ func (m *Manager) Undo(ctx context.Context, revision uint64, draft []byte) ([]by
 		m.undo = nil
 		m.sample(ctx)
 	} else if u.old.Tun != m.doc.Tun {
-		_, merged, err := profile.MergeTun(m.doc.Raw, draft, u.old.Tun)
+		merged, err := u.restoreDraft(m.doc.Raw, draft)
 		if err != nil {
 			return draft, err
 		}
