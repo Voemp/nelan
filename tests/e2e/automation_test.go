@@ -892,10 +892,6 @@ func TestE2ECancelAutoLoginLiveWindow(t *testing.T) {
 }
 
 func TestE2ECleanQuitExitsWithoutCrashOrHang(t *testing.T) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		t.Skip("real window quit E2E runs on desktop platforms")
-	}
-
 	tmpDir := t.TempDir()
 	binPath := desktopBinary(t)
 
@@ -963,11 +959,14 @@ func TestE2ECleanQuitExitsWithoutCrashOrHang(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	// Start a second instance with --wait-pid <parentPID> before confirming quit,
-	// mirroring the UAC relaunch handoff so it waits for process 1 to exit and
-	// release the single-instance lock before opening its own window.
+	// Windows hands off to a second process before confirming quit. Other
+	// desktops have no UAC handoff and acquire the lock after a clean exit.
 	sockPath2 := filepath.Join(sockDir, "b.sock")
-	cmd2 := exec.Command(binPath, "--wait-pid", strconv.Itoa(cmd.Process.Pid))
+	var args []string
+	if runtime.GOOS == "windows" {
+		args = []string{"--wait-pid", strconv.Itoa(cmd.Process.Pid)}
+	}
+	cmd2 := exec.Command(binPath, args...)
 	cmd2.Env = append(os.Environ(),
 		"NELAN_CONFIG_DIR="+cfgDir,
 		"NELAN_DISABLE_AUTO_UPDATE=1",
@@ -976,16 +975,17 @@ func TestE2ECleanQuitExitsWithoutCrashOrHang(t *testing.T) {
 	var outBuf2 bytes.Buffer
 	cmd2.Stdout = &outBuf2
 	cmd2.Stderr = &outBuf2
-	if err := cmd2.Start(); err != nil {
-		t.Fatalf("start second e2e binary: %v", err)
-	}
 	procDone2 := make(chan error, 1)
-	go func() { procDone2 <- cmd2.Wait() }()
-	defer func() {
-		if cmd2.Process != nil {
-			_ = cmd2.Process.Kill()
+	startSecond := func() {
+		if err := cmd2.Start(); err != nil {
+			t.Fatalf("start second e2e binary: %v", err)
 		}
-	}()
+		go func() { procDone2 <- cmd2.Wait(); close(procDone2) }()
+		t.Cleanup(func() { _ = cmd2.Process.Kill(); <-procDone2 })
+	}
+	if runtime.GOOS == "windows" {
+		startSecond()
+	}
 
 	client.pressKey(t, winID, "btn-quit-confirm")
 
@@ -1003,6 +1003,9 @@ func TestE2ECleanQuitExitsWithoutCrashOrHang(t *testing.T) {
 		t.Fatalf("clean quit produced non-empty crash.log (%d bytes):\n%s", len(data), string(data[:min(len(data), 1200)]))
 	}
 
+	if runtime.GOOS != "windows" {
+		startSecond()
+	}
 	client2 := dialAutomationSocket(t, sockPath2, procDone2)
 	defer client2.Close()
 	deadline = time.Now().Add(10 * time.Second)

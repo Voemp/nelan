@@ -14,9 +14,6 @@ import (
 )
 
 func TestStartupVisibility(t *testing.T) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		t.Skip("requires a desktop tray")
-	}
 	bin := desktopBinary(t)
 	for _, tc := range []struct {
 		name                   string
@@ -27,6 +24,9 @@ func TestStartupVisibility(t *testing.T) {
 		{"silent login", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.login && tc.silent && runtime.GOOS == "linux" && os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+				t.Skip("silent login needs a desktop session bus for the tray")
+			}
 			dir := t.TempDir()
 			if err := store.Save(filepath.Join(dir, "config.json"), store.Config{Version: 1, SilentStartup: tc.silent}); err != nil {
 				t.Fatal(err)
