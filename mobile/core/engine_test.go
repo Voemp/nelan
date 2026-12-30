@@ -208,6 +208,43 @@ func TestRealMihomoSelectionAndTracker(t *testing.T) {
 	mustEcho(t, socksDial(t, port, target))
 }
 
+func TestSelectionBoundToLiveChoices(t *testing.T) {
+	raw := loopYAML(freePort(t))
+	home := startLoopback(t, raw)
+	snapshot := func() Response { return control(t, Request{Op: "snapshot"}) }
+	before := snapshot()
+	if before.SelectionID == "" || snapshot().SelectionID != before.SelectionID {
+		t.Fatal("selection ID missing or changed on read")
+	}
+	choose := Request{Op: "select", Group: "Choice", Node: "REJECT", Base: before.Revision, SelectionID: before.SelectionID}
+	first := control(t, choose)
+	if first.SelectionID == before.SelectionID || first.Groups[1].Now != "REJECT" {
+		t.Fatal("selection was not confirmed")
+	}
+	undo := choose
+	undo.Node, undo.SelectionID = "DIRECT", first.SelectionID
+	restored := control(t, undo)
+	assertStale := func(current Response) {
+		t.Helper()
+		got := Call(choose)
+		if got.OK || !got.Running || got.SelectionID != current.SelectionID || got.Revision != before.Revision || got.Groups[1].Now != "DIRECT" {
+			t.Fatal("accepted a stale selection or mutated state on rejection")
+		}
+	}
+	assertStale(restored)
+	choose.SelectionID = restored.SelectionID
+	other := raw + "# changed\n"
+	next := control(t, Request{Op: "reload", Base: before.Revision, YAML: other, Revision: digest(other)})
+	back := control(t, Request{Op: "reload", Base: next.Revision, YAML: raw, Revision: before.Revision})
+	assertStale(back)
+	choose.SelectionID = back.SelectionID
+	control(t, Request{Op: "stop"})
+	restarted := control(t, Request{Op: "recover", Mode: "loopback", YAML: raw, Home: home, Revision: before.Revision})
+	assertStale(restarted)
+	choose.SelectionID = restarted.SelectionID
+	control(t, choose)
+}
+
 func TestReviewMismatchAndFailedReloadKeepApprovedRevision(t *testing.T) {
 	target, port := echoServer(t), freePort(t)
 	source := loopYAML(port)

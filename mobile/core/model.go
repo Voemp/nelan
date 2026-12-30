@@ -11,15 +11,16 @@ const (
 )
 
 type Request struct {
-	Op       string `json:"op"`
-	YAML     string `json:"yaml"`
-	Revision string `json:"revision"`
-	Base     string `json:"base"`
-	Home     string `json:"home"`
-	Mode     string `json:"mode"`
-	FD       int    `json:"fd"`
-	Group    string `json:"group"`
-	Node     string `json:"node"`
+	Op          string `json:"op"`
+	YAML        string `json:"yaml"`
+	Revision    string `json:"revision"`
+	Base        string `json:"base"`
+	Home        string `json:"home"`
+	Mode        string `json:"mode"`
+	FD          int    `json:"fd"`
+	Group       string `json:"group"`
+	Node        string `json:"node"`
+	SelectionID string `json:"selectionID,omitempty"`
 }
 
 type Response struct {
@@ -28,6 +29,7 @@ type Response struct {
 	Running        bool         `json:"running"`
 	Version        string       `json:"version"`
 	Revision       string       `json:"revision"`
+	SelectionID    string       `json:"selectionID,omitempty"`
 	Mode           string       `json:"mode,omitempty"`
 	MixedPort      int          `json:"mixedPort"`
 	Groups         []Group      `json:"groups"`

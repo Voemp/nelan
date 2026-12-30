@@ -30,12 +30,12 @@
 | `review` | `yaml` | 静态审阅，返回原文字节的 SHA-256 十六进制 `revision`、有序组和规则。不会拨号、绑定端口、申请 VPN 或替换当前配置。返回的是候选视图，查询运行状态请用 `snapshot` |
 | `start` | `mode, home, yaml, revision`，Android 另传 `fd` | 检查已确认版本和平台资源，完成上游编译后启用。单进程最多一个会话 |
 | `reload` | `base, yaml, revision` | `base` 必须匹配当前版本。保持平台接口，切换版本，手动选择按新配置初始化。相同版本不重载 |
-| `select` | `group, node`，建议同时传 `base` | 仅切换 YAML 声明的手动组，新连接使用新选择，已建立的连接保留原链路。不会重写 YAML |
+| `select` | `group, node`，界面同时传 `base, selectionID` | 仅切换 YAML 声明的手动组，新连接使用新选择，已建立的连接保留原链路。不会重写 YAML |
 | `snapshot` | 无 | 返回当前会话统计。Android 数据通道意外关闭后返回错误和 `running=false` |
 | `stop` | 无 | 幂等停止，关闭内核持有的描述符副本、监听、流和活动拨号，唤醒阻塞读操作 |
 | `recover` | 同 `start` | 宿主重新提供最近确认的可用原文、版本和有效系统授权资源。不会复用旧 fd 或恢复未经确认的草稿 |
 
-应先检查 `ok`，失败时读取 `error` 和 `running`。例如审阅后的选择操作可发送 `{"op":"select","group":"出口","node":"备用","base":"当前版本摘要"}`。完整字段定义见 [model.go](model.go)。
+应先检查 `ok`，失败时读取 `error` 和 `running`。例如手动选择可发送 `{"op":"select","group":"出口","node":"备用","base":"当前版本摘要","selectionID":"当前选择标识"}`。从同一份运行快照读取 `revision` 和 `selectionID`。每次启动、切换手动组或换用另一份配置时，内核更新选择标识。即使 YAML 和选中项恢复原样，旧操作也不能再次执行。撤销应当使用刚才切换成功时返回的新标识，过期后由用户重新选择。完整字段定义见 [model.go](model.go)。
 
 ### 唯一 YAML 与恢复
 

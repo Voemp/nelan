@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/rand"
 	"errors"
 	"io"
 	"os"
@@ -35,13 +36,16 @@ func SetProtect(fn func(int) bool) {
 }
 
 type session struct {
-	mode    string
-	config  *configuration
-	mixed   *mixedListener
-	packets *packetLink
-	gate    *ingress
-	guard   *socketGuard
-	blocked atomic.Uint64
+	mode string
+	// A YAML digest alone cannot identify a live choice. A restart, an
+	// intervening edit or two opposite selections can restore the digest.
+	selectionID string
+	config      *configuration
+	mixed       *mixedListener
+	packets     *packetLink
+	gate        *ingress
+	guard       *socketGuard
+	blocked     atomic.Uint64
 }
 
 // Call serializes control operations for the one process-wide instance.
@@ -83,12 +87,19 @@ func Call(req Request) Response {
 			err = errRevision
 			break
 		}
+		if req.SelectionID != "" && req.SelectionID != s.selectionID {
+			err = errors.New("代理选择已变化，请刷新后重新选择")
+			break
+		}
 		choice := s.config.choices[req.Group]
 		if choice == nil {
 			err = errors.New("仅可切换已配置的手动策略组")
 			break
 		}
 		err = choice.choose(req.Node)
+		if err == nil {
+			s.selectionID = rand.Text()
+		}
 	case "stop":
 		if s := service.active; s != nil {
 			s.stop()
@@ -104,6 +115,7 @@ func Call(req Request) Response {
 	if s := service.active; s != nil && req.Op != "review" {
 		out = s.config.snapshot()
 		out.Mode = s.mode
+		out.SelectionID = s.selectionID
 		out.BlockedSockets = s.blocked.Load()
 	}
 	if err != nil {
@@ -175,7 +187,7 @@ func start(req Request) (*session, error) {
 		mixed.close()
 		return nil, err
 	}
-	s := &session{mode: req.Mode, config: cfg, mixed: mixed}
+	s := &session{mode: req.Mode, selectionID: rand.Text(), config: cfg, mixed: mixed}
 	if req.Mode != "loopback" {
 		var device io.ReadWriteCloser
 		if req.Mode == "android" {
@@ -286,6 +298,7 @@ func (s *session) reload(req Request) error {
 	}
 	s.config.close()
 	s.mixed, s.config = next, cfg
+	s.selectionID = rand.Text()
 	s.resume()
 	s.config.startChecks()
 	return nil
