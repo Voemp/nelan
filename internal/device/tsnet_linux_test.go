@@ -152,23 +152,7 @@ func tsnetExitFixture(t *testing.T, bin string) {
 	a := newIsolatedNode(t, url, "exit-a", opts)
 	bdir := t.TempDir()
 	b := newIsolatedNode(t, url, "terminal-b", Options{Dir: bdir})
-	var aid, bid string
-	for {
-		_ = a.Check(ctx)
-		_ = b.Check(ctx)
-		left, right := a.Snapshot(), b.Snapshot()
-		aid, bid = left.Self.ID, right.Self.ID
-		pa, oka := right.Peer(aid)
-		pb, okb := left.Peer(bid)
-		if left.Self.Online && right.Self.Online && aid != "" && bid != "" && aid != bid && oka && okb && pa.Online && pb.Online {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("nodes not ready: self=%v/%v peers=%d/%d", left.Self.Online, right.Self.Online, len(left.Peers), len(right.Peers))
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
+	aid, bid := awaitPeers(t, ctx, a, b)
 	t.Log("both tsnet peers online with distinct identities")
 	settings := new(exitSettings)
 	terminal, _ := exitManager(t, bdir, bin, app.NewProxyMode(settings, nil))
@@ -224,4 +208,132 @@ func tsnetExitFixture(t *testing.T, bin string) {
 	if terminal.State().Terminal || settings.releases != 1 {
 		t.Fatal("terminal takeover not released")
 	}
+}
+
+func awaitPeers(t *testing.T, ctx context.Context, a, b *Service) (string, string) {
+	t.Helper()
+	for {
+		_ = a.Check(ctx)
+		_ = b.Check(ctx)
+		left, right := a.Snapshot(), b.Snapshot()
+		aid, bid := left.Self.ID, right.Self.ID
+		pa, oka := right.Peer(aid)
+		pb, okb := left.Peer(bid)
+		if left.Self.Online && right.Self.Online && aid != "" && bid != "" && aid != bid && oka && okb && pa.Online && pb.Online {
+			return aid, bid
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("nodes not ready: self=%v/%v peers=%d/%d", left.Self.Online, right.Self.Online, len(left.Peers), len(right.Peers))
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func TestIsolatedTSNetRenewal(t *testing.T) {
+	testutil.IsolatedNetwork(t, func(t *testing.T, _ string) {
+		ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
+		defer cancel()
+		ctrl := isolatedControl(t, false)
+		url := ctrl.HTTPTestServer.URL
+		echo := newEcho(t)
+		opts := echo.Options
+		opts.Dir = t.TempDir()
+		opts.Config = func(context.Context) ([]byte, error) { return []byte("mode: rule\nrules: []\n"), nil }
+		opts.Diagnostics = func(context.Context) ([]byte, error) { return []byte("redacted"), nil }
+		a := newIsolatedNode(t, url, "host", opts)
+		notices := make(chan Notification, 8)
+		b := newIsolatedNode(t, url, "peer", Options{Dir: t.TempDir(), Notify: func(n Notification) { notices <- n }})
+		aid, bid := awaitPeers(t, ctx, a, b)
+		must(t, a.SetPermissions(bid, Permissions{Config: true}))
+		cfg, err := b.DownloadConfig(ctx, aid)
+		must(t, err)
+		if string(cfg) != "mode: rule\nrules: []\n" {
+			t.Fatal("download changed bytes")
+		}
+		if _, err := b.Diagnostics(ctx, aid); !errors.Is(err, ErrDenied) {
+			t.Fatal("config grant exposed diagnostics", err)
+		}
+		grant := Permissions{Exit: true, Diagnostics: true}
+		must(t, a.SetPermissions(bid, grant))
+		if _, err := b.DownloadConfig(ctx, aid); !errors.Is(err, ErrDenied) {
+			t.Fatal("diagnostics grant exposed config", err)
+		}
+		data, err := b.Diagnostics(ctx, aid)
+		must(t, err)
+		if string(data) != "redacted" {
+			t.Fatal("diagnostics changed")
+		}
+		must(t, a.SetSharing(true))
+		must(t, b.UseRemote(ctx, aid, acceptSwitch))
+		public, err := b.DialContext(ctx, "tcp", "public.test:443")
+		must(t, err)
+		defer public.Close()
+		transferred(t, public)
+		if _, err := b.DialContext(ctx, "tcp", "protected.test:443"); !errors.Is(err, ErrProtected) {
+			t.Fatal("ungranted resource", err)
+		}
+		must(t, a.SetPermissions(bid, Permissions{Exit: true, Diagnostics: true, Secure: true}))
+		private, err := b.DialContext(ctx, "tcp", "protected.test:443")
+		must(t, err)
+		defer private.Close()
+		transferred(t, private)
+		must(t, a.SetPermissions(bid, grant))
+		expectClosed(t, private)
+		transferred(t, public)
+		echo.expect(t, []string{"public.test:443"}, []string{"protected.test:443"})
+		t.Log("config, diagnosis and protected resource grants isolated over tsnet")
+
+		must(t, b.SetEnabled(false))
+		expectClosed(t, public)
+		if st := b.Snapshot(); st.Mode != Remote || !st.Blocked || !st.CanReconnect || st.Self.ID != "" {
+			t.Fatal("terminal failed to hold capture")
+		}
+		var outage Notification
+		select {
+		case outage = <-notices:
+			if outage.ExitSelection != b.Snapshot().Selection() {
+				t.Fatal("wrong outage")
+			}
+		case <-ctx.Done():
+			t.Fatal("no notification")
+		}
+		// Wait for the service's own checks, without calling Check on B.
+		events, stop := b.Subscribe()
+		defer stop()
+		must(t, b.SetEnabled(true))
+		timer := time.NewTimer(18 * time.Second)
+		defer timer.Stop()
+		for b.Snapshot().Blocked {
+			select {
+			case <-events:
+			case <-timer.C:
+				t.Fatal("terminal did not recover automatically")
+			}
+		}
+		if st := b.Snapshot(); st.Self.ID != bid || st.Exit.ID != aid || !st.Recovered || st.Mode != Remote || st.Exit.Permissions != grant || !st.Exit.Ready {
+			t.Fatal("reconnect did not revalidate the approved exit")
+		}
+		if err := b.ConfirmDirectFor(ctx, outage.ExitSelection, acceptSwitch); !errors.Is(err, ErrExitChanged) {
+			t.Fatal("obsolete notification changed capture", err)
+		}
+		fresh, err := b.DialContext(ctx, "tcp", "public.test:443")
+		must(t, err)
+		defer fresh.Close()
+		transferred(t, fresh)
+		select {
+		case <-notices:
+			t.Fatal("repeated notification")
+		default:
+		}
+		must(t, b.ConfirmDirectFor(ctx, b.Snapshot().Selection(), acceptSwitch))
+		must(t, a.SetEnabled(false))
+		must(t, a.SetEnabled(true))
+		afterA, afterB := awaitPeers(t, ctx, a, b)
+		p, ok := a.Snapshot().Peer(bid)
+		if afterA != aid || afterB != bid || !ok || p.Permissions != grant || a.Snapshot().Sharing || b.Snapshot().Mode != Direct {
+			t.Fatal("reconnect changed sharing, grants or explicit local choice")
+		}
+		t.Log("both identities resumed without stale confirmation or automatic sharing")
+	})
 }
