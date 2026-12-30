@@ -36,6 +36,9 @@ func TestDeviceNotificationClickAndActions(t *testing.T) {
 	d := deviceNotifications{
 		showWindow: func() { windows++ },
 		open: func(req devices.NotificationRequest) bool {
+			if windows != len(requests)+1 {
+				t.Error("notification opened before the window was shown")
+			}
 			requests = append(requests, req)
 			return true
 		},
@@ -120,8 +123,10 @@ func TestDeviceNotificationStaleTapsAndDeliveryFailure(t *testing.T) {
 	if err := d.show(ctx, outage(5)); err != nil {
 		t.Fatal(err)
 	}
+	// Cancel can withdraw the banner before the platform reports the tap.
+	lastID := apptest.Notifications()[0].ID
 	cancel()
-	apptest.ClickNotificationAction(apptest.Notifications()[0].ID, "direct")
+	apptest.ClickNotificationAction(lastID, "direct")
 	if windows != 1 || request.Action != devices.CheckStatus {
 		t.Fatal("callback outlived the desktop")
 	}
