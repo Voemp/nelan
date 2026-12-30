@@ -224,6 +224,25 @@ func TestPhoneNoSilentScopeChangesOrOfflineApproval(t *testing.T) {
 	}
 }
 
+func TestOfflineReviewRequiresExplicitNonemptyDNSBeforePermission(t *testing.T) {
+	m, f, _ := phone(t, "ios")
+	f.unavailable = true
+	for _, upstreams := range []string{"null", "[]", "{}", "192.0.2.53", "[null]", "[' ']", "[false]", "[{}]", "[192.0.2.53, '']"} {
+		p := review(t, m, "dns: {enable: true, nameserver: "+upstreams+"}\n")
+		if !p.LocalOnly || mobileDNS(p.Next) {
+			t.Fatalf("considered malformed nameservers usable: %s", upstreams)
+		}
+		err := m.commit(t.Context(), p, connect, scope{Mode: "packet"})
+		if !errors.Is(err, errDNS) || f.count("start") != 0 || m.snapshot().Index.Pending != nil {
+			t.Fatalf("started authorization: %v", err)
+		}
+	}
+	p := review(t, m, "defaults: &upstream {nameserver: [192.0.2.53, 'rcode://refused']}\ndns: {<<: *upstream, enable: true}\n")
+	if !mobileDNS(p.Next) {
+		t.Fatal("ignored explicit inherited nameservers")
+	}
+}
+
 func TestPendingServiceChangeRecoveredWithoutReplay(t *testing.T) {
 	ctx := t.Context()
 	m, f, keys := phone(t, "android")

@@ -233,10 +233,8 @@ func (r *reviewed) systemTUNOnly() bool {
 
 func (r *reviewed) checkDNS() error {
 	c := r.raw.DNS
-	if c.Enable {
-		if _, explicit := r.doc.Locate("dns.nameserver"); !explicit || len(c.NameServer) == 0 {
-			return errDNS
-		}
+	if c.Enable && (!r.doc.HasNameservers() || len(c.NameServer) == 0) {
+		return errDNS
 	}
 	if len(c.Fallback) != 0 || c.RespectRules || c.NameServerPolicy != nil || c.ProxyServerNameserverPolicy != nil || c.FakeIPFilterMode == C.FilterRule ||
 		c.CacheMaxSize < 0 || c.CacheMaxSize > 8192 || c.FakeIPRange6 != "" {

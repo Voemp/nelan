@@ -80,6 +80,8 @@ func TestReviewGuardsBeforeMihomo(t *testing.T) {
 		"dns: {enable: true}", "dns: {listen: 127.0.0.1:53}", "dns: {enable: true, nameserver: [198.18.0.2]}",
 		"dns: {enable: true, nameserver: [system://]}", "dns: {fallback: [127.0.0.1]}",
 		"dns: {enable: true, nameserver: [system]}", "dns: {respect-rules: true}",
+		"dns: {enable: true, nameserver: [false]}", "dns: {enable: true, nameserver: [null]}",
+		"dns: {enable: true, nameserver: [192.0.2.53, ' ']}",
 		"hosts: {a.test: 198.18.0.2}", "rules: ['DOMAIN,https://example.test/fixture-only,DIRECT']",
 		"dns: {fake-ip-filter: ['geosite:cn']}", "dns: {nameserver-policy: {'geosite:cn': 127.0.0.1}}",
 		"rules: ['GEOIP,CN,DIRECT']", "rules: ['GEOSITE,CN,DIRECT']", "rules: ['AND,((GEOIP,CN),(NETWORK,TCP)),DIRECT']",

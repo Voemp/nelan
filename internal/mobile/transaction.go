@@ -248,9 +248,5 @@ func (m *session) reconcile(ctx context.Context, p *candidate, cause error) erro
 }
 
 func mobileDNS(d *profile.Document) bool {
-	if d == nil || d.PublicSetting("dns.enable") != "true" {
-		return false
-	}
-	_, ok := d.Locate("dns.nameserver")
-	return ok
+	return d != nil && d.PublicSetting("dns.enable") == "true" && d.HasNameservers()
 }

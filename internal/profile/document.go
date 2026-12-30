@@ -83,6 +83,22 @@ func (d *Document) Locate(path string) (Location, bool) {
 	return f.Location, ok
 }
 
+// HasNameservers checks the explicit list after expanding aliases and merge
+// keys. Keep the actual resolver strings private. Protocol and endpoint
+// validation remain the responsibility of the core.
+func (d *Document) HasNameservers() bool {
+	n := d.node("dns.nameserver")
+	if n == nil || n.Kind != yaml.SequenceNode || len(n.Content) == 0 {
+		return false
+	}
+	for _, entry := range n.Content {
+		if entry.Kind != yaml.ScalarNode || entry.Tag != "!!str" || strings.TrimSpace(entry.Value) == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // PublicSetting is intentionally limited to scalar network options with
 // finite domains. Arbitrary YAML keys and values must not reach diagnostics.
 func (d *Document) PublicSetting(path string) string {
