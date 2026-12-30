@@ -202,7 +202,11 @@ func (m *Manager) applyLocked(ctx context.Context, p *profile.Preview, proxy boo
 	})
 	if err != nil {
 		if errors.Is(err, profile.ErrRestore) {
-			m.problem = "未能完整还原。请检查当前网络状态与配置历史。"
+			// A rollback may have restored the file but failed on the OS
+			// side. The pending recovery has a separate, retryable warning.
+			if m.recoveryProblem() == nil || m.checkDisk() != nil {
+				m.problem = "未能完整还原。请检查当前网络状态与配置历史。"
+			}
 		}
 		if errors.Is(err, profile.ErrStale) {
 			m.external = true

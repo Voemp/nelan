@@ -32,6 +32,12 @@ func (m *Manager) Takeover(ctx context.Context, remote bool, dial network.Dial) 
 	if !remote {
 		return m.releaseTerminal(ctx)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := m.recoveryProblem(); err != nil {
+		return err
+	}
 	if m.terminalRecovery != 0 {
 		return errTerminalRecovery
 	}
@@ -65,7 +71,7 @@ func (m *Manager) Takeover(ctx context.Context, remote bool, dial network.Dial) 
 	var old string
 	if m.proxy.Active() {
 		old = m.ownedTarget()
-		if err := m.proxy.ReleaseTarget(ctx, old); err != nil {
+		if err := m.trackProxy(old, m.proxy.ReleaseTarget(ctx, old)); err != nil {
 			_ = entry.Close()
 			return err
 		}
@@ -84,7 +90,7 @@ func (m *Manager) Takeover(ctx context.Context, remote bool, dial network.Dial) 
 		if old != "" && !m.proxy.Active() {
 			recoverCtx, cancel := recoveryContext(ctx)
 			defer cancel()
-			err = errors.Join(err, m.proxy.PointAt(recoverCtx, old))
+			err = errors.Join(err, m.trackProxy(old, m.proxy.PointAt(recoverCtx, old)))
 		}
 		return err
 	}

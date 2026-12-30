@@ -28,9 +28,10 @@ var (
 	ErrNoConfig    = errors.New("请先导入配置或选择设备出口")
 	ErrUndo        = errors.New("连接状态或配置已变化，无法撤销此操作")
 
-	errProxyRecovery = errors.New("系统代理设置未能完整恢复，请重试关闭系统代理或停止内核")
-	errTunRecovery   = errors.New("TUN 路由仍待恢复，请重试停止内核")
-	errStopRequired  = errors.New("上次操作未能完整恢复，请先停止内核再重试")
+	errProxyRecovery  = errors.New("系统代理未能完整恢复，请在首页重试恢复")
+	errTunRecovery    = errors.New("TUN 路由仍待恢复，请在首页重试恢复")
+	errStopRequired   = errors.New("本机内核未能完整还原，请在首页重试恢复")
+	errNetworkChanged = errors.New("本机网络状态已变化，请重新检查首页")
 )
 
 type Engine interface {
@@ -89,6 +90,9 @@ type State struct {
 	// Nonzero only when a failed takeover left a deny-only entry. A release
 	// confirmation is valid for this particular attempt, even across polls.
 	TerminalRecovery uint64
+	// Identifies one outstanding local cleanup. A new incident needs a new
+	// confirmation, even if its error and mixed port are the same.
+	NetworkRecovery uint64
 }
 
 type Manager struct {
@@ -109,6 +113,7 @@ type Manager struct {
 	terminal         string
 	entry            *network.HTTPProxy
 	terminalRecovery uint64
+	networkRecovery  uint64
 	history          traffic.History
 	proxies          map[string]mihomo.Proxy
 	selections       []Selection
@@ -189,10 +194,18 @@ func (m *Manager) publish() {
 		m.proxyRecovery = ""
 	}
 	if recovery := m.recoveryProblem(); recovery != nil {
+		if m.networkRecovery == 0 {
+			m.revision++
+			m.networkRecovery = m.revision
+		}
+		s.NetworkRecovery = m.networkRecovery
+		m.undo = nil
 		if s.Problem != "" {
 			s.Problem += "\n"
 		}
 		s.Problem += recovery.Error()
+	} else {
+		m.networkRecovery = 0
 	}
 	if m.undo != nil {
 		s.Change = m.undo.Change
@@ -210,6 +223,9 @@ func (m *Manager) Start(ctx context.Context, automatic bool) (err error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if !automatic && m.networkRecovery != 0 {
+		return m.recoveryProblem()
 	}
 	if (m.live != nil || m.haltPending) && m.core.Status().Running {
 		return m.recoveryProblem()
@@ -303,6 +319,39 @@ func (m *Manager) Stop(ctx context.Context) error {
 	}
 	if m.service != nil {
 		return m.service.SetCorePaused(true)
+	}
+	return nil
+}
+
+// RetryNetworkRecovery finishes the failed steps without starting a process,
+// loading a file or changing startup preferences. Keep a healthy, approved
+// core running when only the OS proxy or an old route journal needs cleanup.
+func (m *Manager) RetryNetworkRecovery(ctx context.Context, recovery uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return net.ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if recovery == 0 || recovery != m.networkRecovery || m.terminal != "" || m.recoveryProblem() == nil {
+		return errNetworkChanged
+	}
+	defer m.publish()
+	if target := m.proxyRecovery; target != "" {
+		if m.proxy == nil || m.proxy.Target() != target {
+			return errNetworkChanged
+		}
+		if err := m.trackProxy(target, m.proxy.ReleaseTarget(ctx, target)); err != nil {
+			return err
+		}
+	}
+	if m.haltPending || m.live != nil && (m.live.Version != Version(m.doc) || !m.core.Status().Running) {
+		return m.stopLocked(ctx)
+	}
+	if m.journal && (m.live == nil || !m.live.Tun) {
+		return m.disarm(ctx)
 	}
 	return nil
 }
@@ -402,7 +451,6 @@ func (m *Manager) Poll(ctx context.Context) error {
 func (m *Manager) handleExit(ctx context.Context) error {
 	m.problem = mihomo.ErrExited.Error()
 	if err := m.stopLocked(ctx); err != nil {
-		m.problem += "，请检查网络设置恢复记录。"
 		return errors.Join(mihomo.ErrExited, err)
 	}
 	return mihomo.ErrExited

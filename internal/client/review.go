@@ -136,6 +136,9 @@ func (m *Manager) review(s *State, source string, file *profile.Preview, externa
 		return nil, err
 	}
 	r := &Review{Source: source, Before: s.Document, Next: d, File: file, Diff: file, External: external}
+	if s.NetworkRecovery != 0 {
+		r.Blockers = append(r.Blockers, "请先在首页完成网络恢复，再重新预览")
+	}
 	if _, err := plan(d); err != nil {
 		r.Blockers = append(r.Blockers, err.Error())
 	}
