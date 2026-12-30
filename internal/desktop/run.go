@@ -255,25 +255,14 @@ func runMain() bool {
 		}
 		applyTheme(service.Appearance().Theme)
 		resources, _ := mygo.App.Path(mygo.PathResources)
+		notices := deviceNotifications{showWindow: showMainWindow, open: ctrl.ShowDeviceNotification}
 		run := runtimeOptions{dir: appDir, binary: helperExecutable(resources, "mihomo", mygo.App.IsPackaged()),
 			secrets: secrets, service: service, modes: options, guard: newGuard(appDir),
 			notify: func(ev device.Notification) {
 				if isolatedDesktop || !mygo.NotificationsSupported() {
 					return
 				}
-				handle := func() { showMainWindow(); ctrl.ShowDevices() }
-				n := mygo.NewNotification(mygo.NotificationOptions{
-					ID: "nelan-remote-offline", Title: ev.Title, Body: ev.Body, Image: assets.WindowIconPNG,
-					Actions: []mygo.NotificationAction{
-						{ID: "check", Title: ev.Actions[0], Foreground: true},
-						{ID: "direct", Title: ev.Actions[1], Foreground: true},
-					},
-				})
-				n.OnClick(handle)
-				// Both actions open the handling panel. Direct access always
-				// requires a second confirmation in the current device state.
-				n.OnAction(func(string) { handle() })
-				if err := n.Show(); err != nil {
+				if err := notices.show(trayCtx, ev); err != nil && trayCtx.Err() == nil {
 					service.Log(app.LogWarn, "设备状态通知发送失败，请在设备页查看")
 				}
 			},
