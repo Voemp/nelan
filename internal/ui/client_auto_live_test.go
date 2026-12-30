@@ -212,6 +212,14 @@ func (w *autoLiveWorkspace) checkSelection(want string) {
 		!slices.Equal(g.All, []string{"Slow", "REJECT", "Fast"}) || !w.Checked("Work · "+want) {
 		t.Fatalf("want %s, core %+v, manager %+v, UI %q", want, g, s.Proxies["Work"], w.Texts())
 	}
+	var prev ui.Rect
+	for i, name := range g.All {
+		card, ok := w.Find("Work · " + name)
+		if !ok || i > 0 && (card.Y < prev.Y || card.Y == prev.Y && card.X <= prev.X) {
+			t.Fatalf("member %s out of file order: previous=%+v current=%+v", name, prev, card)
+		}
+		prev = card
+	}
 	disk, err := os.ReadFile(filepath.Join(w.Manager.Dir(), "config.yaml"))
 	if err != nil || !bytes.Equal(disk, w.raw) || !bytes.Equal(client.Raw(s.Document), w.raw) {
 		t.Fatalf("approved YAML changed with %s selected: %v", want, err)
@@ -262,12 +270,29 @@ func TestClientAutoLiveSelectionAndUndo(t *testing.T) {
 	w.press("确认并自动选择")
 	w.awaitLive("自动选择结果", func() bool { return w.has("关闭") && !w.has("停止自动选择") })
 	w.checkProbes(3)
+	var chosen, other float64
+	summaries := 0
+	for _, line := range w.Texts() {
+		switch {
+		case strings.HasPrefix(line, "本轮选择 · 得分 "):
+			fmt.Sscanf(line, "本轮选择 · 得分 %f", &chosen)
+		case strings.HasPrefix(line, "得分 "):
+			fmt.Sscanf(line, "得分 %f", &other)
+		case strings.Contains(line, "失败 0/3 · 抖动"):
+			summaries++
+		}
+	}
 	if !w.HasText("内核已确认 Slow → Fast") || !w.HasText("按失败率、时延和波动综合选择") ||
-		!w.HasText("本轮选择 · 得分") || strings.Count(strings.Join(w.Texts(), "\n"), "失败 0/3 · 抖动") != 2 ||
+		!(chosen > 0 && chosen < other) || summaries != 2 ||
 		!w.HasText(w.origin+"/…") || w.HasText("/measured") {
 		t.Fatal("missing comparison or confirmation", w.Texts())
 	}
-	change := w.Manager.State().Change
+	state := w.Manager.State()
+	if len(state.Selections) != 1 || state.Selections[0].Group != "Work" ||
+		state.Selections[0].Previous != "Slow" || state.Selections[0].Next != "Fast" {
+		t.Fatalf("actual switch not recorded: %+v", state.Selections)
+	}
+	change := state.Change
 	if change.Revision == 0 || change.Title != "Work" || change.Before != "Slow" || change.After != "Fast" ||
 		change.Path != "proxy-groups[0].proxies[2]" {
 		t.Fatalf("incorrect undo or member reference: %+v", change)
