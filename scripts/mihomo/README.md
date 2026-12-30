@@ -11,6 +11,12 @@ go run ./scripts/mihomo -os linux -arch amd64 -o build/linux/mihomo
 
 以 Go 模块方式获取 [MetaCubeX/mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36)。固定版本和源码 ZIP 的 SHA-256 位于 `main.go`。构建前重新检查压缩包，校验失败直接停止。使用独立临时目录、上游自己的 `go.mod` 与 `go.sum`、`CGO_ENABLED=0` 和 `with_gvisor` 构建。首次构建需要能下载 Go 模块。镜像若重打包导致 ZIP 摘要不同，请使用提供原始模块归档的 Go 代理。
 
+### Linux 策略路由
+
+Linux 桌面构建还会校验并解压 `sing-tun v0.4.30` 和对应的 `sagernet/netlink`。上游清理函数会遍历整个优先级区间，这会影响后加入的策略。[Linux 构建适配](linux_rules.go)在独立临时目录内修改这两份依赖的 Linux 实现，并仅在本次构建的模块中替换相同版本。不会修改 Go 缓存、用户 YAML、移动内核或其他桌面平台。
+
+客户端为子进程传入本次运行的策略协议号。TUN 逐条记录添加成功的策略，关闭时按原选择条件、动作和协议号请求删除。直接运行这个 Linux 内核且没有客户端分配的协议号时，TUN 策略添加会失败。协议号公开可见，不能仅凭协议号或优先级清理系统策略。分发和复现 Linux 内核时应一并提供本仓库的构建适配和对应的依赖源码。
+
 ## 准备 MyGo 桌面包
 
 在仓库根目录先运行 `-bundle`，再用 MyGo 构建相同的目标。不带平台参数时两条命令都使用当前平台。

@@ -226,6 +226,19 @@ func tunFixture(t *testing.T, bin string) {
 	if err := manager.Poll(ctx); !errors.Is(err, mihomo.ErrExited) || manager.State().Running || manager.State().NetworkRecovery != 0 || rules() != baseline {
 		t.Fatal("SIGTERM", err, rules())
 	}
+	if err := manager.Start(ctx, false); err != nil || !manager.State().Tun {
+		t.Fatal("restart after termination", err)
+	}
+	// Late additions in the same priority band must survive a graceful
+	// shutdown. The journal remains until that conflict is resolved.
+	namespaceIP(t, "rule", "add", "priority", "9001", "to", "203.0.113.0/24", "lookup", "main")
+	if err := manager.Stop(ctx); !errors.Is(err, tunguard.ErrPending) || rules() != conflict {
+		t.Fatal("late third-party rule was not preserved", err, rules())
+	}
+	namespaceIP(t, "rule", "del", "priority", "9001", "to", "203.0.113.0/24", "lookup", "main")
+	if err := manager.RetryNetworkRecovery(ctx, manager.State().NetworkRecovery); err != nil || rules() != baseline {
+		t.Fatal("retry after third-party conflict", err, rules())
+	}
 }
 
 func interruptTunCore(t *testing.T, bin string, core *mihomo.Engine, sig syscall.Signal) {

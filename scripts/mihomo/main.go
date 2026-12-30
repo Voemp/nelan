@@ -103,16 +103,13 @@ func (p platform) buildCore(output, licensePath string) error {
 	}
 	defer os.RemoveAll(work)
 
-	fetch := exec.Command("go", "mod", "download", "-json", module+"@"+version)
-	fetch.Dir, fetch.Env, fetch.Stderr = work, p.env(), os.Stderr
-	data, err := fetch.Output()
-	var mod struct{ Zip, Error string }
-	if json.Unmarshal(data, &mod) != nil || err != nil || mod.Zip == "" {
-		return fmt.Errorf("download %s@%s failed (%v) %s", module, version, err, mod.Error)
-	}
-	// Read the checked bytes directly, never the mutable extracted module cache.
-	if err := extract(mod.Zip, work); err != nil {
+	if err := p.download(work, work, module+"@"+version, archiveSHA256); err != nil {
 		return err
+	}
+	if p.goos == "linux" {
+		if err := p.prepareLinuxRules(work); err != nil {
+			return err
+		}
 	}
 	if licensePath != "" {
 		license, err := os.ReadFile(filepath.Join(work, "LICENSE"))
@@ -123,7 +120,7 @@ func (p platform) buildCore(output, licensePath string) error {
 			return err
 		}
 	}
-	// Use upstream's go.mod (including replaces), go.sum and release build tag.
+	// Keep the upstream dependency versions, go.sum and release build tag.
 	if err := p.compile(work, ".", out, "-tags=with_gvisor", "-ldflags=-s -w -buildid= -X "+module+"/constant.Version="+version); err != nil {
 		return err
 	}
@@ -133,7 +130,19 @@ func (p platform) buildCore(output, licensePath string) error {
 	return nil
 }
 
-func extract(path, dest string) error {
+func (p platform) download(work, dest, spec, digest string) error {
+	fetch := exec.Command("go", "mod", "download", "-json", spec)
+	fetch.Dir, fetch.Env, fetch.Stderr = work, p.env(), os.Stderr
+	data, err := fetch.Output()
+	var mod struct{ Zip, Error string }
+	if json.Unmarshal(data, &mod) != nil || err != nil || mod.Zip == "" {
+		return fmt.Errorf("download %s failed (%v) %s", spec, err, mod.Error)
+	}
+	// Read checked bytes directly, never the mutable extracted module cache.
+	return extract(mod.Zip, dest, spec, digest)
+}
+
+func extract(path, dest, spec, digest string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -144,14 +153,14 @@ func extract(path, dest string) error {
 	if err != nil {
 		return err
 	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != archiveSHA256 {
-		return fmt.Errorf("refusing unverified %s@%s source archive", module, version)
+	if fmt.Sprintf("%x", h.Sum(nil)) != digest {
+		return fmt.Errorf("refusing unverified %s source archive", spec)
 	}
 	z, err := zip.NewReader(f, size)
 	if err != nil {
 		return err
 	}
-	src, err := fs.Sub(z, module+"@"+version)
+	src, err := fs.Sub(z, spec)
 	if err != nil {
 		return err
 	}

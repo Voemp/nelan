@@ -21,11 +21,29 @@ func TestRefuseDifferentArchiveBeforeExtraction(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := t.TempDir()
-	if err := extract(input, dest); err == nil || !strings.Contains(err.Error(), "unverified") {
+	if err := extract(input, dest, module+"@"+version, archiveSHA256); err == nil || !strings.Contains(err.Error(), "unverified") {
 		t.Fatalf("expected digest mismatch, got %v", err)
 	}
 	if files, err := os.ReadDir(dest); err != nil || len(files) != 0 {
 		t.Fatalf("destination changed: %v, %v", files, err)
+	}
+}
+
+func TestLinuxRulePatchRequiresPinnedDependencies(t *testing.T) {
+	project := t.TempDir()
+	mod := []byte("module core\nrequire github.com/metacubex/sing-tun v1.0.0\n")
+	path := filepath.Join(project, "go.mod")
+	if err := os.WriteFile(path, mod, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (platform{"linux", "amd64"}).prepareLinuxRules(project); err == nil || !strings.Contains(err.Error(), "dependency mismatch") {
+		t.Fatal("accepted unknown TUN backend", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(mod, got) {
+		t.Fatal("changed unverified dependencies", err)
+	}
+	if patchTUN("package tun") != "" {
+		t.Fatal("accepted unknown cleanup implementation")
 	}
 }
 
