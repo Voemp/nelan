@@ -173,27 +173,25 @@ func TestSettingsUpdateSnoozeAndSkipButtons(t *testing.T) {
 	}
 	waitUntil(t, tt, "snooze hides update badge", func() bool {
 		st := mgr.State()
-		return st.Status == updater.StatusUpToDate && !tt.HasText("发现新版本 v9.9.0 · 点击下载")
+		return st.Status == updater.StatusUpToDate && !tt.HasText("发现新版本 v9.9.0") && tt.HasText("已设置稍后提醒")
 	})
 
 	if err := tt.Click("检查更新"); err != nil {
 		t.Fatalf("click check update after snooze: %v", err)
 	}
 	waitUntil(t, tt, "manual check reveals snoozed update", func() bool {
-		return tt.HasText("发现新版本 v9.9.0 · 点击下载")
+		return tt.HasText("发现新版本 v9.9.0 · 点击下载") && !tt.HasText("已设置稍后提醒")
 	})
 
-	// Let stacked toasts dismiss so they no longer cover the banner.
-	tt.Advance(5 * time.Second)
-	scrollSettingsToBottom(tt)
-	tt.Advance(5 * time.Second)
+	// Do not wait for notifications to time out. The newly displayed
+	// action should be clickable, even if the pointer is still over it.
 	scrollSettingsToBottom(tt)
 	if err := tt.Click("跳过此版本"); err != nil {
 		t.Fatalf("click skip: %v", err)
 	}
 	waitUntil(t, tt, "skip hides update badge", func() bool {
 		st := mgr.State()
-		return st.Status == updater.StatusUpToDate && !tt.HasText("发现新版本 v9.9.0 · 点击下载")
+		return st.Status == updater.StatusUpToDate && !tt.HasText("发现新版本 v9.9.0") && tt.HasText("已跳过此版本")
 	})
 
 	// Silent auto check keeps skipping, while manual check surfaces it again.
@@ -207,7 +205,7 @@ func TestSettingsUpdateSnoozeAndSkipButtons(t *testing.T) {
 		t.Fatalf("click check update after skip: %v", err)
 	}
 	waitUntil(t, tt, "manual check reveals skipped update", func() bool {
-		return tt.HasText("发现新版本 v9.9.0 · 点击下载")
+		return tt.HasText("发现新版本 v9.9.0 · 点击下载") && !tt.HasText("已跳过此版本")
 	})
 
 	assertCleanUI(t, tt)

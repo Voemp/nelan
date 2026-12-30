@@ -612,16 +612,26 @@ func (w *workspace) watchBackend(
 	}
 }
 
+// A snoozed release and a download prompt for that release must not be
+// visible together. Keep other notifications, including network errors.
+const updateToastID = "app-update"
+
+func updateToast(c *ui.Context, kind, title string) {
+	c.AddToast(ui.Toast{ID: updateToastID, Type: kind, Title: title})
+}
+
 func (w *workspace) handleUpdateTransition(prev, next updater.State, c *ui.Context) {
 	switch {
-	case next.Status == updater.StatusAvailable && prev.Status != updater.StatusAvailable:
-		kit.ToastInfo(c, "发现新版本 v"+next.LatestVersion+"，点击左上角更新提示或在设置中下载")
+	case next.Status == updater.StatusAvailable && (prev.Status != updater.StatusAvailable || prev.LatestVersion != next.LatestVersion):
+		updateToast(c, "info", "发现新版本 v"+next.LatestVersion+"，点击左上角更新提示或在设置中下载")
 	case next.Status == updater.StatusReady && prev.Status != updater.StatusReady:
-		kit.ToastSuccess(c, "新版本 v"+next.LatestVersion+" 已下载完成，点击即可安装并重启")
+		updateToast(c, "success", "新版本 v"+next.LatestVersion+" 已下载完成，点击即可安装并重启")
 	case !next.LastCheckSilent && next.Status == updater.StatusUpToDate && prev.Status != updater.StatusUpToDate:
-		kit.ToastSuccess(c, "当前已是最新版本")
+		updateToast(c, "success", "当前已是最新版本")
 	case !next.LastCheckSilent && next.Status == updater.StatusError && next.Error != "" && (prev.Status != updater.StatusError || prev.Error != next.Error):
-		kit.ToastError(c, next.Error)
+		updateToast(c, "error", next.Error)
+	case prev.Status != next.Status && (next.Status == updater.StatusChecking || next.Status == updater.StatusDownloading || next.Status == updater.StatusInstalling):
+		c.CloseToast(updateToastID)
 	}
 }
 
@@ -1426,39 +1436,32 @@ func (w *workspace) startInstallUpdate(_ *ui.Context) {
 }
 
 func (w *workspace) startSnoozeUpdate(c *ui.Context) {
-	if w.options.Updater == nil {
-		return
-	}
-	go func() {
-		err := w.options.Updater.Snooze(updater.DefaultSnoozeDuration)
-		c.Post(func() {
-			if w.ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				kit.ToastError(c, err.Error())
-				return
-			}
-			kit.ToastInfo(c, "已设置稍后提醒：24 小时后再次提示")
-		})
-	}()
+	w.deferUpdate(c, func(m *updater.Manager) error {
+		return m.Snooze(updater.DefaultSnoozeDuration)
+	}, "已设置稍后提醒：24 小时后再次提示")
 }
 
 func (w *workspace) startSkipUpdate(c *ui.Context) {
+	w.deferUpdate(c, (*updater.Manager).SkipCurrent, "已跳过此版本，不再自动提示")
+}
+
+func (w *workspace) deferUpdate(c *ui.Context, apply func(*updater.Manager) error, message string) {
 	if w.options.Updater == nil {
 		return
 	}
+	checked := w.updateState.Peek().LastCheckedAt
 	go func() {
-		err := w.options.Updater.SkipCurrent()
+		err := apply(w.options.Updater)
 		c.Post(func() {
-			if w.ctx.Err() != nil {
+			// A new check can finish before the old action's callback.
+			if w.ctx.Err() != nil || w.updateState.Peek().LastCheckedAt != checked {
 				return
 			}
 			if err != nil {
-				kit.ToastError(c, err.Error())
+				updateToast(c, "error", err.Error())
 				return
 			}
-			kit.ToastInfo(c, "已跳过此版本，不再自动提示")
+			updateToast(c, "info", message)
 		})
 	}()
 }
