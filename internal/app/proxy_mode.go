@@ -15,6 +15,8 @@ type SystemProxy interface {
 	Disable(context.Context) error
 }
 
+var ErrProxyTargetChanged = errors.New("系统代理入口已变化，请重新检查网络设置")
+
 // ProxyMode owns the local HTTP listener and the system settings pointing to it.
 type ProxyMode struct {
 	mu       sync.Mutex
@@ -63,6 +65,21 @@ func (m *ProxyMode) Target() string {
 		return ""
 	}
 	return m.address
+}
+
+// ReleaseTarget restores only a PointAt endpoint. Keep the ownership check
+// and the restore under one lock so a stale action cannot disable a newer
+// endpoint or the built-in security access listener.
+func (m *ProxyMode) ReleaseTarget(ctx context.Context, address string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if address == "" || m.listener != nil || m.address != "" && m.address != address {
+		return ErrProxyTargetChanged
+	}
+	return m.disable(ctx)
 }
 
 func (m *ProxyMode) set(ctx context.Context, enabled bool, address string) error {

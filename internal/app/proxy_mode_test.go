@@ -132,3 +132,50 @@ func TestMixedPortOwnershipAndRestore(t *testing.T) {
 		t.Fatalf("proxy closed someone else's listener: %v", err)
 	}
 }
+
+func TestProxyReleaseTargetChecksOwnership(t *testing.T) {
+	ctx := t.Context()
+	settings := &fakeSystemProxy{}
+	mode := app.NewProxyMode(settings, func(context.Context, string, string) (net.Conn, error) {
+		return nil, net.ErrClosed
+	})
+	t.Cleanup(func() { settings.restore = nil; _ = mode.Close(context.Background()) })
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.Addr().String()
+	if err := mode.PointAt(ctx, addr); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []string{"", "127.0.0.1:1"} {
+		if err := mode.ReleaseTarget(ctx, stale); !errors.Is(err, app.ErrProxyTargetChanged) || settings.address != addr {
+			t.Fatal("stale release changed the external target", err)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := mode.ReleaseTarget(canceled, addr); !errors.Is(err, context.Canceled) || settings.address != addr {
+		t.Fatal("released after cancellation", err)
+	}
+	settings.restore = errors.New("restore failed")
+	if err := mode.ReleaseTarget(ctx, addr); !errors.Is(err, settings.restore) || mode.Target() != addr {
+		t.Fatal("lost a pending restore", err)
+	}
+	settings.restore = nil
+	for range 2 {
+		if err := mode.ReleaseTarget(ctx, addr); err != nil || mode.Active() || settings.address != "" {
+			t.Fatal("retry failed", err)
+		}
+	}
+	if err := mode.Set(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	builtIn := settings.address
+	for _, stale := range []string{addr, "", builtIn} {
+		if err := mode.ReleaseTarget(ctx, stale); !errors.Is(err, app.ErrProxyTargetChanged) || settings.address != builtIn || !mode.Active() {
+			t.Fatal("released the security access listener", err)
+		}
+	}
+}
