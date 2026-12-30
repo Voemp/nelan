@@ -124,7 +124,7 @@ func (m *Manager) applyLocked(ctx context.Context, p *profile.Preview, proxy boo
 	if proxy && next.MixedPort == 0 {
 		return ErrMixed
 	}
-	applied := false
+	applied, coreAttempted := false, false
 	var detail error
 	d, err := m.files.Apply(ctx, p, profile.Hooks{
 		Check: func(ctx context.Context, _ []byte) error {
@@ -134,8 +134,28 @@ func (m *Manager) applyLocked(ctx context.Context, p *profile.Preview, proxy boo
 		Apply: func(ctx context.Context, _ []byte) error {
 			if !applied {
 				applied = true
-				detail = m.activate(ctx, next, proxy)
+				detail = m.prepareActivation(ctx, next, proxy)
+				if detail == nil {
+					coreAttempted = true
+					detail = m.loadCore(ctx, next, proxy)
+				}
 				return detail
+			}
+			if !coreAttempted {
+				// A route conflict or a canceled preparation did not reload
+				// the core. Leave its connections and the access policy alone.
+				if prev != nil && !m.core.Status().Running {
+					return m.handleExit(ctx)
+				}
+				if m.journal && (prev == nil || !prev.Tun) {
+					if err := m.disarm(ctx); err != nil {
+						return err
+					}
+				}
+				if wasProxy && !m.proxyActive() {
+					return m.setProxy(ctx, true)
+				}
+				return nil
 			}
 			if rollbackAccess != nil {
 				if err := rollbackAccess(); err != nil {
@@ -182,9 +202,15 @@ func (m *Manager) applyLocked(ctx context.Context, p *profile.Preview, proxy boo
 	return nil
 }
 
-// activate runs only under the serialized mutation lock. An in-flight reload
-// has a period in which the controller cannot prove the version of new dials.
+// activate runs only under the serialized mutation lock.
 func (m *Manager) activate(ctx context.Context, d *profile.Document, proxy bool) error {
+	if err := m.prepareActivation(ctx, d, proxy); err != nil {
+		return err
+	}
+	return m.loadCore(ctx, d, proxy)
+}
+
+func (m *Manager) prepareActivation(ctx context.Context, d *profile.Document, proxy bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -217,11 +243,28 @@ func (m *Manager) activate(ctx context.Context, d *profile.Document, proxy bool)
 		if m.guard == nil {
 			return ErrNoGuard
 		}
+		// Restoring a TUN after a failed disable needs a fresh plan. The
+		// previous journal may still be waiting for the OS to release it.
+		if m.journal && (m.live == nil || !m.live.Tun) {
+			if err := m.disarm(ctx); err != nil {
+				return err
+			}
+		}
 		if err := m.guard.Prepare(ctx, d, m.live); err != nil {
+			// Prepare may observe cancellation after publishing the journal.
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				m.journal = true
+			}
 			return err
 		}
 		m.journal = true
 	}
+	return ctx.Err()
+}
+
+// During an in-flight reload the controller cannot prove the version of
+// new dials. Mark that interval explicitly, including unsuccessful reloads.
+func (m *Manager) loadCore(ctx context.Context, d *profile.Document, proxy bool) error {
 	previous := m.live
 	started := time.Now()
 	if previous != nil {
