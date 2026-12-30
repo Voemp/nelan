@@ -858,7 +858,22 @@ func (w *workspace) render() {
 			})
 		})
 
-		kit.MountToastViewport()
+		if w.client == nil {
+			kit.MountToastViewport()
+		} else {
+			// A toast stays open while hovered. Reserve the bottom action row
+			// on editing pages, but keep confirmations clear in short windows.
+			kit.MountToastViewport(style.When(func() bool {
+				if w.client.question.Get() != nil || w.client.search.Get() {
+					return false
+				}
+				switch w.activePage.Get() {
+				case PageSubscriptions, PageReview, PageEditor, PageSync:
+					return true
+				}
+				return false
+			}, style.Bottom(88)))
+		}
 	})
 
 	w.renderProfileModal()

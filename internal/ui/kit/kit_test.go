@@ -1133,6 +1133,32 @@ func TestToastCloseButtonCenteredAndDismisses(t *testing.T) {
 	assertCleanReactiveGraph(t, tt)
 }
 
+func TestToastLeavesFooterActionsReachable(t *testing.T) {
+	pressed := false
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		MountToastViewport(style.Bottom(88))
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Button("提交预览", WithStyle(style.Position(style.Absolute), style.Bottom(18), style.Right(24)),
+				WithOnClick(func() { pressed = true }))
+		})
+		c.Post(func() {
+			ToastSuccess(c, "选择已更新")
+			ToastInfo(c, "已恢复原选择")
+			ToastWarning(c, "请检查授权")
+		})
+	}, 840, 560)
+	defer tt.Close()
+	tt.Advance(300 * time.Millisecond)
+	if !tt.HasText("请检查授权") {
+		t.Fatal("toast stack missing")
+	}
+	if err := tt.Click("提交预览"); err != nil || !pressed {
+		t.Fatalf("notifications intercepted footer action: %v", err)
+	}
+	assertCleanReactiveGraph(t, tt)
+}
+
 func TestUniformButtonAndBadgeHeights(t *testing.T) {
 	checkButtons := func(sz ButtonSize, wantH float32) {
 		t.Helper()

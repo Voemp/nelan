@@ -406,6 +406,14 @@ func (v *clientView) undo() {
 	})
 }
 
+const switchToastID = "client-switch"
+
+func (v *clientView) switchToast(kind, title string) {
+	// There is only one undoable choice. A later choice supersedes its
+	// predecessor without displacing unrelated errors or notifications.
+	v.c.AddToast(ui.Toast{ID: switchToastID, Type: kind, Title: title})
+}
+
 func (v *clientView) changeMode(label string, work func(context.Context, []byte) ([]byte, error)) {
 	initial := v.editor.Text()
 	draft := v.draft()
@@ -429,11 +437,11 @@ func (v *clientView) changeMode(label string, work func(context.Context, []byte)
 		}
 		if changed.Revision == 0 {
 			v.locatePath(before.Path, false)
-			kit.ToastInfo(v.c, "已撤销上一次切换")
+			v.switchToast("info", "已撤销上一次切换")
 			return
 		}
 		v.locatePath(changed.Path, false)
-		kit.ToastSuccess(v.c, changed.Before+" → "+changed.After)
+		v.switchToast("success", changed.Before+" → "+changed.After)
 	})
 }
 
@@ -454,7 +462,7 @@ func (v *clientView) chooseProxy(group, node string) {
 		change := v.state.Peek().Change
 		if change.Title == group && change.After == node {
 			v.locatePath(change.Path, false)
-			kit.ToastSuccess(v.c, group+" · "+change.Before+" → "+node)
+			v.switchToast("success", group+" · "+change.Before+" → "+node)
 		}
 	})
 }

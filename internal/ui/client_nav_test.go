@@ -78,6 +78,28 @@ func (w *clientTester) searchFor(text string) {
 	}
 }
 
+func TestOnlyLatestSwitchToastSurvivesUntilNavigation(t *testing.T) {
+	w, v := mountSearch(t, uiSample)
+	v.c.Post(func() {
+		v.switchToast("success", "线路 A → B")
+		kit.ToastWarning(v.c, "独立的系统警告")
+	})
+	w.Advance(300 * time.Millisecond)
+	if !w.HasText("线路 A → B") {
+		t.Fatal("missing feedback")
+	}
+	v.c.Post(func() { v.switchToast("info", "已撤销选择") })
+	w.Advance(300 * time.Millisecond)
+	if w.HasText("线路 A → B") || !w.HasText("已撤销选择") {
+		t.Fatalf("outdated choice still visible: %q", w.Texts())
+	}
+	v.c.Post(func() { v.navigate(PageProxies) })
+	w.Advance(300 * time.Millisecond)
+	if w.HasText("已撤销选择") || !w.HasText("独立的系统警告") {
+		t.Fatalf("navigation should retire only the change notice: %q", w.Texts())
+	}
+}
+
 func TestGlobalSearchRefreshesIdenticalConnectionLabels(t *testing.T) {
 	for _, action := range []string{"click", "enter"} {
 		t.Run(action, func(t *testing.T) {

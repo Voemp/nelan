@@ -81,9 +81,10 @@ func toastVisualForType(kind string) (icon *ui.SVG, fg, bg style.Color) {
 
 // MountToastViewport installs nelan's styled, animated toast viewport over
 // the window. Call once at the top-level view root.
-func MountToastViewport() {
+func MountToastViewport(extra ...style.Attr) {
 	ui.ToastViewportBase(func(v ui.Element) {
 		v.BaseStyle(toastViewportStyle)
+		v.Style(extra...)
 	}, func(t ui.ToastParts) {
 		icon, fg, bg := toastVisualForType(t.Type)
 		t.Root.BaseStyle(toastCardStyle)

@@ -82,9 +82,8 @@ func TestE2EFirstSubscription(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 
-	// A complete, offline-safe source lets us review a fixed-route template,
-	// then decline it and use our own loopback port instead of assuming 7890
-	// is free. The groups and members deliberately aren't in lexical order.
+	// Both the fixed-route template and the full feed use a free loopback
+	// port. The groups and members deliberately aren't in lexical order.
 	addr := testutil.MixedLoopback(t)
 	feed := fmt.Sprintf(`mixed-port: %d
 allow-lan: false
@@ -153,13 +152,16 @@ rules:
 	w.press("sub-policy")
 	w.wait("sub-template")
 	w.press("sub-template")
+	w.wait("sub-mixed-port")
+	w.setValue(t, w.id, "sub-mixed-port", fmt.Sprint(addr.Port))
 	w.press("sub-route-mode")
 	w.pressLabel("指定线路")
 	w.wait("sub-condition")
 	w.setValue(t, w.id, "sub-condition", "Alpha")
 	w.press("sub-policy-apply")
 	tr := w.until("指定线路的新手模板", func(tr autoTree) bool {
-		return treeHasKey(tr, "sub-submit") && treeHasLabel(tr, "使用新手模板") && treeHasLabel(tr, "MATCH,代理")
+		return treeHasKey(tr, "sub-submit") && treeHasLabel(tr, "使用新手模板") && treeHasLabel(tr, "MATCH,代理") &&
+			treeHasLabel(tr, fmt.Sprintf("混合端口 %d", addr.Port))
 	})
 	if treeHasLabel(tr, "url-test") || !treeHasLabel(tr, "按已确认条件固定") || !treeHasLabel(tr, "创建手动选择组“备用”") {
 		t.Fatal("新手模板应仅包含固定线路和手动组")
@@ -167,7 +169,9 @@ rules:
 	assertPreview(1)
 	w.shot("subscription-template")
 	w.press("sub-submit")
-	w.wait("review-apply")
+	if n := w.wait("review-apply"); os.Getenv("NELAN_MIHOMO_TEST_BINARY") != "" && nodeHasState(n, "disabled") {
+		t.Fatal("自选可用端口的新手模板无法确认")
+	}
 	w.pressLabel("顺序与引用")
 	w.until("首次候选的组、节点与规则", func(tr autoTree) bool {
 		return treeHasLabel(tr, "1 条规则、2 个策略组和 2 个节点") && treeHasLabel(tr, "引用第 2 个节点")
@@ -278,7 +282,10 @@ rules:
 	}
 	assertActive(manual, 3)
 	w.shot("subscription-update")
-	w.press("sub-submit")
+	// Hit-test at the button center. An accessibility press would bypass
+	// floating messages still covering the footer after a quick undo.
+	b := w.wait("sub-submit").Bounds
+	w.input(map[string]any{"type": "click", "x": b.X + b.Width/2, "y": b.Y + b.Height/2})
 	w.wait("review-apply")
 	assertActive(manual, 3)
 	w.press("review-apply")

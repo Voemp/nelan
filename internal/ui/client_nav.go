@@ -106,6 +106,7 @@ func (v *clientView) navigate(page PageID) {
 	if old == page {
 		return
 	}
+	v.c.CloseToast(switchToastID)
 	if page == PageDiagnostics || page == PageReview {
 		v.loadFavorites()
 	}
