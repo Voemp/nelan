@@ -71,6 +71,25 @@ func TestInitializeAndRefreshOneYAML(t *testing.T) {
 	}
 }
 
+func TestTemplatePortOnlySeedsNewDocuments(t *testing.T) {
+	b := prepare(t, local(complete))
+	opts := PlanOptions{NodesOnly: true, TemplatePort: 12347}
+	created := plan(t, b, "", nil, opts)
+	if !strings.Contains(string(created.Raw), "mixed-port: 12347") || !strings.Contains(strings.Join(created.Notes, " "), "混合端口 12347") {
+		t.Fatal("preview and template disagree")
+	}
+	opts.TemplatePort = 23458
+	updated := plan(t, b, string(created.Raw), created.Links, opts)
+	if string(updated.Raw) != string(created.Raw) {
+		t.Fatalf("refresh overwrote confirmed port %s", updated.Raw)
+	}
+	opts.NodesOnly = false
+	full := plan(t, b, "", nil, opts)
+	if string(full.Raw) != complete {
+		t.Fatal("port preference overwrote original full configuration")
+	}
+}
+
 func TestTemplateAndVerifiedConstraints(t *testing.T) {
 	b := prepare(t, local(complete))
 	p := plan(t, b, "", nil, PlanOptions{NodesOnly: true})

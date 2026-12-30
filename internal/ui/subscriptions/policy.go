@@ -2,11 +2,13 @@ package subscriptions
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"nelan/internal/profile"
 	sub "nelan/internal/subscription"
 	"nelan/internal/ui/kit"
 )
@@ -15,6 +17,18 @@ type routeRow struct {
 	sub.Route
 	key       string
 	confirmed *ui.Signal[bool]
+}
+
+// This is a suggestion for the review only. Each bind immediately releases
+// its socket. The host and engine still check the approved port on apply.
+func suggestMixedPort(probe profile.PortProbe) uint16 {
+	for port := sub.DefaultMixedPort; port < sub.DefaultMixedPort+32; port++ {
+		addr := "127.0.0.1:" + strconv.Itoa(port)
+		if probe("tcp", addr) == nil && probe("udp", addr) == nil {
+			return uint16(port)
+		}
+	}
+	return 0
 }
 
 func (p *page) policy(v screen) {
@@ -44,6 +58,10 @@ func (p *page) policy(v screen) {
 	transit := ui.NewSignal(kind)
 	full := d.batch.Reports[0].Format == sub.FullConfig
 	template := ui.NewSignal(!full || opt.NodesOnly)
+	port := ui.NewSignal("")
+	if opt.TemplatePort != 0 {
+		port = ui.NewSignal(strconv.Itoa(int(opt.TemplatePort)))
+	}
 	routes := d.batch.Routes()
 	// On a phone the settings are the first row of the same bounded list.
 	// They can scroll out of the way even with both conditions and an error
@@ -67,6 +85,12 @@ func (p *page) policy(v screen) {
 	})
 	verify := func() bool { return chosen.Get() == region || chosen.Get() == carrier }
 	controls := func() {
+		ui.Row().Style(bar).Children(func() {
+			ui.Text("混合端口").Style(kit.TextSection, s.NoShrink(true))
+			kit.TextField(port, kit.WithKey("sub-mixed-port"), kit.WithAriaLabel("混合端口"),
+				kit.WithPlaceholder("留空自动选择"), kit.WithStyle(fill, s.Width(0), s.MaxWidth(150), s.When(p.compact, s.Height(kit.ControlHeight(kit.SizeLG)))))
+			p.button("恢复自动", "sub-port-auto", kit.ButtonGhost, func() { port.Set("") })
+		})
 		ui.Row().Style(bar, s.When(p.compact, s.Gap(6))).Children(func() {
 			size := func(minWidth float32) kit.CommonOption {
 				return kit.WithStyle(s.When(p.compact, s.MinWidth(minWidth), s.Grow(1), s.PaddingX(8), s.Height(kit.ControlHeight(kit.SizeLG))))
@@ -157,8 +181,17 @@ func (p *page) policy(v screen) {
 			opt.Decisions = nil
 			opt.NodesOnly = template.Peek()
 			opt.Template = sub.Policy{}
+			opt.TemplatePort = 0
 			opt.Verified = nil
 			if opt.NodesOnly {
+				if value := strings.TrimSpace(port.Peek()); value != "" {
+					n, err := strconv.ParseUint(value, 10, 16)
+					if err != nil || n == 0 {
+						p.problem.Set("混合端口应为 1 至 65535 的整数，留空可自动选择")
+						return
+					}
+					opt.TemplatePort = uint16(n)
+				}
 				q := strings.TrimSpace(filter.Peek())
 				if chosen.Peek() != auto && q == "" {
 					p.problem.Set("请填写选路条件")

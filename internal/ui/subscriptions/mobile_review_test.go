@@ -171,13 +171,15 @@ func TestPhonePolicyAndLongRouteList(t *testing.T) {
 	f.wait("送至工作区审阅")
 	f.tap("新手模板与选路")
 	f.tap("只取节点，改用新手模板")
+	f.tap("混合端口")
+	f.tt.Type("13137")
 	f.tap("选路条件")
 	f.tap("固定地区")
 	f.tap("条件值")
 	f.tt.Type("JP")
 	f.tap("生成候选")
 	f.wait("没有符合全部条件")
-	f.pan("可用线路", .25)
+	f.pan("可用线路", .42)
 	f.screenshot("phone-policy")
 	f.tap("已核实 节点000")
 	f.tap("条件值")
@@ -208,7 +210,7 @@ func TestPhonePolicyAndLongRouteList(t *testing.T) {
 	f.wait("节点119")
 	f.tap("送至工作区审阅")
 	f.wait("预览更新")
-	if !bytes.Contains(f.raw, []byte("MATCH,代理")) || bytes.Contains(f.raw, []byte("MATCH,DIRECT")) {
+	if !bytes.Contains(f.raw, []byte("mixed-port: 13137")) || !bytes.Contains(f.raw, []byte("MATCH,代理")) || bytes.Contains(f.raw, []byte("MATCH,DIRECT")) {
 		t.Fatal("node-only choice was not honored")
 	}
 }

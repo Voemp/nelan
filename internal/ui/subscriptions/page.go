@@ -14,6 +14,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"nelan/internal/profile"
 	"nelan/internal/store"
 	sub "nelan/internal/subscription"
 	"nelan/internal/ui/kit"
@@ -232,13 +233,19 @@ func (p *page) prepare(c *sub.Catalog, sources []sub.Source) {
 
 func (p *page) plan(view screen, opts sub.PlanOptions) {
 	d := *view.review
-	d.opts = opts
 	run(p, "正在检查节点与引用", func(ctx context.Context) (*sub.Proposal, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if len(bytes.TrimSpace(d.base)) == 0 && (opts.NodesOnly || d.batch.Reports[0].Format != sub.FullConfig) && opts.TemplatePort == 0 {
+			opts.TemplatePort = suggestMixedPort(profile.ProbePort)
+			if opts.TemplatePort == 0 {
+				return nil, errors.New("未找到可用的本机混合端口，请在新手模板与选路中指定其他端口")
+			}
+		}
 		return d.batch.Plan(d.base, view.catalog.Links, opts)
 	}, func(proposal *sub.Proposal) {
+		d.opts = opts
 		d.proposal = proposal
 		view.kind, view.review = "review", &d
 		p.show(view)

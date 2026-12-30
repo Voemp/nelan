@@ -62,6 +62,9 @@ type PlanOptions struct {
 	NodesOnly   bool
 	Deduplicate bool
 	Template    Policy
+	// Used only to seed an empty workspace with a new template. A complete
+	// import or a refresh always keeps the document's own listener settings.
+	TemplatePort uint16
 	// Verified attributes are keyed by Route.ID, never inferred from names.
 	Verified map[string]Facts
 }
@@ -97,9 +100,10 @@ type Proposal struct {
 }
 
 const (
-	Initialize = "以完整 YAML 建立配置"
-	Template   = "使用新手模板"
-	Update     = "仅更新节点"
+	DefaultMixedPort = 7890
+	Initialize       = "以完整 YAML 建立配置"
+	Template         = "使用新手模板"
+	Update           = "仅更新节点"
 )
 
 type tracked struct {
@@ -151,7 +155,10 @@ func (b *Batch) Plan(current []byte, baseline []Link, opt PlanOptions) (*Proposa
 			}
 		} else {
 			m.result.Mode = Template
-			seed = []byte("mixed-port: 7890\nallow-lan: false\nmode: rule\nproxies: []\n")
+			if m.opt.TemplatePort == 0 {
+				m.opt.TemplatePort = DefaultMixedPort
+			}
+			seed = fmt.Appendf(nil, "mixed-port: %d\nallow-lan: false\nmode: rule\nproxies: []\n", m.opt.TemplatePort)
 		}
 	}
 	orig, err := document(seed)

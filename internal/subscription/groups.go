@@ -150,7 +150,7 @@ func (m *merger) template() error {
 	groups.Content = append(groups.Content, group(MainGroup, "select", eligible))
 	rules := fieldSequence(m.root, "rules")
 	rules.Content = []*yaml.Node{str("MATCH," + MainGroup)}
-	m.result.Notes = append(m.result.Notes, "创建“代理”选择组，默认规则 MATCH,代理。本机混合端口 7890，不启用 TUN 或系统代理。")
+	m.result.Notes = append(m.result.Notes, fmt.Sprintf("创建“代理”选择组，默认规则 MATCH,代理。本机混合端口 %d，不启用 TUN 或系统代理。", m.opt.TemplatePort))
 	if policy != (Policy{}) {
 		m.result.Notes = append(m.result.Notes, fmt.Sprintf("按已确认条件固定本次组成员，%d 个节点属性未知。地区不保证固定公网 IP，后续扩充组成员需另行审阅。", unknown))
 	}
