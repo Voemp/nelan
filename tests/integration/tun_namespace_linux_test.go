@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -187,6 +188,73 @@ func tunFixture(t *testing.T, bin string) {
 	after := namespaceIP(t, "-4", "route", "show", "table", "main") + "\n" + namespaceIP(t, "-6", "route", "show", "table", "main")
 	if after != before || rules() != baseline {
 		t.Fatal("routes or rules not restored", before, after, baseline, rules())
+	}
+	// Also exercise the default routes and a full shutdown while TUN is
+	// active, without a prior API request to disable it.
+	full := strings.Replace(string(raw), "  route-address: [198.18.0.0/16, \"fd42:beef::/96\"]\n", "", 1)
+	if len(full) == len(raw) {
+		t.Fatal("full route test has no change")
+	}
+	v, err := manager.Preview(ctx, "dual stack default", client.Version(manager.State().Document), []byte(full))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Apply(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	if err := switchTun(true); err != nil {
+		t.Fatal("default routes", err)
+	}
+	for _, test := range []struct{ target, device string }{
+		{"192.0.2.33", "nl-dummy0"}, {"2001:db8:1::33", "nl-dummy0"},
+		{"203.0.113.33", "nl-tun0"}, {"2001:db8:42::33", "nl-tun0"},
+	} {
+		if route := namespaceIP(t, "route", "get", test.target); !strings.Contains(route, "dev "+test.device) {
+			t.Fatalf("expected %s for %s: %s", test.device, test.target, route)
+		}
+	}
+	for _, family := range []string{"4", "6"} {
+		t.Run("default-IPv"+family, func(t *testing.T) { tunRoundTrip(t, core, family) })
+	}
+	if err := manager.Stop(ctx); err != nil || manager.State().Running || rules() != baseline {
+		t.Fatal("TUN shutdown", err, rules())
+	}
+	if err := manager.Start(ctx, false); err != nil || !manager.State().Tun {
+		t.Fatal("approved TUN restart", err)
+	}
+	interruptTunCore(t, bin, core, syscall.SIGTERM)
+	if err := manager.Poll(ctx); !errors.Is(err, mihomo.ErrExited) || manager.State().Running || manager.State().NetworkRecovery != 0 || rules() != baseline {
+		t.Fatal("SIGTERM", err, rules())
+	}
+}
+
+func interruptTunCore(t *testing.T, bin string, core *mihomo.Engine, sig syscall.Signal) {
+	t.Helper()
+	done := core.Done()
+	st := core.Status()
+	if !st.Running || st.PID <= 1 || done == nil {
+		t.Fatal("no test child")
+	}
+	proc, err := os.FindProcess(st.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proc.Release()
+	self, err := os.Stat("/proc/self/ns/net")
+	exe, binErr := os.Stat(bin)
+	child := fmt.Sprintf("/proc/%d/", st.PID)
+	other, netErr := os.Stat(child + "ns/net")
+	processExe, exeErr := os.Stat(child + "exe")
+	if err != nil || binErr != nil || netErr != nil || exeErr != nil || !os.SameFile(self, other) || !os.SameFile(exe, processExe) {
+		t.Fatal("test process identity changed")
+	}
+	if err := proc.Signal(sig); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(7 * time.Second):
+		t.Fatal("test child did not exit")
 	}
 }
 
