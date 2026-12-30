@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/assets"
-	"nelan/internal/device"
 	"nelan/internal/ui/kit"
 	"nelan/internal/ui/subscriptions"
 )
@@ -86,7 +85,13 @@ func (v *phoneView) banners() {
 				ui.Text(func() string { return v.notice.Get().Title }).Style(kit.TextSection)
 				ui.Text(func() string { return v.notice.Get().Body }).Style(kit.TextBody)
 			})
-			button("检查出口", "peer-recovery", kit.ButtonSecondary, func() { v.notice.Set(device.Notification{}); v.tab("devices") })
+			ui.Show(v.canOpenOutage, func() {
+				button("查看出口", "peer-recovery", kit.ButtonSecondary, func() {
+					v.openOutage(v.notice.Peek().ExitSelection, "")
+				})
+			}, func() {
+				ui.Text("稍后可在设备页查看").Style(kit.TextCaption, s.MaxWidth(88))
+			})
 		})
 	})
 }
@@ -180,7 +185,7 @@ func (v *phoneView) page(r *ui.Route) {
 						})
 					})
 				} else {
-					v.mesh.Page(v.propose)
+					v.mesh.PageWithRecovery(v.propose, v.recovery)
 				}
 			case "history":
 				v.historyPage()

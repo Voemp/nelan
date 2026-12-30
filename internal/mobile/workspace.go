@@ -13,6 +13,7 @@ import (
 
 	"nelan/internal/device"
 	"nelan/internal/mobile/inspector"
+	"nelan/internal/mobile/peers"
 	"nelan/internal/profile"
 	"nelan/internal/store"
 	"nelan/internal/subscription"
@@ -25,7 +26,9 @@ type peerController interface {
 	Remote() bool
 	Background()
 	Foreground()
-	Page(func(string, []byte))
+	Selection() device.ExitSelection
+	Subscribe() (<-chan struct{}, func())
+	PageWithRecovery(func(string, []byte), *ui.Signal[*peers.RecoveryRequest])
 	Close() error
 }
 
@@ -42,7 +45,7 @@ type phoneApp struct {
 	generation uint64
 	suspended  bool
 	resume     chan struct{}
-	alert      chan device.Notification
+	alerts     outageInbox
 }
 
 func newApp(m *session, dir string, files documents) *phoneApp {
@@ -51,15 +54,10 @@ func newApp(m *session, dir string, files documents) *phoneApp {
 	if theme != "dark" && theme != "light" {
 		theme = "system"
 	}
-	return &phoneApp{m: m, dir: dir, files: files, appearance: theme, resume: make(chan struct{}, 1), alert: make(chan device.Notification, 1)}
+	return &phoneApp{m: m, dir: dir, files: files, appearance: theme, resume: make(chan struct{}, 1),
+		alerts: outageInbox{wake: make(chan struct{}, 1)}}
 }
 
-func (a *phoneApp) notify(n device.Notification) {
-	select {
-	case a.alert <- n:
-	default:
-	}
-}
 func (a *phoneApp) background() {
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
@@ -131,6 +129,7 @@ type phoneView struct {
 	feedback     *ui.Signal[message]
 	clearMessage func()
 	notice       *ui.Signal[device.Notification]
+	recovery     *ui.Signal[*peers.RecoveryRequest]
 	remote       *ui.Signal[bool]
 	edit         *editor.Model
 	ins          *inspector.Model
@@ -156,7 +155,8 @@ func (a *phoneApp) mount() *phoneView {
 		st: ui.NewSignal(current), doc: ui.NewSignal(current.Document),
 		busy: ui.NewSignal(""), feedback: ui.NewSignal(message{}),
 		notice: ui.NewSignal(device.Notification{}), remote: ui.NewSignal(a.mesh != nil && a.mesh.Remote()),
-		plan: ui.NewSignal[*reviewPlan](nil), fileError: ui.NewSignal[*fileProblem](nil),
+		recovery: ui.NewSignal[*peers.RecoveryRequest](nil),
+		plan:     ui.NewSignal[*reviewPlan](nil), fileError: ui.NewSignal[*fileProblem](nil),
 		proxies: newProxyPage(), theme: ui.NewSignal(a.appearance)}
 	v.applyTheme(a.appearance)
 	v.router.MaxKeepAlive = -1
@@ -176,6 +176,9 @@ func (a *phoneApp) mount() *phoneView {
 		}
 	})
 	v.layout()
+	if a.mesh != nil {
+		go v.watchOutages()
+	}
 	go v.sample()
 	return v
 }
@@ -211,12 +214,6 @@ func (v *phoneView) sample() {
 			return
 		case <-ticker.C:
 		case <-v.resume:
-		case n := <-v.alert:
-			v.c.Post(func() {
-				if v.ctx.Err() == nil {
-					v.notice.Set(n)
-				}
-			})
 		}
 	}
 }
@@ -231,11 +228,7 @@ func (v *phoneView) sync() {
 	v.st.Set(s)
 	v.doc.Set(s.Document)
 	v.edit.Sync()
-	remote := v.mesh != nil && v.mesh.Remote()
-	v.remote.Set(remote)
-	if !remote {
-		v.notice.Set(device.Notification{})
-	}
+	v.remote.Set(v.mesh != nil && v.mesh.Remote())
 }
 
 func (v *phoneView) working() bool { return v.busy.Get() != "" }
