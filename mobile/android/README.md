@@ -37,16 +37,42 @@ go run ./mobile/android -arch amd64
 
 主进程只加载 MyGo。独立 `:vpn` 进程用非导出、同 UID 的绑定服务接收控制请求，串行调用核心。Binder 只传递套接字描述符，32 MiB 封帧限制独立于内核的 YAML 大小限制。启动意图只传一次性标识。系统 VPN 授权撤销、通知断开和服务结束均按会话归属回收。通知关闭后仍可在应用中停止。
 
-运行响应包含 `running`、`state`、`status`、`mode`、`packageName`，快照还提供 `notificationsEnabled`。出现 `interrupted` 时先检查实际状态，清理未完成可重试 `stop`。确认恢复后使用 `recover` 重新提交已审阅的原文，不能复用旧描述符。
+运行响应包含 `running`、`state`、`status`、`mode`、`packageName`，快照还提供 `notificationsEnabled`。出现 `interrupted` 时先检查实际状态。如果 `cleanupPending` 为真，先在首页重试断开，待系统资源回收成功后再使用本机或远程出口。确认恢复后使用 `recover` 重新提交已审阅的原文，不能复用旧描述符。
 
 ## 模拟验证
 
 ```sh
 go test -count=1 ./internal/mobile/androidvpn ./mobile/android
 go test -tags androidcheck -count=1 -timeout 18m ./mobile/android
-go test -tags androidcheck -count=1 -timeout 18m ./mobile/android -args -android.core=../core
+go test -tags androidcheck -count=1 -timeout 18m ./mobile/android -args '-android.core=../core'
 ```
 
 第一条在没有 Android SDK 的主机上也可执行，未安装 NDK 时跳过双架构 JNI 链接测试。第二条需要 Android 工具链，用 `testdata` 中的模拟 C 库和独立 MyGo 宿主构建 APK/AAB，检查合并后的权限、进程、服务和 R8 映射，再运行本地 JVM 测试与 Android Lint。第三条另外用真实核心对两种 ABI 做编译打包检查，`../core` 相对于 Go 测试包目录。测试宿主只有编译检查用途。
 
-测试不运行真实 VPN、修改主机或设备网络、连接 ADB 或访问用户身份。系统授权界面、后台存活、设备厂商策略、实际路由与 DNS、物理设备上两进程交互及断开恢复仍需经授权的设备验证。
+以上测试不运行真实 VPN、修改主机或设备网络、连接 ADB 或访问用户身份。物理设备上的后台存活、厂商策略、实际路由与 DNS、双进程交互及断开恢复仍需经授权的设备验证。
+
+## 离线模拟器验证
+
+只使用新建的空白 Android 模拟器，禁用移动网络和 Wi-Fi，启用飞行模式并在模拟器侧限制外部联网。不要使用日常设备、账号或真实订阅。下列构建命令不安装或运行应用。实测环境为 Windows、JDK 17、SDK 36、NDK 29 和 Android 16 x86_64 模拟器。
+
+在仓库根目录通过 PowerShell 7.3 以上版本运行。先设置 `ANDROID_HOME`、`ANDROID_NDK_HOME` 和 `JAVA_HOME`。
+
+```powershell
+go run ./mobile/android -arch amd64
+./mobile/android/testdata/scope/build.ps1
+$env:GOOS = 'android'
+$env:GOARCH = 'amd64'
+$env:CGO_ENABLED = '1'
+$env:CC = Join-Path $env:ANDROID_NDK_HOME 'toolchains\llvm\prebuilt\windows-x86_64\bin\x86_64-linux-android26-clang.cmd'
+go build -mod=readonly -o "$env:TEMP\nelan-loopback" ./mobile/android/testdata/loopback
+```
+
+在单独终端操作。ADB 每次显式指定隔离模拟器的序列号，先核对 AVD 名称、`ro.kernel.qemu=1` 与 `airplane_mode_on=1`。测试夹具与 APK 均不写入正式安装包。
+
+1. 在此 AVD 安装调试 APK，把 [fixture.yaml](testdata/loopback/fixture.yaml) 放入下载目录。用系统选择器导入、检查变更、仅保存。该配置只为验证设计，只有测试域名与回环允许通过，其余流量拒绝。不要把它用于日常接管。
+2. 依次检查取消系统授权、重新授权和拒绝通知。连接后确认 `tun0` 地址、MTU 和虚拟 DNS。将 `nelan-loopback` 放入该 AVD 的 `/data/local/tmp` 并赋予运行权限。在模拟器 shell 运行 `/data/local/tmp/nelan-loopback -hold 35s`，校验 UDP 与 TCP 查询 `echo.test` 返回同一虚拟 IPv4，两个协议都通过隧道收到回环回包。选项 `-mixed` 则只验证本机 SOCKS 入口。
+3. 观察连接详情的入口、命中、代理链和版本。将 Lab 从 DIRECT 切换到 REJECT，新连接应失败。撤销后重测，回包应恢复。退至后台再运行测试。强制停止模拟器中的应用后检查网卡消失，再次打开须提示中断。通过版本历史预览和确认恢复，最后正常断开，检查网卡及混合端口释放。
+4. [单应用测试](testdata/scope/Probe.java)的构建脚本输出临时签名的 `one.apk` 和 `two.apk`。使用 ADB 的 `install -t` 分别安装到同一临时 AVD。两者会获得不同的应用 UID。选择 TUN 并勾选「仅接管指定应用」，填写 `nelan.fixture.one`。依次冷启动两个测试应用，预期只有第一个显示 `VERIFIED DNS TCP UDP`。其他应用在此离线环境没有默认网络。断开后改选 `nelan.fixture.two`，再次冷启动，预期结果互换。两者不接收外部地址或流量参数。
+5. 空包名不能提交。选择未安装或共享 UID 的应用时，检查接管保持关闭。普通安装包选择 root TUN 时，在确认前按钮禁用，确认后提示缺少权限，不创建接口或监听器。不要为测试申请特权。
+
+该流程验证的是模拟器中的系统 VPN 和单应用隔离。不能据此推断物理设备表现、实际特权路由、公共互联网可达性或 IPv6 覆盖。
