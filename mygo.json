@@ -5,6 +5,9 @@
   "license": "AGPL-3.0-only",
   "out": "build",
   "icon": "internal/assets/logo_hd.png",
+  "windows": {
+    "installerInclude": "scripts/windows/installer.nsh"
+  },
   "macos": {
     "icon": "internal/assets/nelan.icns"
   },
