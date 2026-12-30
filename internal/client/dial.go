@@ -24,6 +24,9 @@ func (m *Manager) endpoint() (string, error) {
 	if m.closed || m.live == nil || !m.core.Status().Running {
 		return "", mihomo.ErrNotRunning
 	}
+	if m.live.Version != Version(m.doc) {
+		return "", errStopRequired
+	}
 	if m.terminal != "" {
 		return "", ErrTerminal
 	}

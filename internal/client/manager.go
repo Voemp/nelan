@@ -27,6 +27,10 @@ var (
 	ErrAccessProxy = errors.New("安全接入正在使用系统代理，请先关闭该入口再切换分流方式")
 	ErrNoConfig    = errors.New("请先导入配置或选择设备出口")
 	ErrUndo        = errors.New("连接状态或配置已变化，无法撤销此操作")
+
+	errProxyRecovery = errors.New("系统代理设置未能完整恢复，请重试关闭系统代理或停止内核")
+	errTunRecovery   = errors.New("TUN 路由仍待恢复，请重试停止内核")
+	errStopRequired  = errors.New("上次操作未能完整恢复，请先停止内核再重试")
 )
 
 type Engine interface {
@@ -99,6 +103,8 @@ type Manager struct {
 	doc, live        *profile.Document
 	index            *Index
 	journal          bool
+	proxyRecovery    string
+	haltPending      bool
 	terminal         string
 	entry            *network.HTTPProxy
 	terminalRecovery uint64
@@ -150,6 +156,18 @@ func (m *Manager) State() *State          { return m.published.Load() }
 func (m *Manager) Dir() string            { return filepath.Dir(m.files.Path()) }
 func (m *Manager) Access() *access.Bridge { return m.access }
 
+func (m *Manager) recoveryProblem() error {
+	switch {
+	case m.haltPending || m.live != nil && m.live.Version != Version(m.doc):
+		return errStopRequired
+	case m.proxyRecovery != "":
+		return errProxyRecovery
+	case m.journal && (m.live == nil || !m.live.Tun):
+		return errTunRecovery
+	}
+	return nil
+}
+
 func (m *Manager) publish() {
 	st := m.core.Status()
 	s := &State{Document: m.doc, Index: m.index, Running: st.Running && m.live != nil, Process: st, Terminal: m.terminal != "", Problem: m.problem,
@@ -165,6 +183,15 @@ func (m *Manager) publish() {
 	if m.proxy != nil {
 		s.Proxy = m.proxy.Active()
 		s.ProxyTarget = m.proxy.Target()
+	}
+	if s.ProxyTarget != m.proxyRecovery {
+		m.proxyRecovery = ""
+	}
+	if recovery := m.recoveryProblem(); recovery != nil {
+		if s.Problem != "" {
+			s.Problem += "\n"
+		}
+		s.Problem += recovery.Error()
 	}
 	if m.undo != nil {
 		s.Change = m.undo.Change
@@ -183,6 +210,9 @@ func (m *Manager) Start(ctx context.Context, automatic bool) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if m.live != nil && m.core.Status().Running {
+		return m.recoveryProblem()
+	}
 	defer func() {
 		if err != nil {
 			m.problem = err.Error()
@@ -190,9 +220,6 @@ func (m *Manager) Start(ctx context.Context, automatic bool) (err error) {
 		m.publish()
 	}()
 	if m.live != nil {
-		if m.core.Status().Running {
-			return nil
-		}
 		// An explicit resume can race the poll that normally cleans up a
 		// crashed process. Do not reuse its TUN plan or proxy endpoint.
 		if automatic {
@@ -283,18 +310,27 @@ func (m *Manager) Stop(ctx context.Context) error {
 func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
+	first := !m.closed
+	if !first && !m.haltPending && !m.journal && m.proxyRecovery == "" {
 		return nil
 	}
 	m.closed = true
 	var errs []error
-	errs = append(errs, m.releaseOwnedProxy(ctx))
-	errs = append(errs, m.halt(ctx))
+	// A retry must only finish the unfinished steps. In particular, never
+	// stop a new process started by a later owner of the same engine.
+	if first || m.proxyRecovery != "" {
+		errs = append(errs, m.releaseOwnedProxy(ctx))
+	}
+	if first || m.haltPending {
+		errs = append(errs, m.halt(ctx))
+	} else if m.journal {
+		errs = append(errs, m.disarm(ctx))
+	}
 	if m.entry != nil {
 		errs = append(errs, m.entry.Close())
 		m.terminal, m.entry, m.terminalRecovery = "", nil, 0
 	}
-	if m.access != nil {
+	if m.access != nil && !m.haltPending {
 		errs = append(errs, m.access.Close())
 	}
 	m.publish()
@@ -311,7 +347,8 @@ func (m *Manager) stopLocked(ctx context.Context) error {
 }
 func (m *Manager) halt(ctx context.Context) error {
 	err := m.core.Stop(ctx)
-	if m.core.Status().Running {
+	m.haltPending = m.core.Status().Running
+	if m.haltPending {
 		if err == nil {
 			err = errors.New("内核仍在运行，请重试停止")
 		}

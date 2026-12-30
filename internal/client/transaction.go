@@ -63,6 +63,9 @@ func (m *Manager) Apply(ctx context.Context, r *Review) error {
 	if err := m.checkProxyOwner(); err != nil {
 		return err
 	}
+	if err := m.recoveryProblem(); err != nil {
+		return err
+	}
 	proxy := m.terminal == "" && m.proxyActive() && !r.Next.Tun
 	if err := m.applyLocked(ctx, r.File, proxy); err != nil {
 		return err
@@ -98,10 +101,26 @@ func (m *Manager) checkProxyOwner() error {
 }
 
 func (m *Manager) releaseOwnedProxy(ctx context.Context) error {
-	if target := m.ownedTarget(); target != "" && m.proxy != nil && m.proxy.Target() == target {
-		return m.proxy.ReleaseTarget(ctx, target)
+	target := m.ownedTarget()
+	if m.proxyRecovery != "" {
+		target = m.proxyRecovery
+	}
+	if target != "" && m.proxy != nil && m.proxy.Target() == target {
+		return m.trackProxy(target, m.proxy.ReleaseTarget(ctx, target))
 	}
 	return nil
+}
+
+// ProxyMode retains an endpoint when the backend cannot roll back a partial
+// write. Active then means the listener is needed, not a confirmed install.
+func (m *Manager) trackProxy(target string, err error) error {
+	if err != nil && target != "" && m.proxy.Target() == target {
+		m.proxyRecovery = target
+		m.undo = nil
+	} else if m.proxyRecovery == target {
+		m.proxyRecovery = ""
+	}
+	return err
 }
 
 // applyLocked is the sole write path, including immediate tun.enable edits.
@@ -320,7 +339,8 @@ func (m *Manager) setProxy(ctx context.Context, on bool) error {
 		return errors.New("当前系统代理不可用，请检查权限和恢复日志")
 	}
 	if !on {
-		return m.proxy.ReleaseTarget(ctx, m.ownedTarget())
+		target := m.ownedTarget()
+		return m.trackProxy(target, m.proxy.ReleaseTarget(ctx, target))
 	}
 	if m.terminal != "" {
 		return m.proxy.PointAt(ctx, m.terminal)
@@ -340,7 +360,24 @@ func (m *Manager) setProxy(ctx context.Context, on bool) error {
 			return errors.New("请让 mixed-port 监听 127.0.0.1，再启用系统代理")
 		}
 	}
-	return m.proxy.PointAt(ctx, endpoint)
+	if m.proxyRecovery == endpoint {
+		return errProxyRecovery
+	}
+	return m.trackProxy(endpoint, m.proxy.PointAt(ctx, endpoint))
+}
+
+// A proxy-only switch has no Workspace.Apply callback to compensate a
+// cancellation that arrives while the OS is writing the setting.
+func (m *Manager) switchProxy(ctx context.Context, on bool) error {
+	if err := m.setProxy(ctx, on); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		cleanup, cancel := recoveryContext(ctx)
+		defer cancel()
+		return errors.Join(err, m.setProxy(cleanup, !on))
+	}
+	return nil
 }
 
 type Mode string
@@ -389,6 +426,16 @@ func (m *Manager) Switch(ctx context.Context, mode Mode, enabled bool, base stri
 	if err := m.checkProxyOwner(); err != nil {
 		return draft, err
 	}
+	if err := m.recoveryProblem(); err != nil {
+		if err == errProxyRecovery && mode == System && !enabled {
+			if err := m.setProxy(ctx, false); err != nil {
+				return draft, err
+			}
+			m.remember()
+			return draft, nil
+		}
+		return draft, err
+	}
 	if err := m.checkDisk(); err != nil {
 		return draft, err
 	}
@@ -432,7 +479,7 @@ func (m *Manager) Switch(ctx context.Context, mode Mode, enabled bool, base stri
 		path = "tun.enable"
 		merged = edited
 	} else {
-		if err := m.setProxy(ctx, nextProxy); err != nil {
+		if err := m.switchProxy(ctx, nextProxy); err != nil {
 			return draft, err
 		}
 	}
@@ -459,7 +506,7 @@ func (m *Manager) Undo(ctx context.Context, revision uint64, draft []byte) ([]by
 	if err := ctx.Err(); err != nil {
 		return draft, err
 	}
-	if u.group == "" && m.checkProxyOwner() != nil {
+	if u.group == "" && (m.checkProxyOwner() != nil || m.recoveryProblem() != nil) {
 		return draft, ErrUndo
 	}
 	if err := m.checkDisk(); err != nil {
@@ -490,7 +537,7 @@ func (m *Manager) Undo(ctx context.Context, revision uint64, draft []byte) ([]by
 			return draft, err
 		}
 		draft = merged
-	} else if err := m.setProxy(ctx, u.wasProxy); err != nil {
+	} else if err := m.switchProxy(ctx, u.wasProxy); err != nil {
 		return draft, err
 	}
 	m.undo = nil

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"nelan/internal/app"
+	"nelan/internal/profile"
 )
 
 func TestLocalActionsLeaveReplacedProxyAlone(t *testing.T) {
@@ -61,6 +62,123 @@ func TestLocalActionsLeaveReplacedProxyAlone(t *testing.T) {
 			}
 			if !m.proxy.Active() || settings.address != replacement || !m.State().Proxy || m.State().ProxyTarget != m.proxy.Target() {
 				t.Fatal("cleanup released another entry", *core.events)
+			}
+		})
+	}
+}
+
+func TestUnconfirmedLocalProxyRequiresRelease(t *testing.T) {
+	for _, origin := range []string{"off", "tun"} {
+		t.Run(origin, func(t *testing.T) {
+			m, core, _, _, raw := setup(t)
+			ctx := t.Context()
+			proxy := &partialTerminalProxy{fail: true, hold: true}
+			m.proxy = app.NewProxyMode(proxy, nil)
+			if origin == "tun" {
+				var err error
+				raw, err = profile.SetTun(raw, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := apply(t, m, raw); err != nil {
+				t.Fatal(err)
+			}
+			base := m.doc.Version
+			review, err := m.Preview(ctx, "编辑", base, append(bytes.Clone(raw), "# pending\n"...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Switch(ctx, System, true, base, nil); err == nil {
+				t.Fatal("unconfirmed installation reported success")
+			}
+			st := m.State()
+			if !st.Proxy || st.ProxyTarget == "" || st.ProxyTarget != proxy.address || !st.Running || st.Problem == "" || st.Change.Revision != 0 {
+				t.Fatal("lost the listener or failed to report pending recovery", st.Problem)
+			}
+			if origin == "tun" {
+				if _, err := m.endpoint(); err == nil {
+					t.Fatal("served an unapproved configuration")
+				}
+			}
+			assertApproved(t, m, raw)
+			*core.events = nil
+			if _, err := m.Switch(ctx, System, true, base, nil); err == nil {
+				t.Fatal("same target was treated as a successful installation")
+			}
+			if err := m.Start(ctx, false); err == nil {
+				t.Fatal("resume ignored pending recovery")
+			}
+			if err := m.Apply(ctx, review); err == nil || len(*core.events) != 0 {
+				t.Fatal("another change displaced pending recovery", err, *core.events)
+			}
+			if err := m.Stop(ctx); err == nil || !core.status.Running || proxy.address != st.ProxyTarget {
+				t.Fatal("listener stopped before the proxy was restored", err)
+			}
+			proxy.hold, proxy.fail = false, false
+			if origin == "off" {
+				if _, err := m.Switch(ctx, System, false, base, nil); err != nil || m.State().Change.Revision != 0 || !m.State().Running {
+					t.Fatal("recovery became an undoable proxy installation", err)
+				}
+			} else {
+				if err := m.Stop(ctx); err != nil || core.status.Running {
+					t.Fatal("could not stop after restoring the proxy", err)
+				}
+				if err := m.Start(ctx, false); err != nil || !m.State().Tun {
+					t.Fatal("could not resume the approved TUN", err)
+				}
+			}
+			if m.State().Proxy || proxy.address != "" || m.State().Problem != "" {
+				t.Fatal("stale proxy recovery after retry", m.State().Problem)
+			}
+		})
+	}
+}
+
+func TestLocalProxyCancellationAfterWrite(t *testing.T) {
+	m, _, _, _, raw := setup(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	proxy := &partialTerminalProxy{onEnable: func(string) { cancel() }}
+	m.proxy = app.NewProxyMode(proxy, nil)
+	if err := apply(t, m, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Switch(ctx, System, true, m.doc.Version, nil); !errors.Is(err, context.Canceled) || proxy.address != "" || m.State().Proxy || m.State().Change.Revision != 0 {
+		t.Fatal("uncommitted proxy survived cancellation", err)
+	}
+}
+
+func TestCloseRetriesOnlyPendingNetworkCleanup(t *testing.T) {
+	for _, mode := range []Mode{System, Tunnel} {
+		t.Run(string(mode), func(t *testing.T) {
+			m, core, settings, guard, raw := setup(t)
+			ctx := t.Context()
+			g := &journalGuard{guardTest: guard}
+			m.guard = g
+			if err := apply(t, m, raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Switch(ctx, mode, true, m.doc.Version, nil); err != nil {
+				t.Fatal(err)
+			}
+			settings.hold = true
+			g.recoverFail = 2
+			for range 2 {
+				if err := m.Close(ctx); err == nil || m.State().Problem == "" || core.status.Running {
+					t.Fatal("incomplete shutdown reported success", err, *core.events)
+				}
+				if err := m.Start(ctx, false); !errors.Is(err, net.ErrClosed) {
+					t.Fatal("failed close allowed a restart", err)
+				}
+			}
+			settings.hold = false
+			*core.events = nil
+			if err := m.Close(ctx); err != nil || m.journal || g.pending || settings.address != "" || m.State().Problem != "" {
+				t.Fatal("shutdown did not finish recovery", err, *core.events)
+			}
+			if err := m.Close(ctx); err != nil || len(*core.events) != 1 {
+				t.Fatal("shutdown repeated completed work", err, *core.events)
 			}
 		})
 	}
