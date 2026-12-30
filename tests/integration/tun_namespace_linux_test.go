@@ -29,70 +29,13 @@ import (
 	"nelan/tests/testutil"
 )
 
-// This opt-in test re-execs itself as the same non-root user in NEW user
-// and network namespaces. There is no host-facing adapter. Never run the
-// actual fixture in the caller's namespace, even if given a root shell.
 func TestMihomoIsolatedLinuxTUN(t *testing.T) {
-	const child = "NELAN_NETNS_PARENT"
-	bin := os.Getenv("NELAN_MIHOMO_TEST_BINARY")
-	if bin == "" {
-		t.Skip("set NELAN_MIHOMO_TEST_BINARY to a local Linux core")
-	}
-	if !filepath.IsAbs(bin) || os.Getuid() == 0 || os.Geteuid() != os.Getuid() {
-		t.Fatal("run as an ordinary user with an absolute path to the test binary")
-	}
-	if os.Getenv(child) == "" {
-		exe, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "unshare", "--user", "--map-current-user", "--net", "--keep-caps", "--",
-			exe, "-test.v", "-test.run=^TestMihomoIsolatedLinuxTUN$", "-test.timeout=80s")
-		cmd.Env = []string{
-			"HOME=" + t.TempDir(), "TMPDIR=" + os.TempDir(), "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C",
-			"NELAN_MIHOMO_TEST_BINARY=" + bin, child + "=" + strconv.Itoa(os.Getpid()),
-		}
-		// The child is deliberately unable to inspect the outer user's
-		// /proc entries. Pass the namespace identities before isolation.
-		for _, ns := range []string{"net", "user"} {
-			id, err := os.Readlink("/proc/self/ns/" + ns)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd.Env = append(cmd.Env, child+"_"+ns+"="+id)
-		}
-		data, err := cmd.CombinedOutput()
-		t.Logf("%s", data)
-		if err != nil {
-			t.Fatal("isolated run", err)
-		}
-		return
-	}
-	parent := strconv.Itoa(os.Getppid())
-	if os.Getenv(child) != parent || parent == "1" {
-		t.Fatal("unexpected launcher")
-	}
-	for _, ns := range []string{"net", "user"} {
-		self, err := os.Readlink("/proc/self/ns/" + ns)
-		outer := os.Getenv(child + "_" + ns)
-		if err != nil || !strings.HasPrefix(outer, ns+":[") || self == outer {
-			t.Fatalf("%s namespace was not isolated (%v)", ns, err)
-		}
-	}
-	data, err := os.ReadFile("/proc/self/uid_map")
-	if err != nil || strings.Join(strings.Fields(string(data)), " ") != fmt.Sprintf("%d %d 1", os.Getuid(), os.Getuid()) {
-		t.Fatal("unexpected user mapping", err)
-	}
-	ifaces, err := net.Interfaces()
-	if err != nil || len(ifaces) != 1 || ifaces[0].Name != "lo" || ifaces[0].Flags&net.FlagUp != 0 {
-		t.Fatal("expected an empty namespace with only an inactive loopback interface", err)
-	}
-	tunFixture(t, bin)
-	// Last: leave an intentionally ambiguous set in this disposable
-	// namespace. The OS discards it when the isolated process exits.
-	replacedPolicyFixture(t, bin)
+	testutil.IsolatedNetwork(t, func(t *testing.T, bin string) {
+		tunFixture(t, bin)
+		// Last: leave an intentionally ambiguous set in this disposable
+		// namespace. The OS discards it when the isolated process exits.
+		replacedPolicyFixture(t, bin)
+	})
 }
 
 func replacedPolicyFixture(t *testing.T, bin string) {
@@ -148,7 +91,6 @@ func namespaceIP(t *testing.T, args ...string) string {
 
 func tunFixture(t *testing.T, bin string) {
 	ctx := t.Context()
-	namespaceIP(t, "link", "set", "lo", "up")
 	namespaceIP(t, "link", "add", "nl-dummy0", "type", "dummy")
 	namespaceIP(t, "link", "set", "nl-dummy0", "up")
 	namespaceIP(t, "addr", "add", "192.0.2.10/24", "dev", "nl-dummy0")
