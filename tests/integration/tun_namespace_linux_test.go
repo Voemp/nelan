@@ -5,9 +5,12 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"nelan/internal/client"
 	"nelan/internal/mihomo"
@@ -157,7 +162,19 @@ func tunFixture(t *testing.T, bin string) {
 		t.Fatal(err)
 	}
 	t.Logf("TUN %s index %d, %d routes, %d policy rules", e.Device, e.Index, len(e.Routes), len(e.Rules))
-	t.Log(namespaceIP(t, "-br", "addr"), rules())
+	if i, err := net.InterfaceByName(e.Device); err != nil || i.MTU != 1400 {
+		t.Fatal("TUN MTU", i, err)
+	}
+	for _, dest := range []string{"192.0.2.33", "2001:db8:1::33"} {
+		if route := namespaceIP(t, "route", "get", dest); !strings.Contains(route, "dev nl-dummy0") {
+			t.Fatal("local segment was captured", route)
+		}
+	}
+	for _, family := range []string{"4", "6"} {
+		t.Run("IPv"+family, func(t *testing.T) {
+			tunRoundTrip(t, core, family)
+		})
+	}
 	if err := switchTun(false); err != nil {
 		t.Fatal("TUN disable", err)
 	}
@@ -170,6 +187,149 @@ func tunFixture(t *testing.T, bin string) {
 	after := namespaceIP(t, "-4", "route", "show", "table", "main") + "\n" + namespaceIP(t, "-6", "route", "show", "table", "main")
 	if after != before || rules() != baseline {
 		t.Fatal("routes or rules not restored", before, after, baseline, rules())
+	}
+}
+
+func tunDNS(t *testing.T, proto, resolver, name string, kind dnsmessage.Type) netip.Addr {
+	t.Helper()
+	c, err := net.DialTimeout(proto, resolver, 3*time.Second)
+	if err != nil {
+		t.Fatal(proto, resolver, err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+	q := dnsmessage.Message{Header: dnsmessage.Header{ID: 934, RecursionDesired: true}, Questions: []dnsmessage.Question{{
+		Name: dnsmessage.MustNewName(name + "."), Type: kind, Class: dnsmessage.ClassINET,
+	}}}
+	wire, err := q.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := strings.HasPrefix(proto, "tcp")
+	if stream {
+		wire = append(binary.BigEndian.AppendUint16(nil, uint16(len(wire))), wire...)
+	}
+	if _, err := c.Write(wire); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4096)
+	var n int
+	if stream {
+		if _, err := io.ReadFull(c, buf[:2]); err != nil {
+			t.Fatal(err)
+		}
+		n = int(binary.BigEndian.Uint16(buf))
+		if n > len(buf) {
+			t.Fatal("unexpected DNS size", n)
+		}
+		_, err = io.ReadFull(c, buf[:n])
+	} else {
+		n, err = c.Read(buf)
+	}
+	if err != nil {
+		t.Fatal(proto, resolver, err)
+	}
+	var msg dnsmessage.Message
+	if err := msg.Unpack(buf[:n]); err != nil || msg.ID != q.ID || !msg.Response || msg.RCode != dnsmessage.RCodeSuccess || len(msg.Answers) != 1 || msg.Answers[0].Header.Type != kind {
+		t.Fatalf("unexpected response %s %s %v %+v", proto, resolver, err, msg)
+	}
+	switch r := msg.Answers[0].Body.(type) {
+	case *dnsmessage.AResource:
+		return netip.AddrFrom4(r.A)
+	case *dnsmessage.AAAAResource:
+		return netip.AddrFrom16(r.AAAA)
+	default:
+		t.Fatal("unexpected answer type")
+		return netip.Addr{}
+	}
+}
+
+func tunRoundTrip(t *testing.T, core *mihomo.Engine, family string) {
+	host := "echo" + family + ".test"
+	resolver, loop, prefix, kind := "198.18.0.2:53", "127.0.0.1", "198.18.0.0/16", dnsmessage.TypeA
+	if family == "6" {
+		resolver, loop, prefix, kind = "[fdfe:dcba:9876::2]:53", "::1", "fd42:beef::/96", dnsmessage.TypeAAAA
+	}
+	ip := tunDNS(t, "udp"+family, resolver, host, kind)
+	if !netip.MustParsePrefix(prefix).Contains(ip) || tunDNS(t, "tcp"+family, resolver, host, kind) != ip {
+		t.Fatal("DNS transports returned inconsistent fake IP", ip)
+	}
+	if route := namespaceIP(t, "route", "get", ip.String()); !strings.Contains(route, "dev nl-tun0") {
+		t.Fatal("virtual destination not routed to the TUN", route)
+	}
+	// Direct outbounds terminate only at the loopback servers below.
+	// The applications address the virtual IP, never the echo listeners.
+	deadline := time.Now().Add(6 * time.Second)
+	tcp, err := net.ListenTCP("tcp"+family, &net.TCPAddr{IP: net.ParseIP(loop)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	_ = tcp.SetDeadline(deadline)
+	udp, err := net.ListenUDP("udp"+family, &net.UDPAddr{IP: net.ParseIP(loop)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	_ = udp.SetDeadline(deadline)
+	for _, proto := range []string{"tcp", "udp"} {
+		port := tcp.Addr().(*net.TCPAddr).Port
+		if proto == "udp" {
+			port = udp.LocalAddr().(*net.UDPAddr).Port
+		}
+		addr := net.JoinHostPort(ip.String(), strconv.Itoa(port))
+		c, err := net.DialTimeout(proto+family, addr, 3*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_ = c.SetDeadline(deadline)
+		payload := bytes.Repeat([]byte("nelan"+proto), 100)
+		if _, err := c.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, len(payload))
+		if proto == "tcp" {
+			peer, acceptErr := tcp.AcceptTCP()
+			if acceptErr != nil {
+				t.Fatal("loopback accept", acceptErr)
+			}
+			defer peer.Close()
+			_ = peer.SetDeadline(deadline)
+			if _, err = io.ReadFull(peer, got); err == nil {
+				_, err = peer.Write(got)
+			}
+		} else {
+			var src *net.UDPAddr
+			var n int
+			if n, src, err = udp.ReadFromUDP(got); err == nil {
+				_, err = udp.WriteToUDP(got[:n], src)
+			}
+		}
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatal(proto, "outbound", err)
+		}
+		clear(got)
+		if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, payload) {
+			t.Fatal(proto, "return", err)
+		}
+		snap, err := core.Snapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, row := range snap.Connections {
+			md := row.Metadata
+			if md.Host == host && md.Network == proto && md.DestinationPort == strconv.Itoa(port) &&
+				strings.EqualFold(md.Type, "tun") && row.Rule == "Domain" && row.RulePayload == host &&
+				len(row.Chains) == 1 && row.Chains[0] == "DIRECT" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("missing exact rule or ingress", proto, host, snap.Connections)
+		}
+		t.Logf("%s%s %s via %s, %d bytes returned, TUN -> Domain -> DIRECT", proto, family, host, ip, len(got))
 	}
 }
 
