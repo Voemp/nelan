@@ -10,9 +10,24 @@ import (
 func TestNotificationBoundToOneOutage(t *testing.T) {
 	ctx, n := t.Context(), newLoopNet()
 	notices := make(chan Notification, 8)
+	retired := make(chan uint64, 8)
 	a := n.start(t, "A", newEcho(t).Options)
 	c := n.start(t, "C", newEcho(t).Options)
-	b := n.start(t, "B", Options{Notify: func(ev Notification) { notices <- ev }})
+	b := n.start(t, "B", Options{
+		Notify:             func(ev Notification) { notices <- ev },
+		RetireNotification: func(revision uint64) { retired <- revision },
+	})
+	expectRetired := func(exit ExitSelection) {
+		t.Helper()
+		select {
+		case revision := <-retired:
+			if revision != exit.Revision {
+				t.Fatalf("withdrew outage %d instead of %d", revision, exit.Revision)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("outage %d remains visible", exit.Revision)
+		}
+	}
 	for _, host := range []*Service{a, c} {
 		must(t, host.SetPermissions("B", Permissions{Exit: true}))
 		must(t, host.SetSharing(true))
@@ -63,8 +78,12 @@ func TestNotificationBoundToOneOutage(t *testing.T) {
 	if err := b.CheckExit(ctx, first); !errors.Is(err, ErrDenied) || b.Snapshot().Selection() != first {
 		t.Fatalf("online without a grant changed the outage: %v", err)
 	}
+	if len(retired) != 0 {
+		t.Fatal("outage dismissed before verifying the grant")
+	}
 	must(t, a.SetPermissions("B", Permissions{Exit: true}))
 	must(t, b.CheckExit(ctx, first))
+	expectRetired(first)
 	if st := b.Snapshot(); st.Blocked || !st.Recovered || st.Exit.ID != "A" {
 		t.Fatalf("did not verify and recover A: %+v", st)
 	}
@@ -73,6 +92,7 @@ func TestNotificationBoundToOneOutage(t *testing.T) {
 	second := pause("A")
 	stale(first)
 	must(t, b.UseRemote(ctx, "C", acceptSwitch))
+	expectRetired(second)
 	third := pause("C")
 	stale(second)
 	canceled, cancel := context.WithCancel(ctx)
@@ -87,7 +107,11 @@ func TestNotificationBoundToOneOutage(t *testing.T) {
 	if _, err := b.DialContext(ctx, "tcp", "blocked.test:443"); !errors.Is(err, ErrBlocked) || b.Snapshot().Selection() != third {
 		t.Fatal("failed release did not preserve blocking")
 	}
+	if len(retired) != 0 {
+		t.Fatal("failed release dismissed the outage")
+	}
 	must(t, b.ConfirmDirectFor(ctx, third, acceptSwitch))
+	expectRetired(third)
 	stale(third)
 	n.online("C", true)
 	must(t, b.Check(ctx))

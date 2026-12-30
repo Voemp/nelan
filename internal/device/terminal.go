@@ -83,6 +83,7 @@ func (s *Service) UseRemote(ctx context.Context, id string, apply Takeover) erro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.retireOutageLocked()
 	s.stopLocked()
 	s.state.ExitRevision++
 	s.state.Mode, s.state.Blocked, s.state.Recovered = Remote, false, false
@@ -142,6 +143,7 @@ func (s *Service) confirmDirect(ctx context.Context, expected *ExitSelection, ap
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.retireOutageLocked()
 	s.stopLocked()
 	s.state.Mode, s.state.Blocked, s.state.Recovered = Direct, false, false
 	s.state.Exit, s.state.Reason = Exit{}, ""
@@ -175,9 +177,18 @@ func (s *Service) pauseLocked(exit Exit, err error) {
 	}
 }
 
+// Retire only after a successful transition. A host becoming visible again
+// without restoring its grant must leave the warning in place.
+func (s *Service) retireOutageLocked() {
+	if retire := s.opts.RetireNotification; retire != nil && s.state.Blocked && s.state.Mode == Remote {
+		go retire(s.state.ExitRevision)
+	}
+}
+
 func (s *Service) resumeLocked(exit Exit) {
 	st := &s.state
 	if st.Blocked {
+		s.retireOutageLocked()
 		st.ExitRevision++
 		st.Recovered = true
 	}

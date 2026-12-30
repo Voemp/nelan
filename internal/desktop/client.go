@@ -29,6 +29,7 @@ type runtimeOptions struct {
 	service     *app.Service
 	modes       workspace.NetworkOptions
 	notify      func(device.Notification)
+	retire      func(uint64)
 	guard       client.Guard
 }
 
@@ -79,7 +80,7 @@ func newClient(o runtimeOptions) (*workspace.ClientOptions, error) {
 	}
 	opts := &workspace.ClientOptions{Manager: m, Dir: o.dir, Secrets: o.secrets, SetTheme: applyTheme}
 	mesh, err := device.New(device.Options{
-		Dir: o.dir, Secrets: o.secrets, Notify: o.notify,
+		Dir: o.dir, Secrets: o.secrets, Notify: o.notify, RetireNotification: o.retire,
 		Ready: m.Ready, DialContext: m.DialContext, MihomoSnapshot: engine.Snapshot,
 		IsProtected: func(address string) bool { return bridge.Protected("tcp", address) },
 		DialPeer:    bridge.DialDevice,

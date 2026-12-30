@@ -258,6 +258,7 @@ func runMain() bool {
 		notices := deviceNotifications{showWindow: showMainWindow, open: ctrl.ShowDeviceNotification}
 		run := runtimeOptions{dir: appDir, binary: helperExecutable(resources, "mihomo", mygo.App.IsPackaged()),
 			secrets: secrets, service: service, modes: options, guard: newGuard(appDir),
+			retire: notices.presenter.RetireThrough,
 			notify: func(ev device.Notification) {
 				if isolatedDesktop || !mygo.NotificationsSupported() {
 					return

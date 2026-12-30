@@ -58,6 +58,9 @@ type Options struct {
 	Config      func(context.Context) ([]byte, error)
 	Diagnostics func(context.Context) ([]byte, error)
 	Notify      func(Notification)
+	// RetireNotification withdraws a resolved outage, including a system
+	// banner still waiting for permission. Workers may arrive out of order.
+	RetireNotification func(revision uint64)
 }
 
 type Notification struct {
