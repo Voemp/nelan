@@ -50,7 +50,7 @@ func (v *clientView) shortcuts() {
 	ui.Shortcut(ui.Cmd, ui.KeyB, v.collapse)
 	ui.Shortcut(ui.Cmd, ui.KeyK, v.openSearch)
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { v.navigate(PageSettings) })
-	ui.Shortcut(ui.Cmd, ui.KeyPeriod, func() { v.navigate(PageSettings) })
+	ui.Shortcut(ui.Cmd, ui.KeyPeriod, func() { v.expandEditor(v.w.activePage.Peek() != PageEditor) })
 	ui.Shortcut(ui.Cmd, ui.KeyS, v.editor.Preview)
 	ui.Shortcut(ui.Cmd, ui.KeyN, func() {
 		if v.enabled.Peek() && v.w.form.Peek() == nil {

@@ -191,6 +191,10 @@ func (w *liveClient) exerciseCore() {
 	}
 	apply(raw)
 	w.shot("home")
+	w.key("CmdOrCtrl+.")
+	w.wait("editor-history")
+	w.key("CmdOrCtrl+.")
+	w.wait("core-power")
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

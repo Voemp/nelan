@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -39,6 +40,7 @@ func TestClientLocalNetworkRetryKeepsWorkingCore(t *testing.T) {
 		t.Fatal("inconsistent local recovery controls", w.Texts())
 	}
 	w.Resize(840, 560)
+	w.Advance(200 * time.Millisecond)
 	captureTerminal(t, w, "local-retry")
 	w.press("重试恢复")
 	if !w.HasText("本机直连") || !w.HasText("不会启动内核") {

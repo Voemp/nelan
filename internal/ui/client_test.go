@@ -190,6 +190,38 @@ func TestClientCompactWelcomeAndAccess(t *testing.T) {
 	}
 }
 
+func TestClientEditorShortcutReturnsToPageAndPreservesDraft(t *testing.T) {
+	w := mountClient(t, 1360, 860)
+	w.importFile()
+	w.press("规则")
+	w.Resize(840, 560)
+	w.Advance(240 * time.Millisecond)
+	for _, label := range []string{"设置", "收起侧边栏", "放大编辑器"} {
+		if r, ok := w.Find(label); !ok || r.Y < 0 || r.Y+r.H > 560 {
+			t.Fatalf("%s after resize: %v", label, r)
+		}
+	}
+	w.Key(ui.Cmd, ui.KeyPeriod)
+	w.await("放大编辑器", func() bool { return w.has("返回工作区") })
+	if err := w.Focus("最终配置 YAML，可直接编辑"); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(ui.Cmd, ui.KeyA)
+	w.Type(uiSample + "# shortcut draft\n")
+	w.Advance(240 * time.Millisecond)
+	w.Key(ui.Cmd, ui.KeyPeriod)
+	w.await("回到规则", func() bool { return w.has("上游差异") && w.has("放大编辑器") && w.has("草稿") })
+	w.Key(ui.Cmd, ui.KeyComma)
+	w.await("打开设置", func() bool { return w.has("外观与配置") })
+	w.Key(ui.Cmd, ui.KeyPeriod)
+	w.await("保留草稿", func() bool { return w.has("返回工作区") && w.has("草稿") })
+	w.Key(ui.Cmd, ui.KeyZ)
+	w.Advance(240 * time.Millisecond)
+	if w.has("草稿") || string(w.Manager.State().Document.Raw) != uiSample {
+		t.Fatal("editor lost undo history or wrote to disk", w.Texts())
+	}
+}
+
 func TestClientDraftChangedDuringReview(t *testing.T) {
 	w := mountClient(t, 1080, 700)
 	w.importFile()
