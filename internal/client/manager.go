@@ -38,6 +38,7 @@ type Engine interface {
 	Snapshot(context.Context) (mihomo.Snapshot, error)
 	Check(context.Context, []byte) error
 	Apply(context.Context, []byte) error
+	Reload(context.Context, []byte) error
 	Stop(context.Context) error
 	Select(context.Context, string, string) error
 	Delay(context.Context, string, string, time.Duration) (time.Duration, error)

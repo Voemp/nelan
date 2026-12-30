@@ -51,6 +51,12 @@ func (f *fakeCore) Apply(ctx context.Context, raw []byte) error {
 	f.name = "DIRECT"
 	return nil
 }
+func (f *fakeCore) Reload(ctx context.Context, raw []byte) error {
+	if !f.status.Running {
+		return mihomo.ErrNotRunning
+	}
+	return f.Apply(ctx, raw)
+}
 func (f *fakeCore) Stop(context.Context) error {
 	f.raw = nil
 	f.status = mihomo.Status{}

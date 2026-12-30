@@ -286,13 +286,15 @@ func (m *Manager) prepareActivation(ctx context.Context, d *profile.Document, pr
 func (m *Manager) loadCore(ctx context.Context, d *profile.Document, proxy bool) error {
 	previous := m.live
 	started := time.Now()
+	apply := m.core.Apply
 	if previous != nil {
 		if !m.core.Status().Running {
 			return mihomo.ErrExited
 		}
 		m.history.Change(started, "")
+		apply = m.core.Reload
 	}
-	if err := m.core.Apply(ctx, d.Raw); err != nil {
+	if err := apply(ctx, d.Raw); err != nil {
 		if previous != nil && m.core.Status().Running {
 			m.history.Change(time.Now(), previous.Version)
 		}

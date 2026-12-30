@@ -108,12 +108,26 @@ func (e *Engine) Version(ctx context.Context) (string, error) {
 // Apply preflights the exact bytes before starting a child or hot-reloading it.
 // The request context controls the operation, not the life of a running core.
 func (e *Engine) Apply(ctx context.Context, raw []byte) error {
-	return e.configure(ctx, raw, true)
+	return e.configure(ctx, raw, applyConfig)
 }
+
+// Reload only targets the running instance. A caller restoring a previously
+// active configuration must not accidentally start a new child after a crash.
+func (e *Engine) Reload(ctx context.Context, raw []byte) error {
+	return e.configure(ctx, raw, reloadOnly)
+}
+
+type configAction uint8
+
+const (
+	checkOnly configAction = iota
+	applyConfig
+	reloadOnly
+)
 
 // Serialize validation and mutation of a shared resource directory. Stop can
 // cancel a standalone Check just as it can interrupt the preflight of Apply.
-func (e *Engine) configure(ctx context.Context, raw []byte, apply bool) error {
+func (e *Engine) configure(ctx context.Context, raw []byte, action configAction) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	op := &operation{cancel: cancel, done: make(chan struct{})}
@@ -122,8 +136,12 @@ func (e *Engine) configure(ctx context.Context, raw []byte, apply bool) error {
 		e.mu.Unlock()
 		return ErrBusy
 	}
-	e.pending = op
 	s := e.current
+	if action == reloadOnly && (s == nil || !e.status.Running || s.ctx.Err() != nil) {
+		e.mu.Unlock()
+		return ErrNotRunning
+	}
+	e.pending = op
 	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()
@@ -133,7 +151,7 @@ func (e *Engine) configure(ctx context.Context, raw []byte, apply bool) error {
 	}()
 
 	want, err := e.check(ctx, raw)
-	if err != nil || !apply {
+	if err != nil || action == checkOnly {
 		return err
 	}
 	if s == nil {
@@ -156,12 +174,12 @@ func (e *Engine) configure(ctx context.Context, raw []byte, apply bool) error {
 		}
 		return err
 	}
-	if s.ctx.Err() != nil {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.current != s || s.ctx.Err() != nil {
 		return ErrNotRunning
 	}
-	e.mu.Lock()
 	s.raw, s.want = bytes.Clone(raw), want
-	e.mu.Unlock()
 	return nil
 }
 

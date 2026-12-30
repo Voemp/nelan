@@ -25,7 +25,13 @@ type viewEngine struct {
 	choice string
 }
 
-func (f *viewEngine) Status() mihomo.Status                     { return f.status }
+func (f *viewEngine) Status() mihomo.Status { return f.status }
+func (f *viewEngine) Reload(ctx context.Context, raw []byte) error {
+	if !f.status.Running {
+		return mihomo.ErrNotRunning
+	}
+	return f.Apply(ctx, raw)
+}
 func (f *viewEngine) Check(ctx context.Context, _ []byte) error { return ctx.Err() }
 func (f *viewEngine) Apply(ctx context.Context, _ []byte) error {
 	f.status = mihomo.Status{Running: true, StartedAt: time.Now(), PID: 8, Version: "v1.19.36"}

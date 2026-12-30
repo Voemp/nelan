@@ -166,7 +166,7 @@ func TestRealLifecycle(t *testing.T) {
 		t.Fatal("invalid config displaced working sidecar")
 	}
 	next := localConfig(localPort(t))
-	if err := e.Apply(ctx, next); err != nil {
+	if err := e.Reload(ctx, next); err != nil {
 		t.Fatal(err)
 	}
 	if e.Status() != started {
@@ -230,10 +230,20 @@ func TestRealUnexpectedExitAndRestart(t *testing.T) {
 	if got := e.Status(); got.Running || got.LastError != ErrExited.Error() || e.Done() != nil {
 		t.Fatalf("exit status %+v", got)
 	}
+	if err := e.Reload(ctx, raw); !errors.Is(err, ErrNotRunning) || e.Status().Running || e.Done() != nil {
+		t.Fatal("reload attempted to revive a stopped sidecar", err)
+	}
 	if err := e.Apply(ctx, raw); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.Status(); !got.Running || got.LastError != "" {
 		t.Fatalf("restart status %+v", got)
+	}
+}
+
+func TestReloadNeverRunsPreflightWhenStopped(t *testing.T) {
+	e := New(t.TempDir(), "")
+	if err := e.Reload(t.Context(), nil); !errors.Is(err, ErrNotRunning) || e.pending != nil {
+		t.Fatal("reload attempted validation or left an operation pending", err)
 	}
 }

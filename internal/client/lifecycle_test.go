@@ -16,9 +16,10 @@ import (
 // boundary. No child process, system setting or real route is involved.
 type lifecycleCore struct {
 	*fakeCore
-	afterCheck func()
-	afterApply func() error
-	stop       func(context.Context) error
+	afterCheck   func()
+	beforeReload func()
+	afterApply   func() error
+	stop         func(context.Context) error
 }
 
 func (c *lifecycleCore) Check(ctx context.Context, raw []byte) error {
@@ -41,6 +42,16 @@ func (c *lifecycleCore) Apply(ctx context.Context, raw []byte) error {
 	return nil
 }
 
+func (c *lifecycleCore) Reload(ctx context.Context, raw []byte) error {
+	if c.beforeReload != nil {
+		c.beforeReload()
+	}
+	if !c.status.Running {
+		return mihomo.ErrNotRunning
+	}
+	return c.Apply(ctx, raw)
+}
+
 func (c *lifecycleCore) Stop(ctx context.Context) error {
 	if c.stop != nil {
 		return c.stop(ctx)
@@ -61,7 +72,7 @@ func assertApproved(t *testing.T, m *Manager, raw []byte) {
 }
 
 func TestApplyNeverRestartsExitedCore(t *testing.T) {
-	for _, stage := range []string{"before-check", "during-check", "apply-error", "apply-success"} {
+	for _, stage := range []string{"before-check", "during-check", "before-reload", "apply-error", "apply-success"} {
 		t.Run(stage, func(t *testing.T) {
 			m, core, settings, _, raw := setup(t)
 			if err := apply(t, m, raw); err != nil {
@@ -82,6 +93,8 @@ func TestApplyNeverRestartsExitedCore(t *testing.T) {
 				exit()
 			case "during-check":
 				probe.afterCheck = exit
+			case "before-reload":
+				probe.beforeReload = exit
 			default:
 				wantApplies = 1
 				probe.afterApply = func() error {

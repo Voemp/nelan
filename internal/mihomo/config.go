@@ -60,7 +60,7 @@ func inspect(raw []byte) (inbounds, error) {
 // running core's configuration. Referenced resources must be approved
 // by the caller before passing the configuration to Mihomo, even for -t.
 func (e *Engine) Check(ctx context.Context, raw []byte) error {
-	return e.configure(ctx, raw, false)
+	return e.configure(ctx, raw, checkOnly)
 }
 
 func (e *Engine) check(ctx context.Context, raw []byte) (inbounds, error) {
