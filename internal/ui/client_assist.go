@@ -29,6 +29,8 @@ func (v *clientView) selectedEvidence() assist.Selection {
 		n.Role = "exit"
 	}
 	switch {
+	case s.NetworkRecovery != 0 || s.TerminalRecovery != 0:
+		n.Scope = "unknown"
 	case s.Proxy:
 		n.Scope = "system-proxy"
 	case s.Tun:

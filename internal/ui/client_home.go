@@ -19,13 +19,35 @@ import (
 
 const PageStart PageID = "start"
 
+func (v *clientView) networkPending() bool { return v.state.Get().NetworkRecovery != 0 }
+
+func (v *clientView) networkRecoveryBanner() {
+	ui.Show(v.networkPending, func() {
+		ui.Row().Style(clientRow, s.Background(kit.Tokens.WarningSoft), s.Padding(6, 16)).Children(func() {
+			kit.Icon(kit.IconAlert, 16, kit.Tokens.Warning)
+			ui.Text(func() string { return v.state.Get().Problem }).Style(kit.TextBody, s.Grow(1), s.MinWidth(0), s.MaxLines(3))
+			action("重试恢复", "network-retry", kit.ButtonSecondary, v.confirmNetworkRecovery, kit.WithDisabled(v.busy))
+		})
+	})
+}
+
+func (v *clientView) confirmNetworkRecovery() {
+	recovery := v.state.Peek().NetworkRecovery
+	v.ask("恢复本机网络设置", "只重试还原本次未清理的代理或路由。若内核未能停止或运行版本不一致，将停止本机内核。部分连接会中断，应用可能改为本机直连。不会启动内核或改写配置。", "确认恢复", func() {
+		v.do("正在恢复网络设置", func(ctx context.Context) error {
+			return v.Manager.RetryNetworkRecovery(ctx, recovery)
+		}, func() { kit.ToastSuccess(v.c, "本机网络设置已恢复") })
+	})
+}
+
 func (v *clientView) home() {
 	if v.w.options.StartupError != "" {
 		ui.Text(v.w.options.StartupError).Style(kit.TextBody, s.TextColor(kit.Tokens.Danger), s.Width(s.Fill), s.Padding(10, 18))
 	}
+	v.networkRecoveryBanner()
 	ui.Show(func() bool {
 		st := v.state.Get()
-		return st.TerminalRecovery == 0 && (st.DiskChanged || st.Problem != "")
+		return st.NetworkRecovery == 0 && st.TerminalRecovery == 0 && (st.DiskChanged || st.Problem != "")
 	}, func() {
 		ui.Row().Style(clientRow, s.Background(kit.Tokens.WarningSoft), s.Padding(6, 16)).Children(func() {
 			kit.Icon(kit.IconAlert, 16, kit.Tokens.Warning)
@@ -147,6 +169,10 @@ func (v *clientView) toggleMesh() {
 }
 
 func (v *clientView) power() {
+	if v.state.Peek().NetworkRecovery != 0 {
+		v.confirmNetworkRecovery()
+		return
+	}
 	if v.state.Peek().Running {
 		v.ask("停止本机内核", "将解除本机系统代理或 TUN 接管，已有代理连接会断开。已授权的远程终端将暂停转发。", "停止内核", func() {
 			v.do("正在恢复网络设置", v.Manager.Stop, nil)
@@ -172,21 +198,23 @@ func (v *clientView) dashboard() {
 		ui.Row().Style(clientRow).Children(func() {
 			ui.Text("首页").Style(kit.TextHeading)
 			ui.Text(func() string {
-				if v.applied.Get() && v.state.Get().Running {
+				if v.applied.Get() && v.state.Get().Running && !v.networkPending() {
 					return "已校验并启用  ·  " + v.version()
 				}
 				return "config.yaml  ·  " + v.version()
 			}).Style(kit.TextCaption, s.Grow(1), clipLabel, s.When(v.applied.Get, s.TextColor(kit.Tokens.Success)))
 			action("应用连不上", "home-app-issue", kit.ButtonGhost, v.appProblem)
 			action("安全接入", "home-access", kit.ButtonGhost, func() { v.navigate(PageAccess) }, kit.WithIcon(kit.IconShield))
-			kit.Button(func() string {
-				if v.state.Get().Running {
-					return "停止内核"
-				}
-				return "启动内核"
-			},
-				kit.WithIcon(kit.IconPower), kit.WithKey("core-power"), kit.WithSize(kit.SizeSM),
-				kit.WithDisabled(v.busy), kit.WithOnClick(v.power))
+			ui.Show(func() bool { return !v.networkPending() }, func() {
+				kit.Button(func() string {
+					if v.state.Get().Running {
+						return "停止内核"
+					}
+					return "启动内核"
+				},
+					kit.WithIcon(kit.IconPower), kit.WithKey("core-power"), kit.WithSize(kit.SizeSM),
+					kit.WithDisabled(v.busy), kit.WithOnClick(v.power))
+			})
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Height(func() float32 {
 			if compact() {
@@ -202,6 +230,9 @@ func (v *clientView) dashboard() {
 			hero.Children(func() {
 				ui.Text(func() string {
 					st := v.state.Get()
+					if st.NetworkRecovery != 0 {
+						return "本机网络待恢复"
+					}
 					if !st.Running {
 						return "内核已停止"
 					}
@@ -245,8 +276,12 @@ func (v *clientView) dashboard() {
 					kit.ControlledSwitch(check, func() bool { return v.busy() || disable() }, run, "", key, kit.WithAriaLabel(title))
 				})
 			}
-			mode("系统代理", "client-proxy", func() bool { return v.state.Get().Proxy }, func() bool { return !v.state.Get().Running || v.w.options.Proxy == nil }, func() { v.toggle(client.System) })
-			mode("TUN", "client-tun", func() bool { return v.state.Get().Tun }, func() bool { return !v.state.Get().Running }, func() { v.toggle(client.Tunnel) })
+			ui.Show(v.networkPending, func() {
+				ui.Text("系统代理与 TUN 暂不可切换").Style(kit.TextMuted, s.Grow(2), s.Basis(0), clipLabel)
+			}, func() {
+				mode("系统代理", "client-proxy", func() bool { return v.state.Get().Proxy }, func() bool { return !v.state.Get().Running || v.w.options.Proxy == nil }, func() { v.toggle(client.System) })
+				mode("TUN", "client-tun", func() bool { return v.state.Get().Tun }, func() bool { return !v.state.Get().Running }, func() { v.toggle(client.Tunnel) })
+			})
 			mode("Tailscale", "client-mesh", func() bool { return v.mesh.Get().Enabled }, func() bool { return v.Mesh == nil }, v.toggleMesh)
 		})
 		v.graph(false)

@@ -98,6 +98,13 @@ func render(t *testing.T, tt *ui.Tester, stage string) {
 	}
 }
 
+func TestDiagnosticsRecoveryDoesNotClaimConfirmedProxy(t *testing.T) {
+	text := diagnostics([]byte(`{"running":true,"tunnel":false,"systemProxy":true,"attention":true,"recovery":true}`))
+	if !strings.Contains(text, "接管状态未确认") || strings.Contains(text, "系统代理　已开启") {
+		t.Fatal(text)
+	}
+}
+
 func TestLoginRequiresUserAction(t *testing.T) {
 	f := readyPhone()
 	f.st = device.Snapshot{}

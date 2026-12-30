@@ -40,6 +40,8 @@ func trayConnection(s *client.State, mesh interface{ Snapshot() device.Snapshot 
 	switch {
 	case s.TerminalRecovery != 0:
 		return "nelan · 系统代理待恢复"
+	case s.NetworkRecovery != 0:
+		return "nelan · 本机网络待恢复"
 	case s.Terminal:
 		if mesh == nil {
 			return "nelan · 设备出口已暂停"
@@ -113,7 +115,8 @@ func newClient(o runtimeOptions) (*workspace.ClientOptions, error) {
 				Tunnel    bool   `json:"tunnel"`
 				Proxy     bool   `json:"systemProxy"`
 				Attention bool   `json:"attention"`
-			}{s.Running, s.Process.Version, s.Tun, s.Proxy, s.Problem != ""})
+				Recovery  bool   `json:"recovery,omitempty"`
+			}{s.Running, s.Process.Version, s.Tun, s.Proxy, s.Problem != "", s.NetworkRecovery != 0 || s.TerminalRecovery != 0})
 		},
 	})
 	if err != nil {

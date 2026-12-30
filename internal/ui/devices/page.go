@@ -44,6 +44,9 @@ type Options struct {
 	// A failed local installation can leave a deny-only listener even though
 	// the mesh kept its previous mode. Read only on the UI thread.
 	TerminalRecovery func() bool
+	// Local proxy or route cleanup. Unlike a failed remote takeover, this
+	// does not imply that any traffic is blocked.
+	NetworkRecovery func() bool
 	// Called on the UI thread only after an authorized, user-initiated read.
 	// OnConfig should open a review, never silently apply the YAML.
 	OnConfig      func(device.Node, []byte)

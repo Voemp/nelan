@@ -31,6 +31,10 @@ func TestTrayShowsRecoveryBeforeTerminalState(t *testing.T) {
 	if got := trayConnection(s, mesh); got != "nelan · 需要检查" {
 		t.Fatal(got)
 	}
+	s.NetworkRecovery = 2
+	if got := trayConnection(s, mesh); got != "nelan · 本机网络待恢复" {
+		t.Fatal(got)
+	}
 }
 
 func TestOpenClientStartsNoServicesOrDefaultProfile(t *testing.T) {

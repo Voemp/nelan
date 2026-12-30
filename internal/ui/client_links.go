@@ -382,7 +382,7 @@ func (v *clientView) diagnostics() {
 	}
 	ui.DynamicOn(func() bool {
 		state := v.state.Get()
-		return state.Running && !state.Terminal && state.Document.MixedPort != 0
+		return state.Running && state.NetworkRecovery == 0 && !state.Terminal && state.Document.MixedPort != 0
 	}, func(available bool) {
 		opts := o
 		if available {

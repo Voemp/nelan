@@ -155,6 +155,7 @@ func (v *clientView) emptyConfig(name string) {
 }
 
 func (v *clientView) devicesPage() {
+	v.networkRecoveryBanner()
 	recovering := func() bool { return v.state.Get().TerminalRecovery != 0 }
 	ui.Show(recovering, func() {
 		ui.Row().Style(clientRow, s.Background(kit.Tokens.WarningSoft), s.Padding(10, 16), s.Wrap(true)).Children(func() {
@@ -170,7 +171,7 @@ func (v *clientView) devicesPage() {
 		kit.EmptyState(kit.IconDevices, "设备服务不可用", cmp.Or(v.DeviceError, "请检查本机存储与授权状态。"), nil)
 		return
 	}
-	devices.Page(devices.Options{Service: v.Mesh, Reveal: v.deviceReveal, TerminalRecovery: recovering, Takeover: func(ctx context.Context, on bool) error {
+	devices.Page(devices.Options{Service: v.Mesh, Reveal: v.deviceReveal, TerminalRecovery: recovering, NetworkRecovery: v.networkPending, Takeover: func(ctx context.Context, on bool) error {
 		if v.Takeover == nil {
 			return device.ErrTakeover
 		}
@@ -183,25 +184,26 @@ func (v *clientView) devicesPage() {
 		v.navigate(PageSync)
 	}, OnDiagnostics: func(n device.Node, b []byte) {
 		var report struct {
-			Running                        bool
-			KernelVersion                  string
-			Tunnel, SystemProxy, Attention bool
+			Running, Tunnel, SystemProxy, Attention *bool
+			Recovery                                bool
 		}
-		if json.Unmarshal(b, &report) != nil {
+		if json.Unmarshal(b, &report) != nil || report.Running == nil || report.Tunnel == nil || report.SystemProxy == nil || report.Attention == nil {
 			kit.ToastWarning(v.c, "设备诊断摘要不可读")
 			return
 		}
 		running := "内核已停止"
-		if report.Running {
+		if *report.Running {
 			running = "内核运行中"
 		}
 		mode := "本机系统入口均关闭"
-		if report.Tunnel {
+		if report.Recovery {
+			mode = "主机网络待恢复 · 接管状态未确认"
+		} else if *report.Tunnel {
 			mode = "本机 TUN 已启用"
-		} else if report.SystemProxy {
+		} else if *report.SystemProxy {
 			mode = "系统代理已启用"
 		}
-		if report.Attention {
+		if *report.Attention && !report.Recovery {
 			mode += " · 有待处理问题"
 		}
 		v.ask(n.Name+" · 设备摘要", running+"\n"+mode+"\n授权摘要只反映对方设备上报的状态。请在会话记录中核对此次转发。", "知道了", func() {})
@@ -218,6 +220,7 @@ func (v *clientView) confirmTerminalRelease() {
 }
 
 func (v *clientView) settings() {
+	v.networkRecoveryBanner()
 	kit.Card(func() {
 		ui.Text("外观与配置").Style(kit.TextTitle)
 		ui.Row().Style(clientRow, s.Wrap(true)).Children(func() {

@@ -222,7 +222,10 @@ func (p *page) download(n device.Node, config bool) {
 // Display only the health fields exported by the desktop host. In particular
 // no raw diagnostic payload or arbitrary version string goes into the UI.
 func diagnostics(raw []byte) string {
-	var report struct{ Running, Tunnel, SystemProxy, Attention *bool }
+	var report struct {
+		Running, Tunnel, SystemProxy, Attention *bool
+		Recovery                                bool
+	}
 	if json.Unmarshal(raw, &report) != nil || report.Running == nil || report.Tunnel == nil || report.SystemProxy == nil || report.Attention == nil {
 		return "主机返回的诊断摘要不可读。"
 	}
@@ -232,8 +235,13 @@ func diagnostics(raw []byte) string {
 		}
 		return "已关闭"
 	}
-	text := "主机内核　" + state(*report.Running) + "\n主机 TUN　" + state(*report.Tunnel) + "\n系统代理　" + state(*report.SystemProxy)
-	if *report.Attention {
+	text := "主机内核　" + state(*report.Running)
+	if report.Recovery {
+		text += "\n主机网络待恢复，接管状态未确认。"
+	} else {
+		text += "\n主机 TUN　" + state(*report.Tunnel) + "\n系统代理　" + state(*report.SystemProxy)
+	}
+	if *report.Attention && !report.Recovery {
 		text += "\n主机有待处理的问题。"
 	}
 	return text + "\n\n本次请求是否命中规则，请查看会话结果。"

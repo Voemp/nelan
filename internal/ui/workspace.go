@@ -1022,7 +1022,11 @@ func (w *workspace) cancelLogin(id string, c *ui.Context) {
 // Wait for connected profiles and, for TUN, a usable route plan. A rejected
 // prompt or route conflict must not retry on each backend notification.
 func (w *workspace) restoreNetworkMode(state app.State) {
-	if v := w.client; v != nil && (v.doc.Peek() != nil || v.state.Peek().Terminal || !v.enabled.Peek()) {
+	if v := w.client; v != nil && !v.startupChecked {
+		// Allow the local core to finish checking its route journal first.
+		return
+	}
+	if v := w.client; v != nil && (v.doc.Peek() != nil || v.state.Peek().Terminal || v.state.Peek().NetworkRecovery != 0 || !v.enabled.Peek()) {
 		w.startupMode = store.ModeForget
 		return
 	}
@@ -1054,6 +1058,10 @@ func (w *workspace) restoreNetworkMode(state app.State) {
 
 func (w *workspace) toggleSystemProxy() {
 	if v := w.client; v != nil {
+		if v.state.Peek().NetworkRecovery != 0 {
+			v.navigate(PageHome)
+			return
+		}
 		if v.state.Peek().Terminal {
 			v.navigate(PageDevices)
 			return
@@ -1133,6 +1141,10 @@ func (w *workspace) toggleTUN() {
 }
 
 func (w *workspace) setTUN(enabled bool, retry *platform.RouteConflictError) {
+	if v := w.client; v != nil && enabled && (v.state.Peek().NetworkRecovery != 0 || !v.startupChecked) {
+		v.navigate(PageHome)
+		return
+	}
 	if w.options.TUN == nil || w.tunBusy.Peek() || w.proxyBusy.Peek() {
 		return
 	}

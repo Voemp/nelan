@@ -108,6 +108,10 @@ func (p *page) diagram() diagram {
 			v.link, v.detail, v.access, v.paused = "接管未完成", "入口阻断中", "未转发", true
 			return v
 		}
+		if p.NetworkRecovery != nil && p.NetworkRecovery() {
+			v.link, v.detail, v.access, v.paused = "本机网络待恢复", "接管状态未确认", "未确认", true
+			return v
+		}
 		switch st.Mode {
 		case device.Direct:
 			v.direct, v.active = true, true

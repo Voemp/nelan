@@ -68,6 +68,7 @@ type clientView struct {
 	access                          *ui.Signal[access.Status]
 	enabled                         *ui.Signal[bool]
 	working                         *ui.Signal[string]
+	startupChecked                  bool
 	applied                         *ui.Signal[bool]
 	clearApplied                    func()
 	width                           *ui.Signal[float32]
@@ -158,7 +159,7 @@ func newClientView(w *workspace) *clientView {
 	v.proxies = proxies.New(proxies.Options{
 		Document: v.doc.Get, Records: v.records, Busy: v.busy,
 		Live:    func() map[string]mihomo.Proxy { return v.state.Get().Proxies },
-		Running: func() bool { return v.state.Get().Running },
+		Running: func() bool { return v.state.Get().Running && !v.networkPending() },
 		Select:  v.chooseProxy, Delay: v.Manager.Delay, Preview: v.preview, Import: v.pick,
 		Locate:      func(loc profile.Location) { v.locate(loc, true) },
 		Connections: func(name string) { v.connections(traffic.Filter{Route: name}, "") },
@@ -188,6 +189,10 @@ func newClientView(w *workspace) *clientView {
 				case commandDevices:
 					v.navigate(PageDevices)
 				case commandProxy:
+					if v.state.Peek().NetworkRecovery != 0 {
+						v.navigate(PageHome)
+						return
+					}
 					if v.state.Peek().Terminal {
 						v.navigate(PageDevices)
 						return
@@ -248,6 +253,8 @@ func (v *clientView) observe(ctx context.Context) {
 	v.post(func() {
 		v.update()
 		v.working.Set("")
+		v.startupChecked = true
+		v.w.restoreNetworkMode(v.w.state.Peek())
 		if err != nil {
 			kit.ToastError(v.c, err.Error())
 		}
@@ -389,6 +396,10 @@ func (v *clientView) draft() []byte {
 
 func (v *clientView) toggle(mode client.Mode) {
 	s := v.state.Peek()
+	if s.NetworkRecovery != 0 {
+		v.navigate(PageHome)
+		return
+	}
 	enabled := !s.Proxy
 	if mode == client.Tunnel {
 		enabled = !s.Tun
@@ -479,6 +490,8 @@ func (v *clientView) scope() string {
 	switch {
 	case s.TerminalRecovery != 0:
 		return "系统代理待恢复 · 发往本机代理入口的请求已阻断"
+	case s.NetworkRecovery != 0:
+		return "尚未确认系统代理或 TUN 的接管状态"
 	case s.Terminal:
 		if v.mesh.Get().Blocked {
 			return "远程出口暂停 · 已接管的流量保持阻断"
