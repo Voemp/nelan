@@ -3,6 +3,7 @@
 package mobile
 
 import (
+	"context"
 	"io"
 	"log"
 	"path/filepath"
@@ -11,7 +12,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"nelan/internal/device"
 	"nelan/internal/mobile/peers"
+	"nelan/internal/notice"
 	"nelan/internal/store"
 	"nelan/internal/ui/kit"
 )
@@ -24,6 +27,8 @@ func (k keychain) Set(key string, value []byte) error { return k.SecretsModule.S
 // tailnet. A native VPN may already be running independently of the UI.
 func Run() {
 	log.SetOutput(io.Discard)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var app *phoneApp
 	mygo.App.WhenReady(func() {
 		dir, err := mygo.App.Path(mygo.PathUserData)
@@ -43,13 +48,24 @@ func Run() {
 		m := newSession(runtime.GOOS, secrets, nativeExchange)
 		app = newApp(m, dir, documents{temp: temp, open: mygo.Dialog.Open, save: mygo.Dialog.SaveCopy})
 		app.setBars = mygo.SystemBars.SetStyle
+		if mygo.NotificationsSupported() {
+			var banner notice.Presenter
+			app.alerts.show = func(n device.Notification, tap func(device.ExitSelection, string)) {
+				// The app's own warning remains available without permission.
+				_ = banner.Show(ctx, n, tap)
+			}
+			app.alerts.retire = banner.RetireThrough
+		}
 		if mesh, err := peers.New(dir, secrets, m.localBusy, app.notify); err == nil {
 			app.mesh = mesh
 			m.remote = mesh.Remote
 		}
 		mygo.Power.OnSuspend(app.background)
 		mygo.Power.OnResume(app.foreground)
-		mygo.App.OnQuit(app.background)
+		mygo.App.OnQuit(func() {
+			cancel()
+			app.background()
+		})
 		mygo.NewWindow(mygo.WindowOptions{Title: "nelan", Content: ui.View(func() { app.mount() })})
 	})
 	if err := mygo.App.Run(); err != nil {
