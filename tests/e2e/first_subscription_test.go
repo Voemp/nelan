@@ -8,9 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -72,15 +70,7 @@ func visibleLabel(tr autoTree, label string) (autoNode, bool) {
 }
 
 func TestE2EFirstSubscription(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "nelan-subscription")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	build := exec.Command("go", "build", "-tags", "e2e", "-o", bin, "../..")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	bin := desktopBinary(t)
 
 	// Both the fixed-route template and the full feed use a free loopback
 	// port. The groups and members deliberately aren't in lexical order.

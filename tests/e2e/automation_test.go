@@ -279,17 +279,7 @@ func assertNear(t *testing.T, name string, got, want, tol float64) {
 }
 
 func TestE2EAutomationLiveWindow(t *testing.T) {
-	binName := "nelan-e2e"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	binPath := filepath.Join(t.TempDir(), binName)
-
-	buildCmd := exec.Command("go", "build", "-tags", "e2e", "-o", binPath, "../..")
-	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("构建 e2e 可执行文件失败：%v\n%s", err, string(out))
-	}
+	binPath := desktopBinary(t)
 
 	cfgDir := t.TempDir()
 	socksPort := testutil.ReserveFreeLoopbackPort(t)
@@ -747,17 +737,7 @@ func TestE2EAutomationLiveWindow(t *testing.T) {
 }
 
 func TestE2ECancelAutoLoginLiveWindow(t *testing.T) {
-	binName := "nelan-e2e-cancel"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	binPath := filepath.Join(t.TempDir(), binName)
-
-	buildCmd := exec.Command("go", "build", "-tags", "e2e", "-o", binPath, "../..")
-	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("构建 e2e 可执行文件失败：%v\n%s", err, string(out))
-	}
+	binPath := desktopBinary(t)
 
 	runCase := func(t *testing.T, gatewayURL, cancelKey string) {
 		t.Helper()
@@ -917,15 +897,7 @@ func TestE2ECleanQuitExitsWithoutCrashOrHang(t *testing.T) {
 	}
 
 	tmpDir := t.TempDir()
-	binName := "nelan-e2e-quit"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	binPath := filepath.Join(tmpDir, binName)
-	buildCmd := exec.Command("go", "build", "-tags", "e2e", "-o", binPath, "../..")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("build e2e binary: %v\n%s", err, out)
-	}
+	binPath := desktopBinary(t)
 
 	cfgDir := filepath.Join(tmpDir, "cfg")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {

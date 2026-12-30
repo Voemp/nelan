@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -119,16 +118,7 @@ func (w *liveClient) shot(name string) {
 }
 
 func TestE2EClientWorkspace(t *testing.T) {
-	name := "nelan-workspace"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	bin := filepath.Join(t.TempDir(), name)
-	build := exec.Command("go", "build", "-tags", "e2e", "-o", bin, "../..")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	bin := desktopBinary(t)
 	for _, size := range []string{"1360x860", "1080x700", "840x560"} {
 		t.Run(size, func(t *testing.T) {
 			w := startWorkspace(t, bin, size)

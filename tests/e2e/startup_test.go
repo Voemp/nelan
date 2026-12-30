@@ -17,13 +17,7 @@ func TestStartupVisibility(t *testing.T) {
 	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		t.Skip("requires a desktop tray")
 	}
-	bin := filepath.Join(t.TempDir(), "nelan-startup")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	if out, err := exec.Command("go", "build", "-tags", "e2e", "-o", bin, "../..").CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
+	bin := desktopBinary(t)
 	for _, tc := range []struct {
 		name                   string
 		login, silent, visible bool
