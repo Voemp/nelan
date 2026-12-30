@@ -56,7 +56,7 @@ func (p *page) modal() {
 // Do not show arbitrary transport errors, login links or configuration data.
 func problem(err error) string {
 	for _, known := range []error{errChanged, errLocal, device.ErrDenied, device.ErrOffline, device.ErrIdentity,
-		device.ErrBlocked, device.ErrUnavailable, device.ErrProtected} {
+		device.ErrBlocked, device.ErrUnavailable, device.ErrProtected, device.ErrExitChanged} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -112,10 +112,16 @@ func (p *page) login() {
 func (p *page) check() { p.run(p.ctrl.check, nil) }
 
 func (p *page) direct() {
-	exit := p.state.Peek().Exit
-	p.dialog.Set(&dialog{title: "切回本地网络", body: "将关闭本机回环端口并断开现有连接。请在使用代理的应用中移除该地址。\n\n本机直连将不经过 " + name(exit.Node) + "，主机规则不再生效，受保护的目标可能无法访问。本机无法识别全部私有目标。", action: "确认切回", accept: func() {
-		p.run(func(ctx context.Context) error { return p.ctrl.direct(ctx, exit.ID) }, func() { p.scroll.ScrollTo(0, 0) })
-	}})
+	st := p.state.Peek()
+	expected := st.Selection()
+	p.dialog.Set(&dialog{
+		title: "切回本地网络", action: "确认切回",
+		body:  "将关闭本机回环端口并断开现有连接。请在使用代理的应用中移除该地址。\n\n本机直连将不经过 " + name(st.Exit.Node) + "，主机规则不再生效，受保护的目标可能无法访问。本机无法识别全部私有目标。",
+		valid: func() bool { return p.state.Peek().Selection() == expected },
+		accept: func() {
+			p.run(func(ctx context.Context) error { return p.ctrl.direct(ctx, expected) }, func() { p.scroll.ScrollTo(0, 0) })
+		},
+	})
 }
 
 func (p *page) activate(n device.Node) {
@@ -129,7 +135,7 @@ func (p *page) activate(n device.Node) {
 	}
 	p.dialog.Set(&dialog{title: title, body: identity(n) + "\n\n" + note + "SOCKS5 仅转发 TCP，不更改系统设置，不覆盖 UDP 或系统 DNS。本机其他应用也可能访问这个无密码端口。\n\n切到后台或出口离线时暂停转发，恢复前会重新核验。不会自动直连。", action: action,
 		valid: func() bool {
-			return p.selected.Peek() == n.ID && p.state.Peek().Exit.ID == st.Exit.ID && usable(p.probe.Peek())
+			return p.selected.Peek() == n.ID && p.state.Peek().Selection() == st.Selection() && usable(p.probe.Peek())
 		},
 		accept: func() {
 			p.run(func(ctx context.Context) error { return p.ctrl.useRemote(ctx, owner, n.ID) }, func() {

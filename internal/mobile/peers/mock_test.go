@@ -62,7 +62,11 @@ func (f *fakeTerminal) Snapshot() device.Snapshot {
 func (f *fakeTerminal) update(edit func(*device.Snapshot)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	prev := f.st.Selection()
 	edit(&f.st)
+	if next := f.st.Selection(); f.st.Mode == device.Remote && prev != next && prev.Revision == next.Revision {
+		f.st.ExitRevision++
+	}
 	for events := range f.watches {
 		select {
 		case events <- struct{}{}:
@@ -138,7 +142,10 @@ func (f *fakeTerminal) UseRemote(ctx context.Context, id string, apply device.Ta
 	f.update(func(st *device.Snapshot) { st.Mode, st.Exit = device.Remote, f.exit })
 	return nil
 }
-func (f *fakeTerminal) ConfirmDirect(ctx context.Context, apply device.Takeover) error {
+func (f *fakeTerminal) ConfirmDirectFor(ctx context.Context, expected device.ExitSelection, apply device.Takeover) error {
+	if expected.Revision == 0 || f.Snapshot().Selection() != expected {
+		return device.ErrExitChanged
+	}
 	f.record("direct")
 	if err := apply(ctx, false); err != nil {
 		return err

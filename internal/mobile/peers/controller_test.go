@@ -116,13 +116,15 @@ func TestLoopbackOnlyUntilExplicitRelease(t *testing.T) {
 	connect(t, addr, false)
 	f.update(func(st *device.Snapshot) { st.Blocked, st.Recovered = false, true })
 	conn := connect(t, addr, true)
-	if err := c.direct(t.Context(), "different"); !errors.Is(err, errChanged) {
+	old := f.Snapshot().Selection()
+	old.PeerID = "different"
+	if err := c.direct(t.Context(), old); !errors.Is(err, errChanged) {
 		t.Fatal(err)
 	}
 	if e, _ := c.entry(); !c.Remote() || e.address != addr {
 		t.Fatal("outage lost the port or local exclusion")
 	}
-	if err := c.direct(t.Context(), "A"); err != nil {
+	if err := c.direct(t.Context(), f.Snapshot().Selection()); err != nil {
 		t.Fatal(err)
 	}
 	expectEnded(t, conn)
@@ -134,6 +136,26 @@ func TestLoopbackOnlyUntilExplicitRelease(t *testing.T) {
 	if c.Remote() || slices.Contains(f.history(), "check") {
 		t.Fatal("direct selection was reversed")
 	}
+}
+
+type changedDuringRelease struct{ *fakeTerminal }
+
+func (f changedDuringRelease) ConfirmDirectFor(ctx context.Context, expected device.ExitSelection, apply device.Takeover) error {
+	f.update(func(st *device.Snapshot) { st.Blocked = true })
+	f.update(func(st *device.Snapshot) { st.Blocked = false })
+	return f.fakeTerminal.ConfirmDirectFor(ctx, expected, apply)
+}
+
+func TestDirectChangesAfterPageCheck(t *testing.T) {
+	f := changedDuringRelease{readyPhone()}
+	c := newController(f, idle)
+	t.Cleanup(func() { _ = c.Close() })
+	addr := startRemote(t, c)
+	err := c.direct(t.Context(), f.Snapshot().Selection())
+	if !errors.Is(err, device.ErrExitChanged) || !c.Remote() || slices.Contains(f.history(), "direct") {
+		t.Fatal("release must be bound to the selected revision", err)
+	}
+	connect(t, addr, true)
 }
 
 func TestRemoteExclusionAndFailedActivation(t *testing.T) {

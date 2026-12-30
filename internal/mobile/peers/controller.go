@@ -25,7 +25,7 @@ type terminal interface {
 	Check(context.Context) error
 	Probe(context.Context, string) (device.Exit, error)
 	UseRemote(context.Context, string, device.Takeover) error
-	ConfirmDirect(context.Context, device.Takeover) error
+	ConfirmDirectFor(context.Context, device.ExitSelection, device.Takeover) error
 	DialContext(context.Context, string, string) (net.Conn, error)
 	DownloadConfig(context.Context, string) ([]byte, error)
 	Diagnostics(context.Context, string) ([]byte, error)
@@ -257,13 +257,15 @@ func (c *Controller) selectHost(ctx context.Context, owner, id string) error {
 	return err
 }
 
-func (c *Controller) direct(ctx context.Context, id string) error {
+func (c *Controller) direct(ctx context.Context, expected device.ExitSelection) error {
 	c.ops.Lock()
 	defer c.ops.Unlock()
-	if id == "" || c.service.Snapshot().Exit.ID != id {
+	if expected.PeerID == "" || expected.Revision == 0 || c.service.Snapshot().Selection() != expected {
 		return errChanged
 	}
-	err := c.service.ConfirmDirect(ctx, func(_ context.Context, remote bool) error {
+	// The exit can recover between the UI check and entry release. Let
+	// the service compare the revision under its own transition lock too.
+	err := c.service.ConfirmDirectFor(ctx, expected, func(_ context.Context, remote bool) error {
 		if remote {
 			return device.ErrTakeover
 		}

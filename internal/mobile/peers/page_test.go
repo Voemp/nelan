@@ -362,6 +362,34 @@ func TestRevocationDuringConfirmationAndOfflineRelease(t *testing.T) {
 	until(t, tt, func() bool { return tt.HasText("已切回本地") })
 }
 
+func TestDirectDialogExpiresAcrossRecoveryOfSameHost(t *testing.T) {
+	f := readyPhone()
+	c := controllerFor(t, f, idle)
+	addr := startRemote(t, c)
+	f.update(func(st *device.Snapshot) { st.Blocked = true })
+	tt := mount(t, 360, 760, true, func() { c.Page(nil) })
+	tap(t, tt, "切回本地")
+	if !tt.HasText("确认切回") {
+		t.Fatal("missing release prompt")
+	}
+	expired := f.Snapshot().Selection()
+	// The UI may receive only the latest state of two rapid transitions.
+	f.update(func(st *device.Snapshot) { st.Blocked = false })
+	f.update(func(st *device.Snapshot) { st.Blocked = true })
+	until(t, tt, func() bool { return !tt.HasText("确认切回") })
+	if err := c.direct(t.Context(), expired); err != errChanged || !c.Remote() || !tt.HasText(addr) {
+		t.Fatal("expired dialog released the same host after a new outage", err)
+	}
+	connect(t, addr, false)
+	f.update(func(st *device.Snapshot) { st.Blocked, st.Recovered = false, true })
+	until(t, tt, func() bool { return tt.HasText("出口已恢复") })
+	conn := connect(t, addr, true)
+	tap(t, tt, "切回本地")
+	tap(t, tt, "确认切回")
+	until(t, tt, func() bool { return !c.Remote() && tt.HasText("已切回本地") })
+	expectEnded(t, conn)
+}
+
 func TestLocalStatusAndForegroundChangesWhileMounted(t *testing.T) {
 	f := readyPhone()
 	c := controllerFor(t, f, nil)
