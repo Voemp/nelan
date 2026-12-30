@@ -312,9 +312,14 @@ func (m *Model) Page() {
 			kit.ModalFor(p.tuning, 480, p.toleranceDialog, kit.WithModalTitle("自动选择容差"))
 		}
 	})
-	if m.focusPending {
+}
+
+// A shortcut can precede mounting or finish while the dependency index is
+// being prepared. Defer focus until the requested input actually exists.
+func (m *Model) restoreSearchFocus() {
+	if search := m.search; m.focusPending && search.Valid() {
 		ui.Current().Post(func() {
-			if root.Valid() && m.focusPending {
+			if search.Valid() && m.focusPending {
 				m.Focus()
 			}
 		})
@@ -335,6 +340,7 @@ func (p *page) toolbar() {
 			kit.TextField(p.query, kit.WithKey("proxies-search"), kit.WithInputRef(&p.search),
 				kit.WithAriaLabel("搜索代理"), kit.WithPlaceholder(placeholder), kit.WithLeadingIcon(kit.IconSearch),
 				kit.WithInputSize(kit.SizeSM), kit.WithFullWidth(), kit.WithStyle(s.When(editing, s.PaddingRight(kit.ControlHeightSM))))
+			p.restoreSearchFocus()
 			ui.Show(editing, func() {
 				icon(kit.IconClose, "清空搜索", func() { p.query.Set(""); p.Focus() }, kit.WithStyle(s.Position(s.Absolute), s.Right(0), s.Top(0)))
 			})

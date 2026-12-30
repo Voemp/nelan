@@ -12,8 +12,9 @@ import (
 // editor path may contain a private provider name or a DNS policy key.
 type dependencyIndex struct {
 	*profile.DependencyGraph
-	items  []dependencyItem
-	checks int
+	items      []dependencyItem
+	linkSearch []string
+	checks     int
 }
 
 type dependencyItem struct {
@@ -41,7 +42,7 @@ func indexDependencies(ctx context.Context, doc *profile.Document) *dependencyIn
 	if graph == nil {
 		return nil
 	}
-	g := &dependencyIndex{DependencyGraph: graph, items: make([]dependencyItem, len(graph.Nodes))}
+	g := &dependencyIndex{DependencyGraph: graph, items: make([]dependencyItem, len(graph.Nodes)), linkSearch: make([]string, len(graph.Links))}
 	for id, n := range g.Nodes {
 		if ctx.Err() != nil {
 			return nil
@@ -52,7 +53,13 @@ func indexDependencies(ctx context.Context, doc *profile.Document) *dependencyIn
 		row.fallback = n.Kind == "proxy-groups" && strings.EqualFold(n.Type, "fallback")
 		row.dialer = n.Kind == "proxy-groups" && strings.EqualFold(n.Type, "relay")
 		for _, edge := range n.Out {
+			if ctx.Err() != nil {
+				return nil
+			}
 			r := g.Links[edge]
+			// Format numbered occurrences once off the UI thread. Endpoint
+			// names remain shared even for popular groups with many rules.
+			g.linkSearch[edge] = strings.ToLower(r.Field + " " + g.relation(r) + " " + problem(r) + " " + dependencyLine(r.Location))
 			switch r.Field {
 			case "dialer-proxy", "override.dialer-proxy":
 				row.dialer = true
@@ -120,13 +127,11 @@ func (g *dependencyIndex) rows(filter, query string) []int {
 }
 
 func (g *dependencyIndex) matchEdge(edge int, reverse bool, query string) bool {
-	r := g.Links[edge]
-	target := r.To
+	target := g.Links[edge].To
 	if reverse {
-		target = r.From
+		target = g.Links[edge].From
 	}
-	return target >= 0 && strings.Contains(g.items[target].search, query) ||
-		matches(query, r.Field, g.relation(r), problem(r))
+	return target >= 0 && strings.Contains(g.items[target].search, query) || strings.Contains(g.linkSearch[edge], query)
 }
 
 func problem(r profile.DependencyLink) string {

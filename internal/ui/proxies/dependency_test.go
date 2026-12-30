@@ -278,3 +278,72 @@ func TestDependencyViewLargeAndReplacement(t *testing.T) {
 		t.Fatal("inspection switched proxies or located a field")
 	}
 }
+
+func TestDependencySearchLargeGroupKeepsOccurrences(t *testing.T) {
+	const size = 12000
+	d := document(t, "proxy-groups: [{name: Group, type: fallback, proxies: ["+strings.Repeat("DIRECT,", size)+"]}]\n")
+	g := indexDependencies(t.Context(), d)
+	if got := g.rows("故障转移", "故障转移 11999"); len(got) != 1 || got[0] != 0 {
+		t.Fatalf("missing numbered member in %v", got)
+	}
+	// Typing in either search box should not allocate a formatted label per
+	// examined edge on every keystroke. A miss traverses the entire group.
+	n := testing.AllocsPerRun(3, func() { g.rows(allDependencies, "no-result") })
+	t.Logf("%.0f search allocations for %d references", n, size)
+	if n > 16 {
+		t.Fatalf("full search used %.0f allocations for %d repeated references", n, size)
+	}
+}
+
+func TestDependencyViewRevealsOffscreenDefinitionAndRestoresOriginalList(t *testing.T) {
+	var raw strings.Builder
+	raw.WriteString("proxies:\n")
+	for i := range 2000 {
+		fmt.Fprintf(&raw, "- {name: Node-%04d, type: http}\n", i)
+	}
+	w := mount(t, document(t, raw.String()), nil, nil)
+	w.click("列表")
+	w.model.Reveal("", "Node-1880")
+	w.Advance(time.Second)
+	const label = "Node-1880"
+	before := w.box(label)
+	w.openDependencyView("查看配置依赖")
+	w.visibleDependencyActions("查看节点 Node-1880", "定位定义")
+	if !w.Checked("查看节点 Node-1880") || len(w.Texts()) > 180 {
+		t.Fatal("definition was not revealed in the virtual index")
+	}
+	w.click("定位定义")
+	w.dependencyLocation("proxies[1880]")
+	w.click("返回代理")
+	after := w.box(label)
+	if !w.Checked("列表") || after.Y < before.Y-1 || after.Y > before.Y+1 {
+		t.Fatalf("lost original position %v -> %v", before, after)
+	}
+}
+
+func TestDependencyViewBeforeImportAndChangingRevision(t *testing.T) {
+	w := mount(t, nil, nil, nil)
+	w.click("配置依赖")
+	w.click("导入配置")
+	if !w.imported || w.HasText("未发现循环") {
+		t.Fatal("absent document treated as checked")
+	}
+	w.model.Focus()
+	w.doc.Set(document(t, "rules: ['MATCH,REJECT']\n"))
+	w.Advance(time.Second)
+	w.awaitText("查看规则 规则 1")
+	w.Advance(time.Second)
+	if !w.Focused("搜索配置依赖") {
+		t.Fatal("pending search focus was lost")
+	}
+	w.click("定位规则出口 · REJECT")
+	w.dependencyLocation("rules[0]")
+	w.doc.Set(document(t, "mode: rule\n"))
+	w.Advance(time.Second)
+	w.awaitText("没有可展示的配置依赖")
+	w.doc.Set(nil)
+	w.Advance(time.Second)
+	w.box("暂无代理组或节点")
+	w.click("返回代理")
+	w.box("搜索代理")
+}

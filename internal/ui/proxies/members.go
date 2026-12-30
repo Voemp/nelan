@@ -135,16 +135,11 @@ func (p *page) details() {
 				}
 				ui.Text(title).Style(kit.TextSection, flex, clip).Tooltip(title)
 				if name != "" {
-					ui.Show(func() bool {
-						return p.order.Get().memberDefinition(id).Path != "" || id.name == "" && p.order.Get().definition(id.group).Path != ""
-					}, func() {
+					target := id
+					target.name = name // a group header has no member name
+					ui.Show(func() bool { return p.order.Get().memberDefinition(target).Path != "" }, func() {
 						icon(kit.IconRoutes, "查看配置依赖", func() {
-							c := p.order.Peek()
-							if id.name == "" {
-								p.openDependencies(c.definition(id.group))
-							} else {
-								p.openDependencies(c.memberDefinition(id))
-							}
+							p.openDependencies(p.order.Peek().memberDefinition(target))
 						})
 					})
 					p.connections(name)

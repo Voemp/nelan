@@ -151,6 +151,7 @@ func (v *dependencyView) show() {
 	ui.Row().Style(line, s.PaddingBottom(10)).Children(func() {
 		kit.Select(b.filter, dependencyFilters, kit.WithAriaLabel("依赖类型"), kit.WithSelectSize(kit.SizeSM), kit.WithSelectWidth(108))
 		dependencySearch(b.query, "搜索配置依赖", "名称、类型或引用字段", &v.search)
+		v.restoreSearchFocus()
 		ui.Text(func() string { return fmt.Sprintf("%d 项", len(v.rows.Get())) }).Style(kit.TextCaption, s.NoShrink(true))
 	})
 	ui.Row().Style(line, s.PaddingBottom(12)).Children(func() {
