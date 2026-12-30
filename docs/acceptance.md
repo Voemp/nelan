@@ -1,6 +1,6 @@
 # 客户端验收清单
 
-范围以[产品预期](client.md)为准。每项记录可运行的入口及验证证据。勾选代表实现和本地可重复的检查通过，实机结论另列。网络测试只允许临时用户目录、回环服务或注入后端。禁止修改开发机代理、路由、身份或真实订阅。
+范围以[产品预期](client.md)为准。勾选代表列明的场景通过，实机条件单列。验证使用临时用户目录、回环服务、注入后端、独立桌面会话和隔离的离线模拟器，未修改开发机代理、路由、身份或真实订阅。
 
 ## 桌面入口与基础
 
@@ -19,7 +19,7 @@
 - [x] B4 双向定位、历史版本与删除歧义处理。解释字段作用、来源、适用版本、默认行为、依赖、示例及验证。
 - [x] B5 按文件顺序分组和列表、搜索、当前选择、引用/定义、测试依据、关联连接。手动切换与撤销不改顺序。
 - [x] B6 订阅首次导入区分完整配置和纯节点。更新仅生成候选，保留手改和无关内容。多源处理、受限脚本、过滤、去重、重名、删除和组引用冲突。
-- [ ] B7 自动选择、地区、运营商、指定线路、中转约束，标记未知和候选依据，防抖，记录实际切换。
+- [x] B7 自动选择、地区、运营商、指定线路、中转约束，标记未知和候选依据，防抖，记录实际切换。报告、组内操作与工作区共用最后一次撤销。
 
 ## 连接与排障
 
@@ -39,13 +39,18 @@
 - [x] D5 aTrust、EasyConnect 可独立使用。停用不登录，资源变化走候选，过期/禁用/授权撤销不退回普通出口。
 - [x] D6 旧版接入点、登录挑战、应用与冲突处理、覆写、日志、更新、启动及托盘回归。
 
-## 平台实测记录
+## 平台验证
 
-- [x] E1 Windows 真窗口检查，含 1080 × 700、1360 × 860、窄窗、明暗、快捷键和配置确认。
-- [ ] E2 Windows、macOS、Linux 的系统代理、TUN、DNS、TCP/UDP、IPv4/IPv6、局域网例外、组网自身、休眠与恢复分别实测。
-- [ ] E3 两台真实已授权设备检验回程、端到端身份、断网恢复、通知和安全接入隔离。
-- [ ] E4 Android 复用配置、诊断与设备模型，系统 VPN、TUN 及授权 root TUN，明确覆盖与实机限制。
-- [ ] E5 iOS 复用配置、诊断与设备模型，系统授权、隧道扩展、恢复和实机验证。
+- [x] E1 Windows 与 Linux 原生窗口通过首次订阅、导入、审阅、运行、连接、历史回退、旧接入点、取消登录、静默启动和退出。主流程覆盖 1360 × 860、1080 × 700、840 × 560 及明暗主题。Linux 使用独立 Wayland 合成器和 D-Bus。
+- [x] E2a 系统代理和 TUN 的冲突、写入中断、退出、失败后恢复与过期确认用注入后端验证。Linux 另用隔离的 GNOME、KDE 5 和 KDE 6 配置库及真实命令检查代理设置和恢复。
+- [ ] E2b Windows、macOS、Linux 分别在获授权的实机上核对系统代理、TUN、DNS、TCP/UDP、IPv4/IPv6、局域网例外、组网自身、休眠和恢复。macOS 还需原生窗口与签名实测。
+- [x] E3a 本机双端服务、内存系统设置与真实 Mihomo 串联，B 无 YAML，经 HTTP CONNECT 由 A 分流。检查双向数据、实际规则、连接 ID、出口、撤销、暂停、恢复和本机解除失败重试。
+- [ ] E3b 两台真实设备验证 Tailscale 登录和授权、实际回程、离线通知、唤醒、组网连通性及安全接入隔离。桌面终端仅覆盖系统代理，移动终端仅供显式配置本机 SOCKS5 的应用使用。
+- [x] E4a Android 与 iOS 的 MyGo 触摸界面复用配置、规则、诊断和设备模型。系统授权、保存、应用、重载、切换与撤销、退后台和恢复分别验证。移动端只接收[内核支持的自包含配置](../mobile/core/README.md#配置边界)。
+- [x] E4b Android 两个 ABI 的 APK/AAB 构建与 JNI 校验。离线 x86_64 模拟器验证系统 VPN 和 TUN，应用范围、DNS、IPv4 TCP/UDP、规则与回包、退出释放、历史恢复及缺少权限时拒绝独立 root TUN。
+- [ ] E4c Android 物理设备待核对不同系统的后台行为、通知和长时间运行。在服务进程已有授权的设备上验证 root TUN 规则的建立、转发与清理。未承诺 IPv6 接管。
+- [x] E5a iOS 宿主、单次加密交接、Packet Tunnel 扩展和构建脚本已接入。Linux 使用 Swift、系统接口替身及真实 Go 静态库核对双进程消息、授权拒绝、DNS 收发、回执丢失、撤销和重连。
+- [ ] E5b 需要 macOS、Xcode、对应 App ID、App Group、Network Extension 权限和签名，核验系统授权、实际路由、回程、内存与中断恢复。发布前还需核对隧道用途，详见 [iOS 接入说明](../mobile/ios/README.md)。
 
 ## 本地验证依据
 
@@ -53,9 +58,14 @@
 | --- | --- | --- |
 | A1–A3、D6、E1 | `tests/e2e` 的 `TestE2EClientWorkspace` 在 Windows 的 1360 × 860、1080 × 700、840 × 560 窗口中从首次导入到显示实际流量，检查快捷搜索、侧栏、七页、明暗和停止。大窗再检查编辑与历史回退。旧用户用 `TestE2EAutomationLiveWindow`、登录取消及退出用例 | 窗口测试使用临时用户目录和内存凭据。禁用系统设置写入，用测试选择器代替文件对话框 |
 | A4–A6 | `go run ./scripts/mihomo -bundle` 生成核对过源码版本的内核、许可、助手和三个 Skill。`tests/integration` 的 `TestClientThroughMihomo` 通过真实 v1.19.36 和回环服务验证收发、切换、回退、退出和重启。`internal/client`、`internal/platform`、`internal/platform/tunguard` 测试接管补偿、权限、第三方冲突与恢复记录 | 实机没有接管系统代理或虚拟网卡。受控后端结果不能代替 E2 |
-| B1–B6 | `internal/profile`、`internal/fields`、`internal/subscription` 与相应编辑、审阅、代理、订阅界面测试。整页测试覆盖确认前不安装、注释与换行保留、草稿更新重新预览、外部同内容替换拒绝 | 字段解释按支持的内核版本和字段目录查询，未收录、未能确定的默认值保留未知。远程依赖更新由内核自行执行时单独提示 |
+| B1–B6 | `internal/profile`、`internal/fields`、`internal/subscription` 和相应界面测试。真窗口 `TestE2EFirstSubscription` 覆盖只取节点、模板混合端口、首次撤销、手改与更新、从依赖图反查组引用、代理定义与规则。另测注释与换行、重复项、过期预览、外部同内容替换和无效引用 | 字段解释按支持的内核版本和字段目录查询，未收录、未能确定的默认值保留未知。内核自主更新的依赖单独提示 |
+| B7 | `TestClientAutoLiveSelectionAndUndo` 使用两条回环 SOCKS5 线路和指定验证地址，核对分数、卡片顺序、实际选路与新连接出口。取消及四类约束无候选时验证零请求。另测未知属性、稳定性、逐轮回看、组成员变化及迟到回执 | 手动组可明确批准一轮或三轮，每轮每个候选测三次，并发上限四个，单次十秒、每轮三分钟。自动组由 Mihomo 执行。不根据名称猜测地区或运营商 |
 | C1–C6 | `internal/traffic`、`internal/policy`、`internal/diagnosis`、`internal/assist` 和各页面测试。真实回环流经连接详情、拓扑、返回和诊断。助手通过调用范围、授权失效、输出过滤及审计测试 | 进程和授权观察以本机可读到的实例、TCP 端点为限。缺失的系统丢包事件、第三方组件归因、远端协议与回程不推定为已观测。工具用法见[诊断助手](mcp.md) |
 | D1–D2 | `internal/configsync` 和 `internal/ui/syncview` 检查私库请求、分支文件、加密备份、基线选择、三方比较、冲突和顺序、授权分离 | 测试用受控服务器，不读取用户 GitHub 凭据或写入远程仓库 |
 | D3–D5 | `internal/device`、`internal/access`、`internal/client` 通过回环对端、真实内核和临时模拟出口，验证会话关联、隔离、断线、撤权和插件阻断。设备终端的系统代理只覆盖遵循它的应用 | 没有登录真实组网和网关，双机结果保留到 E3。安全接入拦截只对实际接管的流量生效 |
+| 恢复和授权 | `TestRetryNetworkRecovery*`、`TestClientLocalNetworkRetry*`、`TestRealMihomoDeviceExitHTTPConnect` 和 `TestMCPStdioReviewedScopes` 覆盖未导入 YAML 的恢复入口、双端阻断、诊断助手独立进程中的七个只读工具及重新授权 | 恢复只重试未完成的操作，旧确认不会释放后来的入口。旧版独立系统恢复日志损坏时保留日志并报告 |
+| 移动端 | `TestPhoneTouchWorkflow`、`TestPhoneWithNativeMihomo`、`internal/mobile/peers` 和 `internal/mobile/inspector`。移动内核测试实际收发数据包，Android 另做[离线模拟器验证](../mobile/android/README.md#离线模拟器验证) | 特定应用的验证使用两个独立测试 APK。移动终端离开前台暂停，恢复前重新核实本机 VPN 和远程授权 |
 
 在仓库根目录运行 `CGO_ENABLED=0 go test -mod=readonly -count=1 ./...`。真实内核用例须先构建包内资源，再将 `NELAN_MIHOMO_TEST_BINARY` 设为该平台内核的绝对路径。真窗口另运行 `go test -tags e2e -count=1 ./tests/...`。可将 `NELAN_SCREENSHOT_DIR` 指向空的临时目录保存验证图。默认不提交生成图片、二进制或临时账号信息。
+
+移动内核使用独立的 Go 模块。仓库根目录的常规检查不包含其测试，另按[内核验证说明](../mobile/core/README.md#隔离验证)运行。跨进程移动界面用例执行 `go test -tags mobilecheck -count=1 -run TestPhoneWithNativeMihomo ./internal/mobile`。Android 与 iOS 分别按各自的构建说明核验。
