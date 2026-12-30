@@ -22,6 +22,7 @@ var (
 	ErrBlocked     = errors.New("已暂停经远程出口转发的流量")
 	ErrTarget      = errors.New("目标无效或远程主机未能建立连接")
 	ErrTakeover    = errors.New("本机接管方式不可用")
+	ErrExitChanged = errors.New("远程出口状态已变化，请重新查看")
 )
 
 // Options describes the local host's services. The terminal needs only Dir
@@ -60,9 +61,18 @@ type Options struct {
 }
 
 type Notification struct {
-	PeerID, Title, Body string
-	// Both actions open the handling panel. Direct still needs confirmation.
-	Actions [2]string
+	ExitSelection
+	Title, Body string
+	Actions     [2]string
+}
+
+// ExitSelection binds a check or confirmation to one uninterrupted state of
+// the selected exit. A recovery followed by another outage is a new revision,
+// even if subscribers never observed the intermediate healthy snapshot.
+type ExitSelection struct {
+	PeerID   string
+	Revision uint64
+	Blocked  bool
 }
 
 type Mode string
@@ -99,6 +109,7 @@ type Snapshot struct {
 	Sharing, HostReady, SecureReady          bool
 	Mode                                     Mode
 	Exit                                     Exit
+	ExitRevision                             uint64
 	Blocked, Recovered                       bool
 	Reason                                   string
 	Hosted, Forwarded                        []Evidence // recent local relays and terminal streams, newest first
@@ -106,6 +117,13 @@ type Snapshot struct {
 	// CanReconnect lets the home switch restart a previously verified node
 	// in this service's lifetime. It grants no access and is not persisted.
 	CanReconnect bool
+}
+
+func (st Snapshot) Selection() ExitSelection {
+	if st.Mode != Remote {
+		return ExitSelection{}
+	}
+	return ExitSelection{PeerID: st.Exit.ID, Revision: st.ExitRevision, Blocked: st.Blocked}
 }
 
 func (st Snapshot) Peer(id string) (Peer, bool) {
@@ -338,6 +356,19 @@ func (s *Service) secureReady() bool {
 // Check refreshes the local network and, when already in terminal mode,
 // verifies the selected host's service and current grant.
 func (s *Service) Check(caller context.Context) error {
+	return s.check(caller, nil)
+}
+
+// CheckExit discards an old manual check instead of checking a replacement
+// exit when the request has been waiting behind a background refresh.
+func (s *Service) CheckExit(caller context.Context, expected ExitSelection) error {
+	if expected.PeerID == "" || expected.Revision == 0 {
+		return ErrExitChanged
+	}
+	return s.check(caller, &expected)
+}
+
+func (s *Service) check(caller context.Context, expected *ExitSelection) error {
 	s.mu.Lock()
 	live := s.live
 	s.mu.Unlock()
@@ -350,6 +381,14 @@ func (s *Service) Check(caller context.Context) error {
 	// evidence of an outage. The independent service timeout still blocks.
 	if err := caller.Err(); err != nil {
 		return err
+	}
+	if expected != nil {
+		s.mu.Lock()
+		current := s.live == live && s.state.Selection() == *expected
+		s.mu.Unlock()
+		if !current {
+			return ErrExitChanged
+		}
 	}
 	ctx, cancel := bounded(caller, live.ctx, 5*time.Second)
 	defer cancel()
@@ -368,6 +407,10 @@ func (s *Service) Check(caller context.Context) error {
 		return ErrOffline
 	}
 	st := &s.state
+	if expected != nil && st.Selection() != *expected {
+		s.mu.Unlock()
+		return ErrExitChanged
+	}
 	s.login = state.loginURL
 	st.LoginRequired = state.state == "NeedsLogin"
 	st.ApprovalRequired = state.state == "NeedsMachineAuth"
@@ -392,11 +435,11 @@ func (s *Service) Check(caller context.Context) error {
 	if s.opts.MihomoSnapshot != nil {
 		signal(live.sample)
 	}
-	remote, peer, previous := st.Mode == Remote, st.Exit.Node, s.forward
+	selected, peer, previous := st.Selection(), st.Exit.Node, s.forward
 	ids := s.sessionIDsLocked()
 	s.changedLocked()
 	s.mu.Unlock()
-	if !remote {
+	if selected.PeerID == "" {
 		if !state.self.Online {
 			return ErrOffline
 		}
@@ -415,7 +458,7 @@ func (s *Service) Check(caller context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.live == live && st.Mode == Remote && st.Exit.ID == peer.ID && s.forward == previous {
+	if s.live == live && st.Selection() == selected && s.forward == previous {
 		if err != nil {
 			s.pauseLocked(exit, err)
 		} else {
@@ -423,6 +466,8 @@ func (s *Service) Check(caller context.Context) error {
 			s.mergeLocked(ids, rows)
 		}
 		s.changedLocked()
+	} else if expected != nil {
+		return ErrExitChanged
 	}
 	return err
 }

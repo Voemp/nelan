@@ -84,6 +84,7 @@ func (s *Service) UseRemote(ctx context.Context, id string, apply Takeover) erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stopLocked()
+	s.state.ExitRevision++
 	s.state.Mode, s.state.Blocked, s.state.Recovered = Remote, false, false
 	if p, ok := s.state.Peer(id); !ok || !p.Online || !s.state.Self.Online {
 		s.pauseLocked(exit, ErrOffline)
@@ -97,9 +98,37 @@ func (s *Service) UseRemote(ctx context.Context, id string, apply Takeover) erro
 // ConfirmDirect is an explicit user decision. Do not call it from a timer,
 // notification handler, shutdown or automatic recovery path.
 func (s *Service) ConfirmDirect(ctx context.Context, apply Takeover) error {
+	return s.confirmDirect(ctx, nil, apply)
+}
+
+// ConfirmDirectFor releases capture only for the exit state the user saw
+// in the confirmation dialog. A notification alone is never a confirmation.
+func (s *Service) ConfirmDirectFor(ctx context.Context, expected ExitSelection, apply Takeover) error {
+	if expected.PeerID == "" || expected.Revision == 0 {
+		return ErrExitChanged
+	}
+	return s.confirmDirect(ctx, &expected, apply)
+}
+
+func (s *Service) confirmDirect(ctx context.Context, expected *ExitSelection, apply Takeover) error {
 	s.control.Lock()
 	defer s.control.Unlock()
+	// Only a check can resume a blocked exit. Serialize that transition
+	// with release, without holding mu across the system callback.
+	if expected != nil && expected.Blocked {
+		s.mu.Lock()
+		live := s.live
+		s.mu.Unlock()
+		if live != nil {
+			live.check.Lock()
+			defer live.check.Unlock()
+		}
+	}
 	s.mu.Lock()
+	if expected != nil && s.state.Selection() != *expected {
+		s.mu.Unlock()
+		return ErrExitChanged
+	}
 	installed := s.state.Mode == Remote && !s.closed
 	s.mu.Unlock()
 	if !installed || apply == nil {
@@ -136,9 +165,10 @@ func (s *Service) pauseLocked(exit Exit, err error) {
 		return
 	}
 	st.Blocked = true
+	st.ExitRevision++
 	if notify := s.opts.Notify; notify != nil {
 		go notify(Notification{
-			PeerID: exit.ID, Title: "家中主机 A 暂时不可用",
+			ExitSelection: st.Selection(), Title: "家中主机 A 暂时不可用",
 			Body:    "已暂停经 A 转发的流量。恢复连接后将自动继续。",
 			Actions: [2]string{"检查 A 状态", "切换到本地直连"},
 		})
@@ -148,6 +178,7 @@ func (s *Service) pauseLocked(exit Exit, err error) {
 func (s *Service) resumeLocked(exit Exit) {
 	st := &s.state
 	if st.Blocked {
+		st.ExitRevision++
 		st.Recovered = true
 	}
 	st.Exit, st.Blocked, st.Reason = exit, false, ""
