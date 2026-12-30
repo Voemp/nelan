@@ -109,6 +109,9 @@ func (m *Manager) releaseOwnedProxy(ctx context.Context) error {
 // be unapproved, invalid or absent, and must never be executed on failure.
 func (m *Manager) applyLocked(ctx context.Context, p *profile.Preview, proxy bool) error {
 	prev := m.live
+	if prev != nil && !m.core.Status().Running {
+		return m.handleExit(ctx)
+	}
 	wasProxy := m.proxyActive() && m.terminal == ""
 	var rollbackAccess func() error
 	if m.access != nil {
@@ -141,6 +144,11 @@ func (m *Manager) applyLocked(ctx context.Context, p *profile.Preview, proxy boo
 			}
 			if prev == nil {
 				return m.stopLocked(ctx)
+			}
+			// Engine.Apply starts a new child when there is no live process.
+			// Compensation may reload an existing child, never revive one.
+			if !m.core.Status().Running {
+				return errors.Join(mihomo.ErrExited, m.stopLocked(ctx))
 			}
 			if err := m.activate(ctx, prev, wasProxy); err != nil {
 				return errors.Join(err, m.stopLocked(ctx))
@@ -217,6 +225,9 @@ func (m *Manager) activate(ctx context.Context, d *profile.Document, proxy bool)
 	previous := m.live
 	started := time.Now()
 	if previous != nil {
+		if !m.core.Status().Running {
+			return mihomo.ErrExited
+		}
 		m.history.Change(started, "")
 	}
 	if err := m.core.Apply(ctx, d.Raw); err != nil {
@@ -224,6 +235,9 @@ func (m *Manager) activate(ctx context.Context, d *profile.Document, proxy bool)
 			m.history.Change(time.Now(), previous.Version)
 		}
 		return err
+	}
+	if !m.core.Status().Running {
+		return mihomo.ErrExited
 	}
 	m.live = d
 	if previous != nil {
@@ -249,7 +263,10 @@ func (m *Manager) activate(ctx context.Context, d *profile.Document, proxy bool)
 			return err
 		}
 	}
-	return nil
+	if !m.core.Status().Running {
+		return mihomo.ErrExited
+	}
+	return ctx.Err()
 }
 
 func (m *Manager) setProxy(ctx context.Context, on bool) error {

@@ -189,8 +189,18 @@ func (m *Manager) Start(ctx context.Context, automatic bool) (err error) {
 		}
 		m.publish()
 	}()
-	if m.live != nil && m.core.Status().Running {
-		return nil
+	if m.live != nil {
+		if m.core.Status().Running {
+			return nil
+		}
+		// An explicit resume can race the poll that normally cleans up a
+		// crashed process. Do not reuse its TUN plan or proxy endpoint.
+		if automatic {
+			return m.handleExit(ctx)
+		}
+		if err := m.stopLocked(ctx); err != nil {
+			return err
+		}
 	}
 	if m.guard != nil {
 		if err = m.guard.Recover(ctx); err != nil {
@@ -220,20 +230,15 @@ func (m *Manager) Start(ctx context.Context, automatic bool) (err error) {
 	if err = m.validate(ctx, m.doc); err != nil {
 		return err
 	}
-	if err = m.activate(ctx, m.doc, false); err != nil {
+	proxy := automatic && m.service != nil && m.service.LastNetworkMode() == store.ModeProxy && !m.doc.Tun && m.terminal == ""
+	err = m.activate(ctx, m.doc, proxy)
+	if err == nil && !automatic && m.service != nil {
+		err = m.service.SetCorePaused(false)
+	}
+	if err != nil {
 		cleanup, cancel := recoveryContext(ctx)
 		defer cancel()
 		return errors.Join(err, m.stopLocked(cleanup))
-	}
-	if automatic && m.service != nil && m.service.LastNetworkMode() == store.ModeProxy && !m.doc.Tun && m.terminal == "" {
-		if err = m.setProxy(ctx, true); err != nil {
-			return err
-		}
-	}
-	if !automatic && m.service != nil {
-		if err = m.service.SetCorePaused(false); err != nil {
-			return err
-		}
 	}
 	m.problem = ""
 	m.sample(ctx)
@@ -306,14 +311,18 @@ func (m *Manager) stopLocked(ctx context.Context) error {
 }
 func (m *Manager) halt(ctx context.Context) error {
 	err := m.core.Stop(ctx)
-	if !m.core.Status().Running {
-		m.live = nil
-		m.history.Close(time.Now())
-		m.proxies = nil
-		m.undo = nil
-		if m.journal {
-			err = errors.Join(err, m.disarm(ctx))
+	if m.core.Status().Running {
+		if err == nil {
+			err = errors.New("内核仍在运行，请重试停止")
 		}
+		return err
+	}
+	m.live = nil
+	m.history.Close(time.Now())
+	m.proxies = nil
+	m.undo = nil
+	if m.journal {
+		err = errors.Join(err, m.disarm(ctx))
 	}
 	return err
 }
@@ -346,15 +355,20 @@ func (m *Manager) Poll(ctx context.Context) error {
 	}
 	defer m.publish()
 	if !m.core.Status().Running {
-		m.problem = mihomo.ErrExited.Error()
-		if err := m.stopLocked(ctx); err != nil {
-			m.problem += "，请检查网络设置恢复记录。"
-			return err
-		}
-		return mihomo.ErrExited
+		return m.handleExit(ctx)
 	}
 	return m.sample(ctx)
 }
+
+func (m *Manager) handleExit(ctx context.Context) error {
+	m.problem = mihomo.ErrExited.Error()
+	if err := m.stopLocked(ctx); err != nil {
+		m.problem += "，请检查网络设置恢复记录。"
+		return errors.Join(mihomo.ErrExited, err)
+	}
+	return mihomo.ErrExited
+}
+
 func (m *Manager) sample(ctx context.Context) error {
 	s, err := m.core.Snapshot(ctx)
 	if err != nil {
