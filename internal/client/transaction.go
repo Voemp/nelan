@@ -66,9 +66,14 @@ func (m *Manager) Apply(ctx context.Context, r *Review) error {
 	if err := m.recoveryProblem(); err != nil {
 		return err
 	}
-	proxy := m.terminal == "" && m.proxyActive() && !r.Next.Tun
-	if err := m.applyLocked(ctx, r.File, proxy); err != nil {
+	wasProxy := m.terminal == "" && m.proxyActive()
+	if err := m.applyLocked(ctx, r.File, wasProxy && !r.Next.Tun); err != nil {
 		return err
+	}
+	// A confirmed YAML edit can turn off the system proxy just like Switch.
+	// Do not restore that displaced proxy when a later edit disables TUN.
+	if wasProxy && !m.proxyActive() {
+		m.remember()
 	}
 	m.undo = nil
 	return nil

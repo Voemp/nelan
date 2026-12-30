@@ -211,16 +211,17 @@ func (m *Manager) Start(ctx context.Context, automatic bool) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if m.live != nil && m.core.Status().Running {
+	if (m.live != nil || m.haltPending) && m.core.Status().Running {
 		return m.recoveryProblem()
 	}
 	defer func() {
-		if err != nil {
+		// A pending cleanup has its own status, cleared on successful retry.
+		if err != nil && m.recoveryProblem() == nil {
 			m.problem = err.Error()
 		}
 		m.publish()
 	}()
-	if m.live != nil {
+	if m.live != nil || m.haltPending {
 		// An explicit resume can race the poll that normally cleans up a
 		// crashed process. Do not reuse its TUN plan or proxy endpoint.
 		if automatic {
