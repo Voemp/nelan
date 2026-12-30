@@ -1,0 +1,7 @@
+{
+  "name": "Nelan Notice Check",
+  "identifier": "top.voemp.nelan.noticecheck",
+  "version": "0.0.1",
+  "out": "build",
+  "android": { "minSdk": 26 }
+}

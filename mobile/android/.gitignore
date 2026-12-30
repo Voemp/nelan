@@ -1,3 +1,5 @@
 /build/
 /testdata/app/.mygo/
 /testdata/app/build/
+/testdata/notice/.mygo/
+/testdata/notice/build/
