@@ -93,7 +93,11 @@ func (b *dependencyBuilder) resolvers(parent int, field, path string) {
 }
 
 func (b *dependencyBuilder) resolver(parent int, field string, n *yaml.Node, loc Location, pos int) {
-	id := b.add("dns", fmt.Sprintf("%s %d", field, pos), "", loc)
+	name := fmt.Sprintf("%s %d", field, pos)
+	if b.Nodes[parent].Path != "dns" {
+		name = fmt.Sprintf("%s · 上游 %d", b.Nodes[parent].Name, pos)
+	}
+	id := b.add("dns", name, "", loc)
 	b.link(parent, id, field, loc, pos)
 	b.dnsRoute(id, n, loc)
 }
@@ -102,6 +106,27 @@ func (b *dependencyBuilder) dnsRoute(id int, n *yaml.Node, loc Location) {
 	if n.Kind != yaml.ScalarNode || value(n) == "" {
 		b.link(id, -1, "nameserver", loc, 0).Problem = "解析器声明无法识别"
 		return
+	}
+	if scheme, _, explicit := strings.Cut(n.Value, "://"); explicit {
+		switch strings.ToLower(scheme) {
+		case "system", "dhcp", "rcode":
+			// These resolvers don't use the DNS dialer.
+			return
+		case "ts", "tailscale", "et", "easytier":
+			// Overlay resolvers name the providing node in the host, not
+			// in the fragment. Never project an unrecognized host as a label.
+			u, err := url.Parse(n.Value)
+			if err != nil || u.Host == "" {
+				b.link(id, -1, "nameserver", loc, 0).Problem = "解析器节点无法识别"
+				return
+			}
+			b.ref(id, strings.ToLower(scheme), outbound, u.Host, loc, 0)
+			return
+		case "udp", "tcp", "tls", "https", "http", "quic":
+		default:
+			// An unknown extension may use # for something else entirely.
+			return
+		}
 	}
 	// Mihomo treats the last bare fragment component as a proxy or interface.
 	// key=value options, the endpoint and unknown interface names stay private.

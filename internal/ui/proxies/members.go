@@ -277,9 +277,9 @@ func policy(kind string) string {
 	case "load-balance":
 		return "由内核分配，实际出口见连接"
 	case "relay":
-		return "按原配置中继"
+		return "随附内核已不支持 relay 组。已保留原文，可在节点上配置 dialer-proxy 后预览。"
 	}
-	return "由内核按原配置处理"
+	return "此组类型的支持情况未知，已保留原文，请核对内核兼容性。"
 }
 
 func source(g *section) string {

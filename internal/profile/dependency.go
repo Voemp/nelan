@@ -17,7 +17,8 @@ type DependencyGraph struct {
 	Links []DependencyLink
 }
 
-// Kind is the YAML section, or "builtin" for an explicitly used core policy.
+// Kind is the YAML section, "collection" for shared include-all inputs, or
+// "builtin" for an explicitly used core policy.
 // Name and Type are display labels. Location is private editor data: its path
 // can contain arbitrary YAML keys, including DNS policy patterns and URLs.
 type DependencyNode struct {
@@ -53,10 +54,16 @@ func (d *Document) DependencyGraph(ctx context.Context) *DependencyGraph {
 	}
 	b := dependencyBuilder{doc: d, named: make(map[string]int)}
 	for _, g := range d.Groups {
-		b.define(outbound, "proxy-groups", g.Name, g.Location)
+		if ctx.Err() != nil {
+			return nil
+		}
+		b.define("proxy-groups", g.Name, g.Location)
 	}
 	for _, p := range d.Proxies {
-		b.define(outbound, "proxies", p.Name, p.Location)
+		if ctx.Err() != nil {
+			return nil
+		}
+		b.define("proxies", p.Name, p.Location)
 	}
 	for _, section := range []struct{ kind, prefix string }{
 		{"proxy-providers", provider}, {"rule-providers", ruleSet}, {"sub-rules", subRule},
@@ -135,10 +142,10 @@ func (b *dependencyBuilder) add(kind, name, typ string, loc Location) int {
 	return id
 }
 
-func (b *dependencyBuilder) define(prefix, kind, name string, loc Location) {
+func (b *dependencyBuilder) define(kind, name string, loc Location) {
 	n := b.doc.node(loc.Path + ".name")
 	typ := b.doc.node(loc.Path + ".type")
-	b.named[prefix+name] = b.add(kind, dependencyLabel(n), dependencyLabel(typ), loc)
+	b.named[outbound+name] = b.add(kind, dependencyLabel(n), dependencyLabel(typ), loc)
 }
 
 func (b *dependencyBuilder) link(from, to int, field string, loc Location, pos int) *DependencyLink {
@@ -204,7 +211,7 @@ func (b *dependencyBuilder) group(id int, g Group) {
 	}
 	if path := g.Path + ".empty-fallback"; value(b.doc.node(path)) != "" {
 		r := b.ref(id, "empty-fallback", outbound, value(b.doc.node(path)), b.loc(path), 0)
-		if r.To >= 0 && b.Nodes[r.To].Kind == "proxy-groups" {
+		if r.To >= 0 && (b.Nodes[r.To].Kind == "proxy-groups" || b.Nodes[r.To].Kind == "builtin" && b.Nodes[r.To].Name == "GLOBAL") {
 			r.Problem = "失效引用 · 空组回退不能指向策略组"
 		}
 	}
@@ -243,7 +250,9 @@ func (b *dependencyBuilder) all(section string) int {
 }
 
 func (b *dependencyBuilder) provider(id int, obj DependencyNode) {
-	if path := obj.Path + ".proxy"; value(b.doc.node(path)) != "" {
+	// Only HTTP providers use a download route. A leftover proxy field on
+	// a file or inline provider cannot close a download dependency loop.
+	if path := obj.Path + ".proxy"; value(b.doc.node(obj.Path+".type")) == "http" && value(b.doc.node(path)) != "" {
 		b.ref(id, "proxy", outbound, value(b.doc.node(path)), b.loc(path), 0)
 	}
 	if obj.Kind != "proxy-providers" {

@@ -148,6 +148,7 @@ var relationNames = map[string]string{
 	"direct-nameserver": "直连域名解析", "proxy-server-nameserver": "节点域名解析",
 	"nameserver-policy": "域名策略", "proxy-server-nameserver-policy": "节点域名策略",
 	"fake-ip-filter": "虚拟地址筛选", "respect-rules": "遵循分流规则", "#RULES": "按规则分流", "#proxy": "DNS 出口",
+	"ts": "Tailscale 解析节点", "tailscale": "Tailscale 解析节点", "et": "EasyTier 解析节点", "easytier": "EasyTier 解析节点",
 }
 
 func (g *dependencyIndex) relation(r profile.DependencyLink) string {

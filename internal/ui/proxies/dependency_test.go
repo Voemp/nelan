@@ -228,6 +228,24 @@ rules: ['DOMAIN,sensitive-condition,Pick']
 	}
 }
 
+func TestDependencyViewKeepsUnsupportedGroupIntact(t *testing.T) {
+	const raw = "proxy-groups: [{name: Legacy, type: relay, proxies: [DIRECT, REJECT]}]\n"
+	w := mount(t, document(t, raw), nil, func(o *Options) {
+		o.Locate = nil
+		o.Preview = func(string, []byte) { t.Fatal("inspection requested a configuration change") }
+	})
+	w.openDependencyView("配置依赖")
+	if !w.HasText("已不支持 relay") || !w.HasText("dialer-proxy") || w.HasText("定位定义") {
+		t.Fatal(w.Texts())
+	}
+	w.click("追踪中继 1 · DIRECT")
+	w.box("内核内置策略，本文件没有对应定义。")
+	w.click("返回代理")
+	if string(w.doc.Peek().Raw) != raw || len(w.selected) != 0 {
+		t.Fatal("inspection changed the imported strategy")
+	}
+}
+
 func TestDependencyViewLargeAndReplacement(t *testing.T) {
 	var raw strings.Builder
 	raw.WriteString("proxy-groups: [{name: Group, type: select, proxies: [DIRECT]}]\nrules:\n")

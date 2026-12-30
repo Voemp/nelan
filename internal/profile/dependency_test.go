@@ -143,6 +143,38 @@ rules: ['MATCH,Route']
 	}
 }
 
+func TestDependencyGraphOnlyFollowsDeclaredRoutes(t *testing.T) {
+	d := mustParse(t, `proxies: [{name: Mesh, type: tailscale}]
+proxy-providers: {local: {type: file, path: ./local, proxy: Group}}
+proxy-groups: [{name: Group, type: select, use: [local]}]
+dns:
+  nameserver: ['system://#Group', 'dhcp://system#Group', 'rcode://refused#Group', 'future://unknown#Group', 'ts://Mesh#Group', 'et://missing']
+  nameserver-policy:
+    'sensitive-host': ['https://example.invalid#h3=true&Group', 'system']
+`)
+	g := d.DependencyGraph(t.Context())
+	for _, e := range g.Links {
+		if e.Cycle {
+			t.Fatal("invented a download loop through a file provider")
+		}
+	}
+	for _, path := range []string{"proxy-providers.local", "dns.nameserver[0]", "dns.nameserver[1]", "dns.nameserver[2]", "dns.nameserver[3]"} {
+		if len(dependencyNodeAt(t, g, path).Out) != 0 {
+			t.Errorf("unexpected route at %s", path)
+		}
+	}
+	for path, want := range map[string]string{"dns.nameserver[4]": "Mesh", "dns.nameserver-policy.sensitive-host[0]": "Group"} {
+		n := dependencyNodeAt(t, g, path)
+		if len(n.Out) != 1 || g.Nodes[g.Links[n.Out[0]].To].Name != want {
+			t.Errorf("wrong route at %s", path)
+		}
+	}
+	overlay := dependencyNodeAt(t, g, "dns.nameserver[5]")
+	if len(overlay.Out) != 1 || !strings.Contains(g.Links[overlay.Out[0]].Problem, "失效引用") {
+		t.Error("missing overlay node was attributed to an interface")
+	}
+}
+
 func TestDependencyGraphLargeInputs(t *testing.T) {
 	const size = 2500
 	var raw strings.Builder
