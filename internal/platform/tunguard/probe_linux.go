@@ -4,9 +4,6 @@ package tunguard
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net/netip"
 
@@ -52,28 +49,11 @@ func platformState(ctx context.Context, s *Snapshot) error {
 			}
 			s.Routes = append(s.Routes, r)
 		}
-		rules, err := netlink.RuleList(family)
+		rules, err := linuxRules(ctx, family)
 		if err != nil {
 			return err
 		}
-		for _, rule := range rules {
-			data, err := json.Marshal(rule)
-			if err != nil {
-				return err
-			}
-			digest := sha256.Sum256(data)
-			mainBypass := rule.Invert && rule.SuppressPrefixlen == 0 && rule.Dport != nil &&
-				rule.Dport.Start == 53 && rule.Dport.End == 53
-			// The rule for the TUN's own /30 is installed before the
-			// local-output lookup. Seeing only that rule is a partial apply.
-			restricted := rule.Dst.IsValid() || rule.Src.IsValid() && !rule.Src.Addr().IsUnspecified() ||
-				rule.Invert || rule.Mark != 0 || rule.UIDRange != nil || rule.Dport != nil || rule.Sport != nil
-			s.Rules = append(s.Rules, Rule{
-				IPv6: family == netlink.FAMILY_V6, Priority: rule.Priority, Table: rule.Table, Goto: rule.Goto,
-				Input: rule.IifName, Output: rule.OifName, Signature: hex.EncodeToString(digest[:]),
-				MainBypass: mainBypass, Restricted: restricted,
-			})
-		}
+		s.Rules = append(s.Rules, rules...)
 	}
 	return nil
 }
