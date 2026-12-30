@@ -149,16 +149,23 @@ func (m *Manager) SetAccess(enabled bool) error {
 		}
 	}
 	if enabled {
+		wasEnabled := m.access.Status().Enabled
 		if err := m.access.SetEnabled(true); err != nil {
 			return err
 		}
 		if err := m.service.SetAccessEnabled(true); err != nil {
+			if wasEnabled {
+				return err
+			}
 			return errors.Join(err, m.access.SetEnabled(false))
 		}
 		return nil
 	}
-	if err := m.service.SetAccessEnabled(false); err != nil {
+	// The service persists the gate before disconnecting sessions. A late
+	// disconnect error must not leave the bridge enabled behind a closed gate.
+	err := m.service.SetAccessEnabled(false)
+	if err != nil && m.service.AccessEnabled() {
 		return err
 	}
-	return m.access.SetEnabled(false)
+	return errors.Join(err, m.access.SetEnabled(false))
 }
