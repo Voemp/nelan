@@ -38,6 +38,7 @@ type autoLiveWorkspace struct {
 	raw        []byte
 	origin     string
 	slow, fast autoLiveRoute
+	dials      atomic.Int32
 }
 
 // Only the two test proxies may reach this server. Associate each accepted
@@ -79,6 +80,7 @@ func (w *autoLiveWorkspace) startRoutes() {
 	addr := target.Listener.Addr().String()
 	for _, route := range []*autoLiveRoute{&w.slow, &w.fast} {
 		proxy, err := network.ListenSOCKS("127.0.0.1:0", func(ctx context.Context, proto, dest string) (net.Conn, error) {
+			w.dials.Add(1)
 			if proto != "tcp" || dest != addr {
 				err := fmt.Errorf("refusing unexpected %s destination %q via %s", proto, dest, route.name)
 				t.Error(err)
@@ -197,7 +199,7 @@ func (w *autoLiveWorkspace) awaitLive(label string, ready func() bool) {
 	w.Advance(240 * time.Millisecond)
 }
 
-func (w *autoLiveWorkspace) checkRoute(want string) {
+func (w *autoLiveWorkspace) checkSelection(want string) {
 	t := w.t
 	t.Helper()
 	s := w.Manager.State()
@@ -214,6 +216,12 @@ func (w *autoLiveWorkspace) checkRoute(want string) {
 	if err != nil || !bytes.Equal(disk, w.raw) || !bytes.Equal(client.Raw(s.Document), w.raw) {
 		t.Fatalf("approved YAML changed with %s selected: %v", want, err)
 	}
+}
+
+func (w *autoLiveWorkspace) checkRoute(want string) {
+	t := w.t
+	t.Helper()
+	w.checkSelection(want)
 	// Force a fresh connection through the production mixed listener.
 	httpClient := http.Client{Transport: &http.Transport{DialContext: w.Manager.DialContext, DisableKeepAlives: true}, Timeout: 5 * time.Second}
 	resp, err := httpClient.Get(w.origin + "/egress")
@@ -288,5 +296,61 @@ func TestClientAutoLiveSelectionAndUndo(t *testing.T) {
 	w.checkProbes(3)
 	if w.Manager.State().Change.Revision != 0 || w.has("撤销Work切换") {
 		t.Fatal("undo still pending after restoring Slow", w.Texts())
+	}
+}
+
+func TestClientAutoLiveCancelAndUnsatisfiedConstraints(t *testing.T) {
+	w := mountAutoLive(t)
+	checkIdle := func() {
+		t.Helper()
+		w.Advance(4 * time.Minute)
+		w.checkSelection("Slow") // no verification GET in this test
+		w.checkProbes(0)
+		s := w.Manager.State()
+		if w.has("自动选择线路") || w.dials.Load() != 0 || s.Change.Revision != 0 || len(s.Selections) != 0 {
+			t.Fatalf("unexpected activity after cancellation: dials=%d change=%+v selections=%v UI=%q",
+				w.dials.Load(), s.Change, s.Selections, w.Texts())
+		}
+	}
+
+	w.beginSelection()
+	w.press("连续 3 轮，每轮结束后间隔 30 秒")
+	w.press("核对候选")
+	if !w.has("确认并自动选择") || !w.HasText("共 3 轮，最多 18 次探测") {
+		t.Fatal("missing scope for cancellation", w.Texts())
+	}
+	w.press("取消")
+	checkIdle()
+
+	// Slow has confirmed local attributes. Fast has no evidence for either
+	// attribute. Neither may be used as a fallback for a hard constraint.
+	w.press("查看Work · Slow详情")
+	w.press("核实节点属性")
+	w.press("已核实地区")
+	w.Type("CA")
+	w.press("已核实运营商")
+	w.Type("Local")
+	w.press("确认本地记录")
+	w.press("关闭代理详情")
+	for _, tc := range []struct{ field, value, excluded, unknown string }{
+		{"固定地区", "JP", "地区不符", "地区未知"},
+		{"固定运营商", "Other", "运营商不符", "运营商未知"},
+		{"固定节点", "Absent", "已固定其他线路", ""},
+		{"自动选择指定中转", "Slow", "不经指定中转", ""},
+	} {
+		w.beginSelection()
+		if tc.field == "自动选择指定中转" {
+			w.press("自动选择中转条件")
+			w.press("经指定中转")
+		}
+		w.press(tc.field)
+		w.Type(tc.value)
+		w.press("核对候选")
+		if w.has("确认并自动选择") || !w.HasText("没有满足全部条件的候选") ||
+			!w.HasText("排除 · "+tc.excluded) || tc.unknown != "" && !w.HasText("排除 · "+tc.unknown) {
+			t.Fatalf("unexpected scope for %s: %q", tc.field, w.Texts())
+		}
+		w.press("取消")
+		checkIdle()
 	}
 }
