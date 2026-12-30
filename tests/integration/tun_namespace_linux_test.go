@@ -239,6 +239,49 @@ func tunFixture(t *testing.T, bin string) {
 	if err := manager.RetryNetworkRecovery(ctx, manager.State().NetworkRecovery); err != nil || rules() != baseline {
 		t.Fatal("retry after third-party conflict", err, rules())
 	}
+	if err := manager.Start(ctx, false); err != nil || !manager.State().Tun {
+		t.Fatal("restart after termination", err)
+	}
+	interruptTunCore(t, bin, core, syscall.SIGKILL)
+	orphans := rules()
+	if orphans == baseline {
+		t.Fatal("unexpectedly no orphan policy entries")
+	}
+	if err := tunguard.New(journal, nil).Recover(ctx); !errors.Is(err, tunguard.ErrPending) || rules() != orphans {
+		t.Fatal("a new controller must not adopt orphan entries from disk", err)
+	}
+	proof, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journal, append(bytes.Clone(proof), '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Recover(ctx); !errors.Is(err, tunguard.ErrPending) || rules() != orphans {
+		t.Fatal("changed journal allowed recovery", err, rules())
+	}
+	if err := os.WriteFile(journal, proof, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Poll(ctx); !errors.Is(err, mihomo.ErrExited) || manager.State().Running || manager.State().NetworkRecovery != 0 || rules() != baseline {
+		t.Fatal("SIGKILL", err, rules())
+	}
+	if err := manager.Start(ctx, false); err != nil || !manager.State().Tun {
+		t.Fatal("restart after SIGKILL", err)
+	}
+	interruptTunCore(t, bin, core, syscall.SIGKILL)
+	namespaceIP(t, "rule", "add", "priority", "9001", "to", "203.0.113.0/24", "lookup", "main")
+	withConflict := rules()
+	if err := manager.Poll(ctx); !errors.Is(err, tunguard.ErrPending) || !errors.Is(err, mihomo.ErrExited) || rules() != withConflict {
+		t.Fatal("unexpected changes following a conflict", err, rules())
+	}
+	namespaceIP(t, "rule", "del", "priority", "9001", "to", "203.0.113.0/24", "lookup", "main")
+	if err := manager.RetryNetworkRecovery(ctx, manager.State().NetworkRecovery); err != nil || rules() != baseline {
+		t.Fatal("failed to finish scoped recovery", err, rules())
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatal("journal survived verified recovery", err)
+	}
 }
 
 func interruptTunCore(t *testing.T, bin string, core *mihomo.Engine, sig syscall.Signal) {

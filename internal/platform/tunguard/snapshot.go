@@ -308,21 +308,28 @@ func (s Snapshot) inspect(p Plan, targets []netip.Prefix, active bool) ([]Route,
 	return defaults, e, nil
 }
 
+func (p Plan) inBand(n int) bool {
+	return p.IPRoute2RuleIndex <= n && n <= p.IPRoute2RuleIndex+ruleSpan
+}
+
+func (p Plan) touches(r Rule) bool {
+	return p.inBand(r.Priority) || p.inBand(r.Goto) || r.Table == p.IPRoute2TableIndex || r.Input == p.Device || r.Output == p.Device
+}
+
 func (s Snapshot) inspectRules(p Plan, active bool, e *Evidence) error {
-	first, last := p.IPRoute2RuleIndex, p.IPRoute2RuleIndex+ruleSpan
-	band := func(n int) bool { return first <= n && n <= last }
+	last := p.IPRoute2RuleIndex + ruleSpan
 	var hasTable, hasJump [2]bool
 	for _, r := range s.Rules {
-		if !band(r.Priority) && !band(r.Goto) && r.Table != p.IPRoute2TableIndex && r.Input != p.Device && r.Output != p.Device {
+		if !p.touches(r) {
 			continue
 		}
 		otherTable := r.Table > 0 && r.Table != p.IPRoute2TableIndex && !(r.Table == 254 && r.MainBypass)
-		badJump := r.Goto > 0 && (!band(r.Goto) || r.Goto <= r.Priority || r.Table > 0)
+		badJump := r.Goto > 0 && (!p.inBand(r.Goto) || r.Goto <= r.Priority || r.Table > 0)
 		otherInterface := r.Output != "" || r.Table == p.IPRoute2TableIndex && r.Input != "" && r.Input != "lo"
 		// With strict-route, a disabled IPv6 family may have an unreachable
 		// rule but cannot have a table lookup or an interface jump.
 		unexpectedIPv6 := r.IPv6 && len(p.Inet6Address) == 0 && (!p.StrictRoute || r.Table > 0 || r.Goto > 0 || r.Input != "")
-		if !active || !band(r.Priority) || otherTable || badJump || otherInterface || unexpectedIPv6 {
+		if !active || !p.inBand(r.Priority) || otherTable || badJump || otherInterface || unexpectedIPv6 {
 			return fmt.Errorf("%w：Linux 策略路由优先级 %d 或路由表 %d 被占用", ErrConflict, r.Priority, r.Table)
 		}
 		family := 0

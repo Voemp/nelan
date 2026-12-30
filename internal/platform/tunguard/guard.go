@@ -24,17 +24,27 @@ type Guard struct {
 	mu       sync.Mutex
 	path     string
 	probe    Probe
+	native   bool
+	watch    ruleWatch
 	session  *record
 	evidence *Evidence
+}
+
+// A policy watch belongs to one live controller. No part of its authority
+// is persisted in the journal or exposed through an injected Probe.
+type ruleWatch interface {
+	close()
+	release(context.Context, *Guard, record, Snapshot) (Snapshot, error)
 }
 
 // New uses a native read-only probe when probe is nil. Use a dedicated
 // journal path, distinct from the resource TUN's tun-routes.json.
 func New(journalPath string, probe Probe) *Guard {
-	if probe == nil {
+	native := probe == nil
+	if native {
 		probe = nativeProbe
 	}
-	return &Guard{path: journalPath, probe: probe}
+	return &Guard{path: journalPath, probe: probe, native: native}
 }
 
 func (g *Guard) snapshot(ctx context.Context) (Snapshot, error) {
@@ -116,9 +126,20 @@ func (g *Guard) Prepare(ctx context.Context, p Plan) error {
 		return err
 	}
 	j.Token = rand.Text()
+	var watch ruleWatch
+	if g.native && j.Platform == "linux" && j.Plan.AutoRoute {
+		watch, err = startRuleWatch()
+		if err != nil {
+			return fmt.Errorf("无法跟踪本次 Linux 策略变更：%w", err)
+		}
+	}
 	if err := publish(g.path, &j, true); err != nil {
+		if watch != nil {
+			watch.close()
+		}
 		return fmt.Errorf("预写 Mihomo TUN 恢复日志失败：%w", err)
 	}
+	g.watch = watch
 	g.session = &j
 	g.evidence = nil
 	return ctx.Err()
@@ -192,7 +213,8 @@ func (g *Guard) Evidence() (Evidence, bool) {
 
 // Recover confirms the sidecar/OS released all reserved resources. This
 // never kills a process or replays a route deletion from an untrusted file.
-// Keep ambiguous or partial state pending, including orphan Linux ip rules.
+// A live native Linux session may release its witnessed policy additions
+// after the interface disappears. Keep ambiguous or partial state pending.
 func (g *Guard) Recover(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -218,6 +240,13 @@ func (g *Guard) Recover(ctx context.Context) error {
 		return fmt.Errorf("%w：日志属于其他平台", ErrPending)
 	}
 	before, _, err := s.inspect(j.Plan, j.Targets, false)
+	if err != nil && g.native && g.session != nil && g.watch != nil && j.Observed != nil && len(j.Observed.Rules) > 0 {
+		s, err = g.watch.release(ctx, g, j, s)
+		if err != nil {
+			return errors.Join(ErrPending, err)
+		}
+		before, _, err = s.inspect(j.Plan, j.Targets, false)
+	}
 	if err != nil {
 		return fmt.Errorf("%w，请先确认原内核已停止：%w", ErrPending, err)
 	}
@@ -234,6 +263,10 @@ func (g *Guard) Recover(ctx context.Context) error {
 		return fmt.Errorf("移除已恢复的 TUN 日志失败：%w", err)
 	}
 	g.session = nil
+	if g.watch != nil {
+		g.watch.close()
+		g.watch = nil
+	}
 	return nil
 }
 

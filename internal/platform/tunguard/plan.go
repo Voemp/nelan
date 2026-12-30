@@ -1,6 +1,7 @@
 // Package tunguard checks Mihomo's TUN changes against the host's routing
 // state. The caller owns the sidecar, applies the original YAML and stops it.
-// This package observes the OS. It never adds or deletes a route or rule.
+// The only cleanup it can issue is for Linux policy additions witnessed and
+// verified in this process. A restarted controller is observation-only.
 package tunguard
 
 import (
@@ -19,7 +20,7 @@ import (
 const (
 	defaultTable    = 2022
 	defaultPriority = 9000
-	ruleSpan        = 10 // sing-tun reserves and cleans [rule-index, rule-index + 10].
+	ruleSpan        = 10 // sing-tun reserves [rule-index, rule-index + 10].
 	maxRoutes       = 16384
 )
 
