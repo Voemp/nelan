@@ -25,7 +25,7 @@ go run ./mobile/android -arch amd64
 | `review` | 提供 `yaml` 原文。只在私有服务中预览，返回 `revision`、`groups`、`rules` 等，不请求 VPN 授权 |
 | `start`、`recover` | 提供已确认的 `yaml`、`revision`、`mode` 和可选的 `packageName`。核验 SHA-256 和内核预览，按模式取得新的非阻塞描述符 |
 | `reload` | 提供 `base`（当前运行摘要）、`yaml`、`revision`。失败保留仍在运行的旧版本。切换接管模式或范围须先断开 |
-| `select` | 提供 `group`、`node`，可附 `base` 防止旧界面误操作新版本 |
+| `select` | 提供 `group`、`node`，界面同时传快照的 `base`（配置摘要）与 `selectionID`（本次运行的选择标识）。旧操作不能覆盖后来选择或新会话 |
 | `snapshot` | 读取服务、运行摘要、策略组、规则、连接及流量。应用打开或恢复前台时重新查询 |
 | `stop` | 可重复调用。先停止内核，再撤销保护回调、恢复自有规则、关闭原始描述符和前台服务 |
 

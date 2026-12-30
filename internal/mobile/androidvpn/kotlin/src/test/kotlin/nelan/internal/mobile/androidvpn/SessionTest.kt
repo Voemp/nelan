@@ -237,6 +237,21 @@ class SessionTest {
         assertTrue(fixture.marked)
     }
 
+    @Test fun selectionForwardsRuntimeIdentityWithoutAcceptingEmptyValues() {
+        assertTrue(session.exchange(start()).getBoolean("ok"))
+        val request = op("select").put("group", "地区").put("node", "A")
+            .put("base", digest(YAML)).put("selectionID", "current")
+        assertTrue(session.exchange(request).getBoolean("ok"))
+        assertEquals("current", fixture.requests.last().getString("selectionID"))
+        assertEquals(digest(YAML), fixture.requests.last().getString("base"))
+        for (bad in listOf("", "   ", 1, JSONObject.NULL)) {
+            val refused = session.exchange(request.put("selectionID", bad))
+            assertEquals("invalid_request", refused.getString("code"))
+            assertTrue(refused.getBoolean("running"))
+        }
+        assertEquals(1, fixture.events.count { it == "select" })
+    }
+
     @Test fun selectionAndReloadCannotUseStaleScopeOrRevision() {
         session.exchange(start())
         val selection = op("select").put("group", "地区").put("node", "A").put("base", "old")

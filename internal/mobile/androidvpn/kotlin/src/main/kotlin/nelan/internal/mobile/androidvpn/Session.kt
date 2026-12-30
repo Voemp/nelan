@@ -177,8 +177,12 @@ internal class Session(private val core: Core, private val platform: Platform) {
         val a = requireActive()
         if (input.has("base") && input.opt("base") != a.revision)
             throw Failure("base_mismatch", "运行版本已变化，请重新选择")
-        return reconcile(core.call(command("select").put("base", a.revision)
-            .put("group", input.text("group")).put("node", input.text("node"))))
+        val request = command("select").put("base", a.revision)
+            .put("group", input.text("group")).put("node", input.text("node"))
+        // The native core checks this together with the digest under its
+        // control lock, even after a service restart with identical YAML.
+        if (input.has("selectionID")) request.put("selectionID", input.text("selectionID"))
+        return reconcile(core.call(request))
     }
 
     // A failed TUN read is reported by the core as ok:false AND running:false.
