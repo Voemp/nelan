@@ -49,6 +49,7 @@ type Model struct {
 	byDelay, jump          *ui.Signal[bool]
 	folded                 *ui.Set[string]
 	inspected              *ui.Signal[*item]
+	dependencies           *ui.Signal[*dependencyBrowser]
 	samples                *ui.Signal[map[string]sample]
 	latest                 *ui.Signal[map[string]switchRecord]
 	pending                *ui.Signal[*switchRequest]
@@ -80,7 +81,8 @@ func New(o Options) *Model {
 		Options: o, query: ui.NewSignal(""), view: ui.NewSignal("分组"),
 		byDelay: ui.NewSignal(false), jump: ui.NewSignal(false),
 		folded: ui.NewSet[string](), inspected: ui.NewSignal[*item](nil), scroll: ui.NewScrollState(),
-		samples: ui.NewSignalFunc(map[string]sample{}, nil), latest: ui.NewSignalFunc(map[string]switchRecord{}, maps.Equal),
+		dependencies: ui.NewSignal[*dependencyBrowser](nil),
+		samples:      ui.NewSignalFunc(map[string]sample{}, nil), latest: ui.NewSignalFunc(map[string]switchRecord{}, maps.Equal),
 		pending: ui.NewSignal[*switchRequest](nil),
 		reports: ui.NewSignalFunc(map[string]*autoReport{}, maps.Equal),
 	}
@@ -139,6 +141,10 @@ func New(o Options) *Model {
 func (m *Model) observe(c, prev *catalog) {
 	if prev == nil {
 		return
+	}
+	if c.version() != prev.version() && m.dependencies.Peek() != nil {
+		// Node and edge IDs belong to exactly one document.
+		m.dependencies.Set(newDependencyBrowser(c.document, profile.Location{}))
 	}
 	if c.version() != prev.version() && len(m.facts.Peek()) > 0 {
 		m.facts.Set(localFacts{})
@@ -212,6 +218,7 @@ func (m *Model) Focus() {
 // Reveal may precede Page, for example when navigating from a connection.
 // It reveals a matching row without switching proxies or moving the editor.
 func (m *Model) Reveal(group, node string) {
+	m.dependencies.Set(nil)
 	m.query.Set("")
 	m.resetConditions()
 	if group == "" && node == "" {
@@ -282,11 +289,17 @@ func (m *Model) Page() {
 		return resolved
 	})
 	root.Children(func() {
-		p.toolbar()
-		ui.Show(p.filtering.Get, p.filters)
-		ui.Divider()
-		p.list()
-		ui.Show(func() bool { return m.inspected.Get() != nil }, p.details)
+		ui.DynamicOn(m.dependencies.Get, func(browser *dependencyBrowser) {
+			if browser != nil {
+				p.dependencyPage(browser)
+				return
+			}
+			p.toolbar()
+			ui.Show(p.filtering.Get, p.filters)
+			ui.Divider()
+			p.list()
+			ui.Show(func() bool { return m.inspected.Get() != nil }, p.details)
+		})
 		kit.ModalFor(p.editing, 480, p.factsDialog, kit.WithModalTitle("核实节点属性"))
 		if m.Delay != nil {
 			kit.ModalFor(p.probe, 500, p.probeDialog, kit.WithModalTitle("延迟测试"))
@@ -309,10 +322,10 @@ func (m *Model) Page() {
 }
 
 func (p *page) toolbar() {
-	ui.Row().Style(line, s.PaddingY(16), s.Wrap(true)).Children(func() {
+	ui.Row().Style(line, s.PaddingY(16), s.Wrap(true), s.When(func() bool { return p.size.Get().Width < 540 }, s.Gap(4))).Children(func() {
 		ui.Text("代理").Style(kit.TextHeading, s.Grow(1), s.MinWidth(48))
 		editing := func() bool { return p.query.Get() != "" }
-		ui.Box().Style(s.Width(func() float32 { return max(122, min(300, p.size.Get().Width-338)) })).Children(func() {
+		ui.Box().Style(s.Width(func() float32 { return max(120, min(300, p.size.Get().Width-432)) })).Children(func() {
 			placeholder := func() string {
 				if p.size.Get().Width < 500 {
 					return "搜索代理"
@@ -346,6 +359,12 @@ func (p *page) toolbar() {
 		kit.Tabs(p.view, func() []kit.TabItem {
 			return []kit.TabItem{{ID: "分组", Label: "分组"}, {ID: "列表", Label: "列表"}}
 		}, kit.WithTabSize(kit.SizeSM))
+		open := func() { p.openDependencies(profile.Location{}) }
+		ui.Show(func() bool { return p.size.Get().Width >= 560 }, func() {
+			kit.Button("配置依赖", kit.WithIcon(kit.IconRoutes), kit.WithSize(kit.SizeSM), kit.WithKey("proxies-dependencies"), kit.WithOnClick(open))
+		}, func() {
+			icon(kit.IconRoutes, "配置依赖", open, kit.WithKey("proxies-dependencies"))
+		})
 	})
 }
 
