@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -95,15 +96,18 @@ find-process-mode: off
 dns: {enable: false}
 tun: {enable: false}
 proxies:
-  - {name: Zulu, type: socks5, server: 127.0.0.1, port: %d}
+  - {name: "Zulu", type: socks5, server: 127.0.0.1, port: %d}
   - {name: Alpha, type: socks5, server: 127.0.0.1, port: %d}
 proxy-groups:
   - {name: 默认, type: select, proxies: [Alpha]}
-  - {name: 备用, type: select, proxies: [Zulu, Alpha]}
+  - {name: 备用, type: select, proxies: ["Zulu", Alpha]}
 rules:
   - IP-CIDR,127.0.0.1/32,备用,no-resolve
   - MATCH,REJECT
 `, addr.Port, watchedNode(t), watchedNode(t))
+	nextFeed := strings.NewReplacer("Zulu", "Tango", "proxies: [Alpha]", "proxies: [Tango]",
+		"127.0.0.1/32,备用", "127.0.0.1/32,REJECT").Replace(feed)
+	var updated atomic.Bool
 	var reads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		reads.Add(1)
@@ -112,7 +116,11 @@ rules:
 			http.NotFound(rw, r)
 			return
 		}
-		fmt.Fprint(rw, feed)
+		if updated.Load() {
+			fmt.Fprint(rw, nextFeed)
+		} else {
+			fmt.Fprint(rw, feed)
+		}
 	}))
 	t.Cleanup(server.Close)
 	w := startWorkspace(t, bin, "1360x860")
@@ -242,9 +250,58 @@ rules:
 		return treeHasKey(tr, "sub-origins") && treeHasLabel(tr, "已跟踪 2 个节点") && treeHasLabel(tr, "已批准")
 	})
 	assertActive(feed, 2)
+
+	// Add a local rule and another reference to Zulu through the real editor.
+	// A later upstream rename should follow both references, but leave the
+	// hand-edited groups, rules and comments intact.
+	manual := strings.NewReplacer("proxies: [Alpha]", `proxies: [Alpha, "Zulu"]`,
+		"rules:\n", "rules:\n  # 本地优先规则\n  - IP-CIDR,127.0.0.2/32,默认,no-resolve\n").Replace(feed)
+	w.press("yaml-expand")
+	w.wait("editor-history")
+	w.input(map[string]any{"type": "key", "key": "CmdOrCtrl+A"}, map[string]any{"type": "text", "text": manual})
+	w.key("CmdOrCtrl+S")
+	w.wait("review-apply")
+	assertActive(feed, 2)
+	w.press("review-apply")
+	w.until("手改配置启用", func(tr autoTree) bool { return treeHasKey(tr, "core-power") && treeHasLabel(tr, "停止内核") })
+	assertActive(manual, 2)
+	updated.Store(true)
+	w.press("nav-subscriptions")
+	w.wait("sub-origins")
+	assertActive(manual, 2)
+	w.pressLabel("预览更新")
+	tr = w.until("仅更新节点及引用", func(tr autoTree) bool {
+		return treeHasKey(tr, "sub-submit") && treeHasLabel(tr, "仅更新节点") && treeHasLabel(tr, "Zulu → Tango")
+	})
+	if treeHasKey(tr, "sub-policy") || !treeHasLabel(tr, "1 项变更") {
+		t.Fatal("已有配置的订阅更新只应提议节点变更")
+	}
+	assertActive(manual, 3)
+	w.shot("subscription-update")
+	w.press("sub-submit")
+	w.wait("review-apply")
+	assertActive(manual, 3)
+	w.press("review-apply")
+	w.until("更新来源基线", func(tr autoTree) bool {
+		return treeHasKey(tr, "sub-origins") && treeHasLabel(tr, "Tango") && treeHasLabel(tr, "已批准")
+	})
+	want := strings.ReplaceAll(manual, "Zulu", "Tango")
+	assertActive(want, 3)
+	w.press("nav-proxies")
+	w.until("内核已加载改名的节点", func(tr autoTree) bool {
+		_, first := visibleLabel(tr, "默认 · Tango")
+		current, second := visibleLabel(tr, "备用 · Tango")
+		return first && second && nodeHasState(current, "selected")
+	})
+	w.press("nav-rules")
+	w.until("更新后保留本地优先级", func(tr autoTree) bool {
+		return treeHasLabel(tr, "第 1 条，IP-CIDR,127.0.0.2/32,默认,no-resolve") &&
+			treeHasLabel(tr, "第 2 条，IP-CIDR,127.0.0.1/32,备用,no-resolve") && treeHasLabel(tr, "第 3 条，MATCH,REJECT")
+	})
 	w.press("nav-home")
 	w.press("core-power")
 	w.wait("client-confirm")
 	w.press("client-confirm")
 	w.until("停止内核", func(tr autoTree) bool { return treeHasLabel(tr, "启动内核") })
+	assertActive(want, 3)
 }
