@@ -30,11 +30,14 @@ type ClientOptions struct {
 }
 
 // Commands cross from the desktop tray and notifications to the mounted view.
-type clientCommand string
+type clientCommand struct {
+	kind         string
+	notification *devices.NotificationRequest
+}
 
 const (
-	commandProxy   clientCommand = "proxy"
-	commandDevices clientCommand = "devices"
+	commandProxy   = "proxy"
+	commandDevices = "devices"
 )
 
 func (ctrl *Controller) send(command clientCommand) bool {
@@ -50,5 +53,11 @@ func (ctrl *Controller) send(command clientCommand) bool {
 	fn(command)
 	return true
 }
-func (ctrl *Controller) ToggleProxy() bool { return ctrl.send(commandProxy) }
-func (ctrl *Controller) ShowDevices() bool { return ctrl.send(commandDevices) }
+func (ctrl *Controller) ToggleProxy() bool { return ctrl.send(clientCommand{kind: commandProxy}) }
+func (ctrl *Controller) ShowDevices() bool { return ctrl.send(clientCommand{kind: commandDevices}) }
+
+// ShowDeviceNotification sends a copy of the original outage to the view.
+// Even a direct action only requests a confirmation.
+func (ctrl *Controller) ShowDeviceNotification(request devices.NotificationRequest) bool {
+	return ctrl.send(clientCommand{kind: commandDevices, notification: &request})
+}

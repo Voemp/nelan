@@ -24,9 +24,10 @@ type Controller interface {
 	SetSharing(bool) error
 	SetPermissions(string, device.Permissions) error
 	Check(context.Context) error
+	CheckExit(context.Context, device.ExitSelection) error
 	Probe(context.Context, string) (device.Exit, error)
 	UseRemote(context.Context, string, device.Takeover) error
-	ConfirmDirect(context.Context, device.Takeover) error
+	ConfirmDirectFor(context.Context, device.ExitSelection, device.Takeover) error
 	DownloadConfig(context.Context, string) ([]byte, error)
 	Diagnostics(context.Context, string) ([]byte, error)
 }
@@ -38,6 +39,8 @@ type Options struct {
 	// Reveal carries a one-shot peer ID from global search. A mounted page
 	// consumes the request and clears it, including on its initial mount.
 	Reveal *ui.Signal[string]
+	// Notification is consumed once, on mount or while the page is open.
+	Notification *ui.Signal[*NotificationRequest]
 	// Takeover runs off the UI thread. It must return an error if system
 	// capture could not be applied or released.
 	Takeover device.Takeover
@@ -73,6 +76,7 @@ type page struct {
 	rows   *ui.Memo[[]device.Peer]
 	chosen *ui.Memo[device.Peer]
 	size   ui.Reader[ui.Size]
+	pane   ui.Element
 }
 
 var (
@@ -106,7 +110,18 @@ func Page(opts Options) {
 		query: ui.NewSignal(""), id: ui.NewSignal(initial.Exit.ID), probe: ui.NewSignal(device.Exit{}),
 	}
 	p.rows = ui.NewMemoFunc(func() []device.Peer {
-		all := p.state.Get().Peers
+		st := p.state.Get()
+		all := st.Peers
+		// The exit can disappear from the network map while capture is
+		// paused. Keep its identity in the terminal picker, never among
+		// devices eligible for grants on the host tab.
+		if st.Mode == device.Remote && st.Blocked && st.Exit.ID != "" && p.tab.Get() == terminal {
+			if _, ok := st.Peer(st.Exit.ID); !ok {
+				n := st.Exit.Node
+				n.Online = false
+				all = append(slices.Clone(all), device.Peer{Node: n})
+			}
+		}
 		q := strings.ToLower(strings.TrimSpace(p.query.Get()))
 		if q == "" || !p.wide() {
 			return all
@@ -131,8 +146,10 @@ func Page(opts Options) {
 		}
 		return device.Peer{}
 	})
-	if opts.Reveal != nil {
+	if opts.Reveal != nil || opts.Notification != nil {
 		p.jump = ui.NewSignal("")
+	}
+	if opts.Reveal != nil {
 		ui.Watch(opts.Reveal.Get, func(id, _ string) {
 			if id == "" {
 				return
@@ -143,10 +160,11 @@ func Page(opts Options) {
 				kit.ToastInfo(p.c, "设备已不在当前组网中，未切换选择")
 				return
 			}
-			p.query.Set("")
-			p.id.Set(id)
-			p.jump.Set(id)
+			p.reveal(id)
 		})
+	}
+	if opts.Notification != nil {
+		p.watchNotifications()
 	}
 	events, unsubscribe := p.Service.Subscribe()
 	ui.OnCleanup(func() {
@@ -194,6 +212,13 @@ func (p *page) wide() bool {
 	return size.Width >= 680 && size.Height >= 530
 }
 
+func (p *page) reveal(id string) {
+	p.query.Set("")
+	p.id.Set(id)
+	p.jump.Set(id)
+	p.pane.ScrollTo(0, 0)
+}
+
 func (p *page) recovering() bool {
 	return p.TerminalRecovery != nil && p.TerminalRecovery()
 }
@@ -201,6 +226,10 @@ func (p *page) recovering() bool {
 func (p *page) sync() {
 	if p.ctx.Err() == nil {
 		next := p.Service.Snapshot()
+		if q := p.ask.Peek(); q != nil && q.exit.PeerID != "" && q.exit != next.Selection() {
+			p.ask.Set(nil)
+			kit.ToastInfo(p.c, device.ErrExitChanged.Error())
+		}
 		if info := p.probe.Peek(); info.ID != "" {
 			peer, ok := next.Peer(info.ID)
 			if !ok || !peer.Online || !next.Self.Online || next.Self.ID != p.state.Peek().Self.ID || next.Exit.ID == info.ID {
@@ -212,7 +241,7 @@ func (p *page) sync() {
 }
 
 func (p *page) run(work func(context.Context) error, success func()) {
-	if p.busy.Peek() {
+	if p.ctx.Err() != nil || p.busy.Peek() {
 		return
 	}
 	p.busy.Set(true)
@@ -317,7 +346,11 @@ func (p *page) login() {
 }
 
 func (p *page) check() {
-	p.run(p.Service.Check, func() { kit.ToastSuccess(p.c, "已更新设备状态") })
+	check := p.Service.Check
+	if selected := p.state.Peek().Selection(); selected.PeerID != "" {
+		check = func(ctx context.Context) error { return p.Service.CheckExit(ctx, selected) }
+	}
+	p.run(check, func() { kit.ToastSuccess(p.c, "已更新设备状态") })
 }
 
 func (p *page) desktop() {
@@ -327,13 +360,13 @@ func (p *page) desktop() {
 			ui.Column().Style(s.Width(s.Percent(30)), s.MinWidth(224), s.MaxWidth(320),
 				s.MinHeight(0), s.NoShrink(true), s.Padding(16, 14), s.Gap(10)).Children(p.list)
 			ui.Box().Style(s.Width(1), s.Background(kit.Tokens.Border), s.NoShrink(true))
-			ui.Column().Style(fill, s.Padding(16, 20), s.Overflow(s.Scroll)).Children(p.details)
+			ui.Column().Ref(&p.pane).Style(fill, s.Padding(16, 20), s.Overflow(s.Scroll)).Children(p.details)
 		})
 	})
 }
 
 func (p *page) compact() {
-	ui.Column().Style(fill, s.Width(s.Fill), s.Overflow(s.Scroll)).Children(func() {
+	ui.Column().Ref(&p.pane).Style(fill, s.Width(s.Fill), s.Overflow(s.Scroll)).Children(func() {
 		p.overview()
 		ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(14, 16), s.Gap(12)).Children(func() {
 			p.picker()

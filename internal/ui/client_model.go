@@ -22,6 +22,7 @@ import (
 	"nelan/internal/store"
 	"nelan/internal/traffic"
 	"nelan/internal/ui/connections"
+	"nelan/internal/ui/devices"
 	"nelan/internal/ui/editor"
 	"nelan/internal/ui/kit"
 	"nelan/internal/ui/proxies"
@@ -66,6 +67,7 @@ type clientView struct {
 	doc                             *ui.Signal[*profile.Document]
 	mesh                            *ui.Signal[device.Snapshot]
 	deviceReveal                    *ui.Signal[string]
+	deviceNotification              *ui.Signal[*devices.NotificationRequest]
 	access                          *ui.Signal[access.Status]
 	enabled                         *ui.Signal[bool]
 	working                         *ui.Signal[string]
@@ -118,8 +120,9 @@ func newClientView(w *workspace) *clientView {
 	v := &clientView{
 		ClientOptions: o, w: w, c: c, state: ui.NewSignal(s), doc: ui.NewSignal(s.Document),
 		mesh: ui.NewSignalFunc(mesh, nil), enabled: ui.NewSignal(enabled), access: ui.NewSignal(status),
-		deviceReveal: ui.NewSignal(""),
-		working:      ui.NewSignal("正在检查启动状态"), width: ui.NewSignal(float32(cmp.Or(initial.Sidebar, 248))), theme: ui.NewSignal(initial.Theme),
+		deviceReveal:       ui.NewSignal(""),
+		deviceNotification: ui.NewSignal[*devices.NotificationRequest](nil),
+		working:            ui.NewSignal("正在检查启动状态"), width: ui.NewSignal(float32(cmp.Or(initial.Sidebar, 248))), theme: ui.NewSignal(initial.Theme),
 		applied: ui.NewSignal(false), question: ui.NewSignal[*question](nil), search: ui.NewSignal(false), query: ui.NewSignal(""),
 		chosen: ui.NewSignal(""), diagram: ui.NewSignal(topology.ViewSimple), review: ui.NewSignal[*client.Review](nil),
 		history: make(map[string]*client.Index), favorites: ui.NewSignalFunc[[]policy.Favorite](nil, nil),
@@ -187,15 +190,29 @@ func newClientView(w *workspace) *clientView {
 		}
 	}()
 	if ctrl := w.options.Controller; ctrl != nil {
+		// A queued action belongs to this visit, including when a previous
+		// operation is still busy and the page cannot consume it yet.
+		ui.Watch(func() bool {
+			return v.deviceNotification.Get() != nil && w.activePage.Get() != PageDevices
+		}, func(left, _ bool) {
+			if left {
+				v.deviceNotification.Set(nil)
+			}
+		})
 		ctrl.mu.Lock()
 		ctrl.onClientCommand = func(cmd clientCommand) {
 			c.Post(func() {
 				if w.ctx.Err() != nil {
 					return
 				}
-				switch cmd {
+				switch cmd.kind {
 				case commandDevices:
+					v.search.Set(false)
 					v.navigate(PageDevices)
+					if cmd.notification != nil && v.Mesh != nil {
+						v.deviceReveal.Set("")
+						v.deviceNotification.Set(cmd.notification)
+					}
 				case commandProxy:
 					if v.state.Peek().NetworkRecovery != 0 {
 						v.navigate(PageHome)

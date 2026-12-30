@@ -14,6 +14,7 @@ import (
 type confirmation struct {
 	title, body, action string
 	run                 func()
+	exit                device.ExitSelection
 }
 
 func (p *page) dialog() {
@@ -25,6 +26,9 @@ func (p *page) dialog() {
 				kit.Button("取消", kit.WithOnClick(func() { p.ask.Set(nil) }))
 				kit.Button(q.action, kit.WithVariant(kit.ButtonPrimary), kit.WithKey("devices-confirm"),
 					kit.WithOnClick(func() {
+						if p.ctx.Err() != nil || p.ask.Peek() != q {
+							return
+						}
 						p.ask.Set(nil)
 						q.run()
 					}))
@@ -41,8 +45,8 @@ func (p *page) toggleNetwork() {
 	}
 	if st.Enabled && (st.Sharing || st.Mode == device.Remote) {
 		p.ask.Set(&confirmation{
-			"关闭 Tailscale 组网", "将停止共享，保留设备授权。已接管的远程流量会暂停，重新组网并验证出口后才能继续。",
-			"关闭组网", toggle,
+			title: "关闭 Tailscale 组网", body: "将停止共享，保留设备授权。已接管的远程流量会暂停，重新组网并验证出口后才能继续。",
+			action: "关闭组网", run: toggle,
 		})
 		return
 	}
@@ -55,7 +59,7 @@ func (p *page) toggleSharing() {
 	if !on {
 		title, body, action = "停止共享本机出口", "正在使用本机出口的终端将暂停转发。现有授权会保留，配置下载与诊断权限不受影响。", "停止共享"
 	}
-	p.ask.Set(&confirmation{title, body, action, func() {
+	p.ask.Set(&confirmation{title: title, body: body, action: action, run: func() {
 		p.run(func(context.Context) error { return p.Service.SetSharing(on) }, nil)
 	}})
 }
@@ -69,7 +73,7 @@ func (p *page) grant(g permission) {
 	if !on {
 		title, body, action = "撤销"+g.name+"权限", g.revoke, "确认撤销"
 	}
-	p.ask.Set(&confirmation{title, identity(peer.Node) + "\n\n" + body, action, func() {
+	p.ask.Set(&confirmation{title: title, body: identity(peer.Node) + "\n\n" + body, action: action, run: func() {
 		p.run(func(context.Context) error {
 			st := p.Service.Snapshot()
 			now, ok := st.Peer(peer.ID)
@@ -83,9 +87,9 @@ func (p *page) grant(g permission) {
 
 func (p *page) useRemote() {
 	peer := p.chosen.Peek()
-	p.ask.Set(&confirmation{"使用远程出口", identity(peer.Node) +
+	p.ask.Set(&confirmation{title: "使用远程出口", body: identity(peer.Node) +
 		"\n\n本机将通过系统代理，把遵循代理设置的应用的 TCP 请求交给这台主机。出口断线时暂停转发，不会自动直连。UDP 和系统 DNS 不在此范围内。",
-		"确认切换", func() {
+		action: "确认切换", run: func() {
 			p.run(func(ctx context.Context) error { return p.Service.UseRemote(ctx, peer.ID, p.Takeover) }, func() {
 				p.id.Set(peer.ID)
 			})
@@ -93,16 +97,17 @@ func (p *page) useRemote() {
 }
 
 func (p *page) direct() {
-	exit := p.state.Peek().Exit
+	st := p.state.Peek()
+	exit := st.Selection()
+	if exit.PeerID == "" || p.Takeover == nil {
+		return
+	}
 	p.ask.Set(&confirmation{
-		"切换到本地直连",
-		"将解除本机的远程代理接管，由本机 B 直连。主机 A 的分流规则将不再执行，依赖 A 的受保护目标可能无法访问。本机无法识别全部私有目标。即使 A 恢复，也会保持本地直连。",
-		"确认直连", func() {
+		title:  "切换到本地直连",
+		body:   identity(st.Exit.Node) + "\n\n将解除本机的远程代理接管，由本机 B 直连。主机 A 的分流规则将不再执行，依赖 A 的受保护目标可能无法访问。本机无法识别全部私有目标。即使 A 恢复，也会保持本地直连。",
+		action: "确认直连", exit: exit, run: func() {
 			p.run(func(ctx context.Context) error {
-				if p.Service.Snapshot().Exit.ID != exit.ID {
-					return errors.New("远程出口已变化，请重新确认")
-				}
-				return p.Service.ConfirmDirect(ctx, p.Takeover)
+				return p.Service.ConfirmDirectFor(ctx, exit, p.Takeover)
 			}, nil)
 		},
 	})
@@ -136,7 +141,7 @@ func (p *page) download(config bool) {
 	if open == nil {
 		return
 	}
-	p.ask.Set(&confirmation{title, identity(peer.Node) + "\n\n" + note, action, func() {
+	p.ask.Set(&confirmation{title: title, body: identity(peer.Node) + "\n\n" + note, action: action, run: func() {
 		var data []byte
 		p.run(func(ctx context.Context) error {
 			var err error
