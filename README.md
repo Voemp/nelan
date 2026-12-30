@@ -74,13 +74,17 @@ nelan 是面向 Windows 与 macOS 的多接入点 aTrust 与 EasyConnect 桌面�
 
 ### Windows
 
-在 PowerShell 中运行安装脚本。脚本按 CPU 架构下载安装程序，校验 `SHA256SUMS`，并为当前用户安装。
+从 Releases 下载 `nelan-setup-<version>-amd64.exe` 或 `nelan-setup-<version>-arm64.exe`。在「选择安装位置」页输入路径，或点击「浏览」选择文件夹。默认安装到 `%LOCALAPPDATA%\Programs\nelan`，重新安装时会预填上次的位置。
+
+请选择当前用户可写的专用目录，无需管理员权限。选择已有文件的上级目录时，向导会显示实际使用的 `nelan` 子目录。卸载会移除整个安装目录，请勿在其中存放其他文件。应用内更新沿用原位置。
+
+也可在 PowerShell 中运行以下命令。新版脚本按 CPU 架构下载安装程序，校验 `SHA256SUMS` 后打开同一向导。已发布的 v0.3.7 脚本仍为静默安装，该版本请直接运行 `.exe` 选择路径。
 
 ```powershell
 irm https://github.com/Voemp/nelan/releases/latest/download/install.ps1 | iex
 ```
 
-也可从 Releases 手动下载 `nelan-setup-<version>-amd64.exe` 或 `nelan-setup-<version>-arm64.exe`。安装目录为 `%LOCALAPPDATA%\Programs\nelan`，不需要管理员权限，支持应用内自动更新。
+无人值守安装可先设置 `$env:NELAN_SILENT = '1'`，脚本会沿用原安装目录，首次安装使用默认位置。直接运行安装程序时，可用 `/S /D=D:\Apps\nelan` 指定静默安装路径。`/D=` 须放在最后，路径含空格也不加引号。
 
 ### macOS
 
@@ -91,6 +95,8 @@ curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | 
 ```
 
 也可从 Releases 手动下载 `nelan-<version>-arm64.dmg` 或 `nelan-<version>-amd64.dmg`。
+
+如需自选位置，可将磁盘映像中的 `nelan.app` 拖到目标文件夹。使用脚本时可将上方命令末尾的 `| sh` 改为 `| NELAN_INSTALL_DIR="$HOME/Apps" sh`。再次用脚本安装时请指定同一文件夹。
 
 ## 快速上手
 
@@ -163,6 +169,10 @@ go tool mygo build
 
 # 交叉构建 Windows 平台
 go tool mygo build -platform windows/amd64,windows/arm64
+
+# 为 MyGo 生成的 install.ps1 启用目录选择并同步 SHA256SUMS
+pwsh -NoProfile -File scripts/windows/prepare-install.ps1
+pwsh -NoProfile -File scripts/windows/test-install.ps1
 ```
 
 在非 Windows 环境构建 Windows 安装程序需要安装 NSIS，例如 `brew install makensis` 或 `apt install nsis`。不需要安装程序时可加 `-skip-installer`。macOS 代码签名与 `.dmg` 打包需要在 macOS 环境中执行。

@@ -76,6 +76,12 @@ jobs:
       - name: Build
         run: go tool mygo build -platform "${{ matrix.platform }}" -skip-dmg
 
+      - name: Prepare and test the Windows installation script
+        if: matrix.name == 'Windows'
+        run: |
+          pwsh -NoProfile -File scripts/windows/prepare-install.ps1
+          pwsh -NoProfile -File scripts/windows/test-install.ps1
+
       - name: Archive macOS apps with executable permissions
         if: matrix.name == 'macOS'
         run: |
@@ -92,5 +98,7 @@ jobs:
           path: |
             build/darwin-*/*.tar.gz
             build/*/*-setup-*.exe
+            build/windows-amd64/install.ps1
+            ${{ matrix.name == 'Windows' && 'build/SHA256SUMS' || '' }}
           if-no-files-found: error
           retention-days: 7

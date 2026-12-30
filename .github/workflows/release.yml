@@ -175,6 +175,25 @@ jobs:
     needs: [draft-release, test, build]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout installer scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.draft-release.outputs.tag }}
+          sparse-checkout: scripts/windows
+
+      # MyGo uploads the generated script and merges platform checksums.
+      # Wait for all builds before replacing the script and its one digest.
+      - name: Enable folder selection in the Windows installation script
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft-release.outputs.tag }}
+        run: |
+          dir="$(mktemp -d)"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$dir" --pattern install.ps1 --pattern SHA256SUMS
+          pwsh -NoProfile -File scripts/windows/prepare-install.ps1 -Directory "$dir"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$dir/install.ps1" "$dir/SHA256SUMS"
+
       - name: Publish draft release
         shell: bash
         env:
