@@ -31,6 +31,17 @@ type page struct {
 // on that same thread only after a confirmed download, for local review.
 // Navigating to another page does not change the user's forwarding choice.
 func (c *Controller) Page(onConfig func(source string, raw []byte)) {
+	c.PageWithRecovery(onConfig, nil)
+}
+
+// RecoveryRequest belongs to exactly one outage. "direct" opens the same
+// confirmation as a tap on the page, never releasing the entry itself.
+type RecoveryRequest struct {
+	Exit   device.ExitSelection
+	Action string
+}
+
+func (c *Controller) PageWithRecovery(onConfig func(string, []byte), requests *ui.Signal[*RecoveryRequest]) {
 	ctx, cancel := context.WithCancel(context.Background())
 	events, unsubscribe := c.service.Subscribe()
 	ui.OnCleanup(func() { cancel(); unsubscribe() })
@@ -55,7 +66,48 @@ func (c *Controller) Page(onConfig func(source string, raw []byte)) {
 		})
 	})
 	p.modal()
+	if requests != nil {
+		p.watchRecovery(requests)
+	}
 	go p.watch(events, changed)
+}
+
+// Take the request once, then keep any wait local to this mount. Do not
+// replace a pending consent dialog or run a check after navigation.
+func (p *page) watchRecovery(requests *ui.Signal[*RecoveryRequest]) {
+	pending := ui.NewSignal[*RecoveryRequest](nil)
+	ui.Watch(requests.Get, func(req, _ *RecoveryRequest) {
+		if req != nil {
+			requests.Set(nil)
+			pending.Set(req)
+		}
+	})
+	ui.Watch(func() *RecoveryRequest {
+		if p.disabled() {
+			return nil
+		}
+		return pending.Get()
+	}, func(req, _ *RecoveryRequest) {
+		if req == nil || p.ctx.Err() != nil {
+			return
+		}
+		pending.Set(nil)
+		p.refresh()
+		st := p.state.Peek()
+		if !req.Exit.Blocked || req.Exit.PeerID == "" || req.Exit.Revision == 0 || st.Selection() != req.Exit ||
+			p.dialog.Peek() != nil || p.entry.Peek().background {
+			return
+		}
+		p.scroll.ScrollTo(0, 0)
+		switch req.Action {
+		case "check":
+			if st.Enabled {
+				p.check()
+			}
+		case "direct":
+			p.direct()
+		}
+	})
 }
 
 // Coalesce changes from the listener and device.Service into at most one

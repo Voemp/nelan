@@ -109,7 +109,14 @@ func (p *page) login() {
 	}
 }
 
-func (p *page) check() { p.run(p.ctrl.check, nil) }
+func (p *page) check() {
+	exit := p.state.Peek().Selection()
+	if exit.PeerID == "" {
+		p.run(p.ctrl.check, nil)
+		return
+	}
+	p.run(func(ctx context.Context) error { return p.ctrl.checkExit(ctx, exit) }, nil)
+}
 
 func (p *page) direct() {
 	st := p.state.Peek()
@@ -133,7 +140,7 @@ func (p *page) activate(n device.Node) {
 		title, action = "切换前台代理出口", "确认切换"
 		note = "将断开经 " + name(st.Exit.Node) + " 的连接，保留本机端口。"
 	}
-	p.dialog.Set(&dialog{title: title, body: identity(n) + "\n\n" + note + "SOCKS5 仅转发 TCP，不更改系统设置，不覆盖 UDP 或系统 DNS。本机其他应用也可能访问这个无密码端口。\n\n切到后台或出口离线时暂停转发，恢复前会重新核验。不会自动直连。", action: action,
+	p.dialog.Set(&dialog{title: title, body: identity(n) + "\n\n" + note + "SOCKS5 仅转发 TCP，不更改系统设置，不覆盖 UDP 或系统 DNS。本机其他应用也可能访问这个无密码端口。\n\n切到后台或出口离线时暂停转发，恢复前会重新核验。不会自动直连。断线时可能请求系统通知权限。拒绝后仍可在应用中查看。", action: action,
 		valid: func() bool {
 			return p.selected.Peek() == n.ID && p.state.Peek().Selection() == st.Selection() && usable(p.probe.Peek())
 		},

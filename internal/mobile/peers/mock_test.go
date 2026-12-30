@@ -122,6 +122,12 @@ func (f *fakeTerminal) Check(ctx context.Context) error {
 	}
 	return ctx.Err()
 }
+func (f *fakeTerminal) CheckExit(ctx context.Context, expected device.ExitSelection) error {
+	if expected.Revision == 0 || expected != f.Snapshot().Selection() {
+		return device.ErrExitChanged
+	}
+	return f.Check(ctx)
+}
 func (f *fakeTerminal) Probe(ctx context.Context, id string) (device.Exit, error) {
 	f.record("probe " + id)
 	if id != f.exit.ID {

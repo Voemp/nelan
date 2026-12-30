@@ -23,6 +23,7 @@ type terminal interface {
 	LoginURL() string
 	SetEnabled(bool) error
 	Check(context.Context) error
+	CheckExit(context.Context, device.ExitSelection) error
 	Probe(context.Context, string) (device.Exit, error)
 	UseRemote(context.Context, string, device.Takeover) error
 	ConfirmDirectFor(context.Context, device.ExitSelection, device.Takeover) error
@@ -83,6 +84,14 @@ func newController(service terminal, localBusy func() bool) *Controller {
 // publish its own busy flag before checking Remote, mirroring useRemote.
 func (c *Controller) Remote() bool { return c.remote.Load() }
 
+// Selection only exposes the identity of the current exit and its revision.
+// A pending notification must never unlock a different session.
+func (c *Controller) Selection() device.ExitSelection {
+	return c.service.Snapshot().Selection()
+}
+
+func (c *Controller) Subscribe() (<-chan struct{}, func()) { return c.service.Subscribe() }
+
 type entryState struct {
 	address, owner             string
 	active, background, closed bool
@@ -131,7 +140,7 @@ func (c *Controller) Foreground() {
 			c.ops.Lock()
 			defer c.ops.Unlock()
 			if c.Remote() && c.service.Snapshot().Enabled {
-				_ = c.checkLocked(ctx)
+				_ = c.checkLocked(ctx, nil)
 			}
 		})
 	}
@@ -173,10 +182,16 @@ func (c *Controller) setEnabled(ctx context.Context, on bool) error {
 func (c *Controller) check(ctx context.Context) error {
 	c.ops.Lock()
 	defer c.ops.Unlock()
-	return c.checkLocked(ctx)
+	return c.checkLocked(ctx, nil)
 }
 
-func (c *Controller) checkLocked(ctx context.Context) error {
+func (c *Controller) checkExit(ctx context.Context, expected device.ExitSelection) error {
+	c.ops.Lock()
+	defer c.ops.Unlock()
+	return c.checkLocked(ctx, &expected)
+}
+
+func (c *Controller) checkLocked(ctx context.Context, expected *device.ExitSelection) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -184,7 +199,15 @@ func (c *Controller) checkLocked(ctx context.Context) error {
 		c.pause(nil)
 		return errLocal
 	}
-	err := c.service.Check(ctx)
+	var err error
+	if expected == nil {
+		err = c.service.Check(ctx)
+	} else {
+		err = c.service.CheckExit(ctx, *expected)
+		if errors.Is(err, device.ErrExitChanged) {
+			return err
+		}
+	}
 	if c.Remote() {
 		// Even on failure the service may later restore its blocked mode.
 		// Open our foreground gate only after it has recorded that decision.
