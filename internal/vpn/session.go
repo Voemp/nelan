@@ -25,6 +25,7 @@ import (
 )
 
 type Settings struct {
+	TCPCompat                                          bool
 	Protocol                                           string
 	ResumeOnly                                         bool
 	AutoCaptureBrowser                                 bool
@@ -82,6 +83,7 @@ type Session struct {
 	underlay     *gatewayTransport
 	dialUnderlay func(context.Context, string, string) (net.Conn, error)
 	zeroRTT      bool
+	tcpCompat    bool
 	resources    []resource
 	hosts        map[string][]net.IP
 	resolver     *net.Resolver
@@ -176,7 +178,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 		spa.controllerAddr = net.JoinHostPort(gateway.Hostname(), strconv.Itoa(port))
 		dial = spa.DialContext
 	}
-	s := &Session{underlay: transport, dialUnderlay: dial}
+	s := &Session{underlay: transport, dialUnderlay: dial, tcpCompat: settings.TCPCompat}
 	loginCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
@@ -640,6 +642,10 @@ func (s *Session) dial(ctx context.Context, target routing.Target, r resource) (
 		if ip == nil && !r.selector.AddrPretend {
 			return nil, errors.New("接入点无法解析目标域名")
 		}
+	}
+	// Some gateways also accept TCP for resources marked as preferring L3.
+	if s.tcpCompat && r.selector.EnableTCPPrefL3 {
+		ctx = resolve.WithIgnoreTCPPrefL3(ctx)
 	}
 	conn, err := s.dialTCPTunnel(ctx, r.selector, domain, &net.TCPAddr{IP: ip, Port: int(target.Port)})
 	if err != nil {

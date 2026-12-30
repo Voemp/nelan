@@ -198,6 +198,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	var passwordChanged bool
 	settings := vpn.Settings{
 		Protocol:           profile.NormalizedProtocol(),
+		TCPCompat:          profile.TCPCompat,
 		AutoCaptureBrowser: !renewing && !autoReconnect && !current.startup && strings.TrimSpace(string(spa)) == "",
 		Gateway:            profile.Gateway,
 		Method:             profile.Method,

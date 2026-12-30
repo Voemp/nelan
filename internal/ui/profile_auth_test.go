@@ -567,3 +567,46 @@ func TestProfileAuthDiscardsLateResultsAndBlocksUnsupportedLogin(t *testing.T) {
 		t.Fatalf("stale aTrust controls after switching protocols: %v", tt.Texts())
 	}
 }
+
+func TestProfileTCPCompat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	seen := make(chan bool, 1)
+	svc, err := app.Open(path, nil, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
+		seen <- settings.TCPCompat
+		return nil, errors.New("test connector")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if err := svc.SaveProfile(store.Profile{ID: "a", Name: "办公网", Gateway: "vpn.example.test", Username: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(View(svc, "", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+	defer assertCleanUI(t, tt)
+	clickAuthControl(t, tt, "编辑 办公网")
+	tt.Scroll(ui.Point{X: 540, Y: 420}, 0, 500)
+	tt.Advance(100 * time.Millisecond)
+	clickAuthControl(t, tt, "TCP 隧道兼容模式")
+	clickAuthControl(t, tt, "保存接入点")
+	waitForAuthText(t, tt, "接入点已保存")
+	cfg, err := store.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Profiles) != 1 || !cfg.Profiles[0].TCPCompat {
+		t.Fatal("TCP compatibility was not persisted")
+	}
+	if err := svc.Connect("a", ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case enabled := <-seen:
+		if !enabled {
+			t.Fatal("connector did not receive TCP compatibility option")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("connector was not called")
+	}
+}

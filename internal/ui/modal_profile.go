@@ -57,6 +57,7 @@ func (w *workspace) renderProfileModal() {
 			hidHostPlaceholder = "默认 " + defaultHIDHost
 		}
 		autoLogin := ui.NewSignal(profile.AutoLogin)
+		tcpCompat := ui.NewSignal(profile.TCPCompat)
 		remember := ui.NewSignal(profile.Remember)
 		socksEnabled := ui.NewSignal(profile.SOCKSEnabled)
 		initialPort := profile.SOCKSPort
@@ -234,6 +235,7 @@ func (w *workspace) renderProfileModal() {
 				HIDHostname: hidHostname.Peek(),
 				HIDRegister: hidRegister.Peek(),
 				Remember:    remember.Peek(),
+				TCPCompat:   proto == store.ProtocolATrust && tcpCompat.Peek(),
 				AutoLogin:   autoLogin.Peek(),
 				SSHJump: store.SSHJump{
 					Enabled:  sshEnabled.Peek(),
@@ -743,6 +745,12 @@ func (w *workspace) renderProfileModal() {
 							kit.WithDisabled(func() bool { return !socksEnabled.Get() }),
 							kit.WithFullWidth(),
 						)
+					})
+					ui.Show(func() bool { return !isEasyConnect() }, func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+							kit.Checkbox(tcpCompat, "TCP 隧道兼容模式", "field-profile-tcp-compat")
+							ui.Text("对优先使用 L3 的资源尝试 TCP 隧道。需要网关支持，重新连接后生效。").Style(kit.TextCaption)
+						})
 					})
 				})
 			})

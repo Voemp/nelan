@@ -1415,7 +1415,7 @@ func TestProfileModalEasyConnectSwitchAndSummary(t *testing.T) {
 	}
 	tt.Advance(300 * time.Millisecond)
 
-	if tt.HasText("检测") || tt.HasText("认证方式") {
+	if tt.HasText("检测") || tt.HasText("认证方式") || tt.HasText("TCP 隧道兼容模式") {
 		t.Fatalf("aTrust-only controls should be hidden in EasyConnect mode, texts=%v", tt.Texts())
 	}
 	if tt.HasText("设备 MAC") || tt.HasText("未绑定时自动提交绑定申请（需管理员审批）") {

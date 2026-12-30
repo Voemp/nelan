@@ -130,6 +130,7 @@ type SSHJump struct {
 }
 
 type Profile struct {
+	TCPCompat   bool            `json:"tcp_compat,omitempty"`
 	ID          string          `json:"id"`
 	Name        string          `json:"name"`
 	Protocol    string          `json:"protocol,omitempty"`

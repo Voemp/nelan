@@ -526,6 +526,7 @@ func (s *Service) SaveProfileWithOptions(profile store.Profile, creds ProfileCre
 	}
 	spaCode = strings.TrimSpace(spaCode)
 	if profile.Protocol != store.ProtocolATrust {
+		profile.TCPCompat = false
 		spaCode = ""
 	}
 	if spaCode != "" {
