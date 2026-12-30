@@ -64,7 +64,7 @@ func (f *fakeCore) Stop(context.Context) error {
 	return nil
 }
 func (f *fakeCore) Snapshot(context.Context) (mihomo.Snapshot, error) {
-	return mihomo.Snapshot{Status: f.status, At: time.Now(), Proxies: map[string]mihomo.Proxy{"Test": {Now: f.name, All: []string{"DIRECT", "REJECT"}}}}, nil
+	return mihomo.Snapshot{Status: f.status, At: time.Now(), Proxies: map[string]mihomo.Proxy{"Test": {Name: "Test", Type: "Selector", Now: f.name, All: []string{"DIRECT", "REJECT"}}}}, nil
 }
 func (f *fakeCore) Select(_ context.Context, group, node string) error { f.name = node; return nil }
 

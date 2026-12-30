@@ -404,6 +404,7 @@ type undo struct {
 	version, group, selected, previous string
 	proxy, wasProxy                    bool
 	tunBefore, tunAfter                []byte
+	members                            []string
 }
 
 func sharedPrefix(a, b []byte) int {
@@ -572,7 +573,7 @@ func (m *Manager) Undo(ctx context.Context, revision uint64, draft []byte) ([]by
 	if err := ctx.Err(); err != nil {
 		return draft, err
 	}
-	if u.group == "" && (m.checkProxyOwner() != nil || m.recoveryProblem() != nil) {
+	if m.recoveryProblem() != nil || u.group == "" && m.checkProxyOwner() != nil {
 		return draft, ErrUndo
 	}
 	if err := m.checkDisk(); err != nil {
@@ -582,14 +583,11 @@ func (m *Manager) Undo(ctx context.Context, revision uint64, draft []byte) ([]by
 		if err := m.sample(ctx); err != nil {
 			return draft, err
 		}
-		if m.proxies[u.group].Now != u.selected {
+		if m.undo != u {
 			return draft, ErrUndo
 		}
-		if err := m.core.Select(ctx, u.group, u.previous); err != nil {
-			return draft, err
-		}
-		m.undo = nil
-		m.sample(ctx)
+		// Changing a selector must not alter the recorded network mode.
+		return draft, m.selectAndConfirm(ctx, u.selectionReversal())
 	} else if u.old.Tun != m.doc.Tun {
 		merged, err := u.restoreDraft(m.doc.Raw, draft)
 		if err != nil {
@@ -612,48 +610,97 @@ func (m *Manager) Undo(ctx context.Context, revision uint64, draft []byte) ([]by
 }
 
 func (m *Manager) Select(ctx context.Context, base, group, node string) error {
+	current := m.State().Proxies[group]
+	return m.SelectFrom(ctx, SelectionRequest{
+		Version: base, Group: group, Previous: current.Now, Next: node, Members: current.All, Reason: "手动选择",
+	})
+}
+
+// SelectionRequest binds a manual choice or an approved measurement to the
+// exact roster visible to the user, including members supplied by providers.
+type SelectionRequest struct {
+	Version, Group, Previous, Next, Reason string
+	Members                                []string
+}
+
+func (r SelectionRequest) matches(g mihomo.Proxy) bool {
+	return r.Previous != "" && r.Previous == g.Now && (g.Name == "" || g.Name == r.Group) &&
+		(strings.EqualFold(g.Type, "Selector") || strings.EqualFold(g.Type, "select")) &&
+		slices.Equal(g.All, r.Members) && slices.Contains(g.All, r.Previous) && slices.Contains(g.All, r.Next)
+}
+
+func (r SelectionRequest) confirmed(g mihomo.Proxy) bool {
+	r.Previous, r.Next = r.Next, r.Previous
+	return r.matches(g)
+}
+
+func (u *undo) selectionReversal() SelectionRequest {
+	return SelectionRequest{Version: u.version, Group: u.group, Previous: u.selected, Next: u.previous, Members: u.members, Reason: "撤销切换"}
+}
+
+// Both forward and reverse requests require a fresh controller observation.
+// A successful PUT alone does not establish either an outcome or an undo.
+func (m *Manager) selectAndConfirm(ctx context.Context, r SelectionRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.undo = nil
+	if err := m.core.Select(ctx, r.Group, r.Next); err != nil {
+		return err
+	}
+	if err := m.sampleChoice(ctx, &r); err != nil {
+		return err
+	}
+	if !r.confirmed(m.proxies[r.Group]) || !m.core.Status().Running {
+		return fmt.Errorf("内核尚未确认 %s 的实际选择，请刷新", r.Group)
+	}
+	return nil
+}
+
+func (m *Manager) SelectFrom(ctx context.Context, r SelectionRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	defer m.publish()
-	if m.closed || m.live == nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if m.closed || m.live == nil || !m.core.Status().Running {
 		return mihomo.ErrNotRunning
 	}
-	if base != Version(m.doc) {
+	if err := m.recoveryProblem(); err != nil {
+		return err
+	}
+	if m.terminal != "" {
+		return ErrTerminal
+	}
+	if r.Version != Version(m.doc) {
 		return profile.ErrStale
 	}
-	g, ok := m.index.Groups[group]
+	g, ok := m.index.Groups[r.Group]
 	if !ok || !strings.EqualFold(g.Type, "select") {
 		return errors.New("仅手动策略组可切换")
 	}
 	if err := m.sample(ctx); err != nil {
 		return err
 	}
-	members := m.proxies[group]
-	prev := members.Now
-	if !slices.Contains(members.All, node) || prev == "" {
-		return errors.New("节点已不在当前策略组中，请刷新")
+	if !r.matches(m.proxies[r.Group]) {
+		return errors.New("当前线路或策略组成员已变化，请重新选择")
 	}
-	if node == prev {
+	if r.Next == r.Previous {
 		return nil
 	}
-	if err := m.core.Select(ctx, group, node); err != nil {
+	if err := m.selectAndConfirm(ctx, r); err != nil {
 		return err
 	}
 	path := g.Path
 	for _, ref := range g.Members {
-		if ref.Name == node {
+		if ref.Name == r.Next {
 			path = ref.Path
 			break
 		}
 	}
 	m.revision++
-	m.undo = &undo{Change: Change{Title: group, Before: prev, After: node, Path: path, Revision: m.revision}, group: group, previous: prev, selected: node, version: base, proxy: m.proxyActive()}
-	if err := m.sample(ctx); err != nil {
-		return err
-	}
-	if m.proxies[group].Now != node {
-		m.undo = nil
-		return fmt.Errorf("内核尚未确认 %s 的实际选择，请刷新", group)
-	}
+	m.undo = &undo{Change: Change{Title: r.Group, Before: r.Previous, After: r.Next, Path: path, Revision: m.revision},
+		group: r.Group, previous: r.Previous, selected: r.Next, version: r.Version, proxy: m.proxyActive(), members: slices.Clone(r.Members)}
 	return nil
 }

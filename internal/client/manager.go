@@ -457,6 +457,10 @@ func (m *Manager) handleExit(ctx context.Context) error {
 }
 
 func (m *Manager) sample(ctx context.Context) error {
+	return m.sampleChoice(ctx, nil)
+}
+
+func (m *Manager) sampleChoice(ctx context.Context, request *SelectionRequest) error {
 	s, err := m.core.Snapshot(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -467,14 +471,19 @@ func (m *Manager) sample(ctx context.Context) error {
 	if m.problem == mihomo.ErrController.Error() {
 		m.problem = ""
 	}
+	if u := m.undo; u != nil && u.group != "" && !u.selectionReversal().matches(s.Proxies[u.group]) {
+		// Once the core has changed this group, a later coincidence of
+		// names cannot turn the previous request back into a valid undo.
+		m.undo = nil
+	}
 	m.history.Observe(Frame(s))
 	if m.live != nil {
 		for _, g := range m.live.Groups {
 			prev, now := m.proxies[g.Name].Now, s.Proxies[g.Name].Now
 			if prev != "" && now != "" && prev != now {
 				reason := "内核切换，未提供触发原因"
-				if m.undo != nil && m.undo.group == g.Name && m.undo.selected == now {
-					reason = "手动选择"
+				if request != nil && request.Group == g.Name && request.Previous == prev && request.confirmed(s.Proxies[g.Name]) {
+					reason = request.Reason
 				}
 				m.selections = append(m.selections, Selection{Time: s.At, Group: g.Name, Previous: prev, Next: now, Reason: reason})
 			}
