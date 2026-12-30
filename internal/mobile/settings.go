@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -146,11 +147,10 @@ func (v *phoneView) settings() {
 				if !st.Known {
 					return "暂时无法核实内核状态"
 				}
-				engine := "Mihomo · " + cmp.Or(st.Live.Version, "版本待核实")
-				if st.Live.Running {
-					engine += " · " + short(st.Live.Revision)
+				if !st.Live.Running {
+					return "Mihomo · 未运行"
 				}
-				return engine
+				return "Mihomo · " + cmp.Or(st.Live.Version, "版本待核实") + " · " + short(st.Live.Revision)
 			}).Style(subtle)
 			button("刷新状态", "refresh-vpn", kit.ButtonSecondary, v.refresh, kit.WithFullWidth())
 			if v.m.platform == "ios" {
@@ -163,13 +163,21 @@ func (v *phoneView) settings() {
 }
 
 func (v *phoneView) applyTheme(id string) {
+	// The system draws its icons over the app's surface. Their default
+	// follows the device, which can differ from the in-app selection.
+	bars := mygo.BarStyleAuto
 	switch id {
 	case "light":
 		v.c.SetTheme(kit.LightTheme())
+		bars = mygo.BarStyleDark
 	case "dark":
 		v.c.SetTheme(kit.DarkTheme())
+		bars = mygo.BarStyleLight
 	default:
 		v.c.SetTheme(nil)
+	}
+	if v.setBars != nil {
+		v.setBars(bars)
 	}
 }
 func (v *phoneView) setTheme(id string) {
@@ -187,5 +195,9 @@ func (v *phoneView) setTheme(id string) {
 			return errors.New("外观设置保存失败")
 		}
 		return nil
-	}, func() { v.theme.Set(id); v.applyTheme(id) })
+	}, func() {
+		v.appearance = id
+		v.theme.Set(id)
+		v.applyTheme(id)
+	})
 }

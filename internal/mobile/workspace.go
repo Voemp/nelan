@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/device"
@@ -35,6 +36,7 @@ type phoneApp struct {
 	dir        string
 	files      documents
 	appearance string
+	setBars    func(mygo.BarStyle)
 	mesh       peerController
 	lifecycle  sync.Mutex
 	generation uint64

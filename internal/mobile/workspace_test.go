@@ -229,6 +229,41 @@ func TestPhoneTouchWorkflow(t *testing.T) {
 	}
 }
 
+func TestPhoneThemeFollowsSavedSurfaceOnRemount(t *testing.T) {
+	p := screen(t, "android", 360, 640, false, sampleYAML)
+	var icons mygo.BarStyle
+	p.app.setBars = func(s mygo.BarStyle) { icons = s }
+	p.tap("设置")
+	p.at("settings")
+	for _, step := range []struct {
+		label, theme string
+		want         mygo.BarStyle
+	}{
+		{"深色", "dark", mygo.BarStyleLight},
+		{"浅色", "light", mygo.BarStyleDark},
+		{"跟随系统", "system", mygo.BarStyleAuto},
+		{"深色", "dark", mygo.BarStyleLight},
+	} {
+		p.tap(step.label)
+		if icons != step.want || p.v.theme.Peek() != step.theme || p.app.appearance != step.theme {
+			t.Fatalf("theme %s: icons %q, view %q, app %q", step.label, icons, p.v.theme.Peek(), p.app.appearance)
+		}
+	}
+	reopened := newApp(p.app.m, p.app.dir, p.app.files)
+	if reopened.appearance != "dark" {
+		t.Fatalf("saved theme is %q", reopened.appearance)
+	}
+	icons = ""
+	reopened.setBars = p.app.setBars
+	tt := ui.NewTester(func() { reopened.mount() }, 360, 640)
+	defer tt.Close()
+	tt.Advance(200 * time.Millisecond)
+	if icons != mygo.BarStyleLight {
+		t.Fatalf("dark content restored with %q icons", icons)
+	}
+	assertCleanUI(t, tt)
+}
+
 func TestPhoneReviewRechecksDraftAndRejectsStaleSource(t *testing.T) {
 	p := screen(t, "ios", 390, 800, false, sampleYAML)
 	p.f.mu.Lock()

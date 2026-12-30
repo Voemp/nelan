@@ -42,6 +42,7 @@ func Run() {
 		secrets := store.NewSecretStore(keychain{mygo.Secrets}, filepath.Join(dir, "secrets"))
 		m := newSession(runtime.GOOS, secrets, nativeExchange)
 		app = newApp(m, dir, documents{temp: temp, open: mygo.Dialog.Open, save: mygo.Dialog.SaveCopy})
+		app.setBars = mygo.SystemBars.SetStyle
 		if mesh, err := peers.New(dir, secrets, m.localBusy, app.notify); err == nil {
 			app.mesh = mesh
 			m.remote = mesh.Remote
