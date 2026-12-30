@@ -4,13 +4,48 @@
 
 # nelan · 匿连
 
-nelan 是面向 Windows 与 macOS 的多接入点 aTrust 与 EasyConnect 桌面客户端，使用纯 Go 与 [MyGo](https://github.com/egoist/mygo) 原生界面构建。它基于 [zju-connect](https://github.com/Mythologyli/zju-connect) 的公开协议接口同时维护多个接入点会话，并按网关下发的应用资源分流流量。
+nelan 用 Go 和 [MyGo](https://github.com/egoist/mygo) 原生界面管理 Mihomo 配置、检查实际连接和分流结果，也能通过已授权的另一台设备访问网络。桌面端保留了基于 [zju-connect](https://github.com/Mythologyli/zju-connect) 的 aTrust 与 EasyConnect 安全接入，可以独立使用。
 
-## 界面
+本文介绍开发分支。已发布安装包的功能以对应版本说明为准。各平台已验证的范围和仍需实机核对的项目见[验收清单](docs/acceptance.md)。
+
+## 第一次使用
+
+| 入口 | 操作 | 确认前请核对 |
+| --- | --- | --- |
+| 粘贴机场订阅 | 选择使用完整配置或只取节点。纯节点可从新手模板开始。后续更新先生成候选 | 混合端口、默认分流、可选线路、重名和手工改动。保留原有组成员顺序 |
+| 导入已有 YAML | 选择本机文件，查看原文差异、引用、监听与系统影响，通过校验后应用 | 外部依赖、内核自主更新的资源、TUN 和可能对局域网开放的入口 |
+| 使用另一台设备 | 在「设备」登录 Tailscale。主机开启共享并授权该终端，终端选择主机和确认接管范围 | 终端可不持有主机配置。共享出口、安全接入、诊断详情、下载配置分别授权 |
+
+只使用 aTrust 或 EasyConnect 时，点首次启动页的「安全接入」，或在「设置 → 扩展与隐私」启用。原有接入点仍可直接登录。网关资源要加入 Mihomo 分流时，在安全接入页单独预览和确认。
+
+## 桌面工作区
+
+| 页面 | 可以做什么 |
+| --- | --- |
+| 首页 | 查看内核与实际接管状态、最近 60 秒速率、拓扑和最近连接。内核运行时可以同时关闭系统代理和 TUN |
+| 代理 | 按文件顺序浏览、搜索和切换线路，查看定义、组内引用和依赖图。手动组可按核实过的属地、运营商和中转条件授权测量与自动选择 |
+| 连接 | 筛选活跃、已结束和失败记录，查看命中、时序、进程、协议示意与可确认的回程，按需导出 |
+| 规则 | 推演当前配置、比较收藏目标、定位原文。通过「上游差异」比较本地、私有 GitHub 仓库或已授权的设备配置 |
+| 订阅 | 管理多源输入、过滤、脚本、重命名、去重和组分配。节点更新保留无关手改，规则与 DNS 等模块单独合并 |
+| 设备 | 管理组网、共享、逐台授权和终端出口。离线时暂停已接管的转发，恢复前检查服务与授权，切回本机直连需确认 |
+| 诊断 | 从连接或「应用连不上」开始排查。区分实际记录、配置推演和缺失信息。用户发起复测后分别核对规则命中与目标响应 |
+
+在桌面工作区用 `Ctrl + B` 收放侧栏，`Ctrl + K` 全局搜索，`Ctrl + .` 放大或还原编辑器，`Ctrl + ,` 打开设置。编辑器中用 `Ctrl + F` 查找，`Ctrl + S` 进入变更预览。macOS 将 Ctrl 换成 Command。
+
+### 配置、隐私和恢复
+
+- 桌面端以配置目录下的 `mihomo/config.yaml` 为生效原文，外部文件放在相邻的 `resources` 目录。编辑、更新、合并和诊断修正都先预览。历史版本回退也需要确认。首次使用外部配置请核对来源与自主更新行为。
+- 系统代理仅覆盖遵循它的应用。勾选系统代理时使用本机混合端口，切换 TUN 时更新 `tun.enable`。两个入口互斥，可撤销最后一次成功操作。接管失败时查看首页提示，按「重试恢复」处理未完成的操作。远程出口安装失败时，在「设备」核对阻断状态和解除接管的后果。保留恢复日志，避免手动删除。
+- 节点凭据和订阅地址可能存在于 YAML、历史版本和导出的原文中。请限制本机文件权限。上传、拉取、应用独立操作，私有仓库也会保存历史，可选择加密备份。应用登录凭据、仓库授权和组网身份单独管理。
+- 本机排障无需 AI。要向助手分享时，先选择证据、检查脱敏结果并限时授权。七个 MCP 工具和三个 Skill 的使用、权限、审计与撤销见[诊断共享说明](docs/mcp.md)。
+
+## 独立安全接入
+
+### 安全接入界面
 
 [![nelan 界面截图](docs/ui.png)](docs/ui.png)
 
-## 功能
+### 安全接入功能
 
 - 在同一窗口保存并同时连接多个 aTrust 或 EasyConnect 接入点。支持启动自动登录、会话保活和断开后自动重连，断开通知与更新通知分别控制。
 - 按网关下发的应用资源逐项启用或停用分流规则。多个接入点匹配同一目标时，首页会提示冲突并允许指定归属接入点。
@@ -20,7 +55,7 @@ nelan 是面向 Windows 与 macOS 的多接入点 aTrust 与 EasyConnect 桌面�
 - 覆写页生成 Clash 与 Mihomo 的 JS 脚本、YAML 覆写片段和 Rule-Provider 规则集，并按接入点的独立 SOCKS5 端口开关生成 `nelan-<接入点名称>` 节点；接入点配置的 SSH 跳板目标也会纳入规则。路由诊断测试域名、IP 或端口的命中结果。规则集只包含匹配条件，不包含节点和端口。
 - 日志页按级别和关键字筛选系统代理、SOCKS5 与 TUN 的转发、直连和拦截记录。Windows 托盘图标可切换为随任务栏深浅变色的单色图标。macOS 关闭窗口后驻留菜单栏。应用内更新由 `mygo.Updater` 校验 Ed25519 与 ML-DSA-65（FIPS 204）混合签名，并支持 bsdiff 增量更新。设置页可控制检查间隔、通知、托盘角标和自动下载。
 
-## 各协议支持情况
+## 安全接入协议支持情况
 
 目前支持 aTrust 与 EasyConnect。两种协议共用同一套多接入点、应用分流、SOCKS5、系统代理和 TUN 功能，登录和验证方式的差异如下。
 
@@ -65,10 +100,15 @@ nelan 是面向 Windows 与 macOS 的多接入点 aTrust 与 EasyConnect 桌面�
 | :--- | :--- | :--- |
 | macOS | 13.0（Ventura）或更高版本 | Apple Silicon、Intel |
 | Windows | Windows 10 或更高版本 | x64、ARM64 |
+| Linux | 原生桌面，系统代理适配 GNOME 和 KDE Plasma | x64、ARM64 |
+| Android | 系统 VPN、TUN 和具备相应权限的独立 root TUN | arm64、x86_64 |
+| iOS | 17.0 起，需 Packet Tunnel 扩展及相应授权，待签名实测 | 真机与模拟器构建见下方说明 |
 
-目前只提供 Windows 与 macOS 桌面版，不提供 Linux 版本。TUN 模式需要管理员权限。Windows 在启用时弹出管理员授权窗口，macOS 可在启用时单次授权或安装网络助手复用授权。SOCKS5、接入点管理和覆写功能不需要管理员权限。
+桌面 TUN 需要系统网络权限。独立安全接入的专用 TUN 在 Windows 可申请管理员授权，macOS 可单次授权或安装网络助手。Mihomo 的 TUN 另行检查权限、路由和恢复记录。SOCKS5、接入点管理和覆写功能不需要管理员权限。
 
-## 安装
+移动端优先使用可自包含的配置，连接前需明确 DNS 上游并确认系统接管范围。Android 的系统 VPN 与 TUN 都经系统授权，普通安装缺少独立 root TUN 所需的权限时会明确拒绝。移动端作为远程终端时，仅为手动指定本机 SOCKS5 的应用转发 TCP，离开前台暂停。移动内核兼容范围与限制见[移动端配置](mobile/core/README.md#配置边界)。
+
+## 已发布桌面版本安装
 
 推荐从 [GitHub Releases](https://github.com/Voemp/nelan/releases/latest) 获取预构建安装包。
 
@@ -98,9 +138,9 @@ curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | 
 
 如需自选位置，可将磁盘映像中的 `nelan.app` 拖到目标文件夹。使用脚本时可将上方命令末尾的 `| sh` 改为 `| NELAN_INSTALL_DIR="$HOME/Apps" sh`。再次用脚本安装时请指定同一文件夹。
 
-## 快速上手
+## 安全接入快速上手
 
-1. 打开 nelan，在首页点击「添加接入点」。
+1. 打开「安全接入」，启用后点击「添加接入点」。
 2. 选择 aTrust 或 EasyConnect，填写接入点名称和网关地址。网关地址只接受域名或 IPv4。aTrust 网关开启服务隐身时先填写安全码，离开网关地址行或点击「检测」后，选择网关返回的认证方式和认证域。EasyConnect 可按需展开「硬件认证（auth/hid）」自定义设备 MAC 和主机名。
 3. 填写凭据并保存，点击接入点卡片上的「登录」，按弹窗完成二次验证、设备绑定或密码修改。
 4. 在「应用」页核对网关下发的应用列表，按需开关单个应用的分流。
@@ -116,7 +156,7 @@ curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | 
 - 认证域。aTrust 点击「检测」后读取网关支持的主认证方式和认证域。离线时可手动输入域标识，或保留「自动（网关默认）」。
 - 空闲保活。aTrust 默认每 60 秒刷新一次会话，可在「设置」的「健康检查与重连」中调整为 15 至 3600 秒。续期成功时已有连接保持在线，新连接使用更新后的会话。EasyConnect 每 60 秒独立保活。保活仍受网关的会话期限、空闲策略和二次验证要求限制。开启「连接断开时自动重连」后，检测到会话过期会重新登录，需要手动验证的步骤会在弹窗中提示。
 
-## 网络模式与安全约束
+## 独立安全接入的网络模式与安全约束
 
 | 模式 | 范围 | 互斥关系 | 权限与限制 |
 | :--- | :--- | :--- | :--- |
@@ -161,13 +201,18 @@ curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | 
 ### 运行与构建
 
 ```sh
-# 直接运行开发版
+# 在根目录准备当前平台的内核、诊断助手、许可和 Skill
+go run ./scripts/mihomo -bundle
+
+# 运行桌面开发版
 go run .
 
 # 为当前平台构建可分发产物，输出到 build/
 go tool mygo build
 
 # 交叉构建 Windows 平台
+go run ./scripts/mihomo -bundle -os windows -arch amd64
+go run ./scripts/mihomo -bundle -os windows -arch arm64
 go tool mygo build -platform windows/amd64,windows/arm64
 
 # 为 MyGo 生成的 install.ps1 启用目录选择并同步 SHA256SUMS
@@ -176,6 +221,8 @@ pwsh -NoProfile -File scripts/windows/test-install.ps1
 ```
 
 在非 Windows 环境构建 Windows 安装程序需要安装 NSIS，例如 `brew install makensis` 或 `apt install nsis`。不需要安装程序时可加 `-skip-installer`。macOS 代码签名与 `.dmg` 打包需要在 macOS 环境中执行。
+
+桌面端锁定 Mihomo v1.19.36。资源位置、Unix 执行权限和签名要求见[桌面打包](scripts/mihomo/README.md)。移动端用独立模块构建内嵌核心，分别按 [Android 构建与验证](mobile/android/README.md) 和 [iOS 构建与验证](mobile/ios/README.md) 操作。
 
 替换 `internal/assets/logo_hd.png` 后运行 `go generate ./internal/assets`，会同步生成带留白的 macOS Dock 图标和 `.icns` 文件。
 
@@ -194,7 +241,7 @@ go tool mygo vet ./internal/ui
 go tool mygo vet ./internal/ui/kit
 ```
 
-真实窗口端到端测试需要启用 `e2e` 构建标签。设置 `NELAN_SCREENSHOT_DIR` 可导出测试截图。
+真实窗口测试需要启用 `e2e` 构建标签。先将 `NELAN_MIHOMO_TEST_BINARY` 设为当前平台包内内核的绝对路径，未设置时真实内核用例会跳过。设置 `NELAN_SCREENSHOT_DIR` 可导出测试截图。测试只使用临时配置和受控回环服务。
 
 ```sh
 go test -tags e2e -v ./tests/...
@@ -206,6 +253,7 @@ go test -tags e2e -v ./tests/...
 | :--- | :--- |
 | `NELAN_CONFIG_DIR` | 指定独立的配置与恢复日志目录，用于隔离真实用户配置 |
 | `NELAN_DISABLE_AUTO_UPDATE` | 设为 `1` 时跳过启动、定时和事件触发的自动更新检查，手动检查仍可用 |
+| `NELAN_MIHOMO_TEST_BINARY` | 指定测试用 Mihomo 的绝对路径，如仓库下的 `resources/windows-amd64/bin/mihomo.exe` |
 | `NELAN_SCREENSHOT_DIR` | 运行 `-tags e2e` 测试时导出窗口截图的目标目录 |
 | `MYGO_UPDATER_PRIVATE_KEY` | 发布构建时签名更新归档与生成增量补丁的 Ed25519 私钥 |
 | `MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65` | 发布构建时附加 FIPS 204 混合后量子签名的 ML-DSA-65 私钥 |
@@ -218,16 +266,31 @@ go test -tags e2e -v ./tests/...
 .
 ├── main.go                 # 进程入口，调用 desktop.Run()
 ├── mygo.json               # MyGo 应用元数据、许可证与签名更新配置
+├── cmd/nelan-mcp/          # 本机只读诊断助手
+├── scripts/mihomo/         # 桌面资源构建与检查
+├── mobile/                 # 移动端内核、Android 与 iOS 构建
 ├── internal/
+│   ├── access/             # 安全接入资源、授权与退出阻断
 │   ├── app/                # 核心服务、多接入点会话、路由诊断、网络模式与日志
 │   ├── assets/             # 图标、字标与图标生成器
+│   ├── assist/             # 证据脱敏、会话授权和审计
+│   ├── client/             # 桌面配置事务、运行快照与接管恢复
+│   ├── configsync/         # 上游比较、合并与加密备份
 │   ├── desktop/            # 窗口、托盘、TUN 启动与生命周期
 │   │   └── updater/        # 基于 mygo.Updater 的应用内更新状态机
+│   ├── device/             # 设备、组网、转发与会话证据
+│   ├── diagnosis/          # 本机诊断与复测
+│   ├── mihomo/             # 桌面内核进程和控制接口
+│   ├── mobile/             # 触摸工作区和原生模块
 │   ├── network/            # 回环 SOCKS5 与 HTTP CONNECT 代理
 │   │   ├── routing/        # 规则编译、目标匹配、冲突检测与覆写生成
 │   │   └── tun/            # sing-tun 虚拟网卡与 gVisor IPv4 TCP 协议栈
-│   ├── platform/           # Windows 与 macOS 系统代理和路由管理
+│   ├── platform/           # 桌面系统代理、路由管理和恢复日志
+│   ├── policy/             # 规则推演与收藏目标
+│   ├── profile/            # YAML 原文、差异与版本历史
 │   ├── store/              # 原子配置持久化与系统凭据库封装
+│   ├── subscription/       # 订阅输入、候选生成与选路
+│   ├── traffic/            # 连接记录、证据与速率
 │   ├── ui/                 # MyGo 原生界面与 kit 组件库
 │   └── vpn/                # aTrust 与 EasyConnect 协议适配、认证和保活
 ├── tests/
@@ -246,6 +309,8 @@ nelan 采用 [GNU Affero General Public License v3.0](LICENSE) 开源许可。
 项目使用或参考了以下开源项目：
 
 - [MyGo](https://github.com/egoist/mygo)，纯 Go 跨平台桌面图形界面框架与签名更新工具链。
+- [Mihomo](https://github.com/MetaCubeX/mihomo)，代理和分流内核。
+- [Tailscale](https://github.com/tailscale/tailscale)，应用内组网。
 - [zju-connect](https://github.com/Mythologyli/zju-connect)，aTrust 与 EasyConnect 协议及隧道底层实现。
 - [sing-tun](https://github.com/SagerNet/sing-tun)，跨平台 TUN 虚拟网卡实现。
 - [gVisor](https://github.com/google/gvisor)，用户态网络协议栈。
