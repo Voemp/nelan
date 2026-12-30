@@ -630,7 +630,7 @@ func TestControlHeightsUnifiedInPages(t *testing.T) {
 	}
 	tt.Frame()
 
-	for _, name := range []string{"接入点范围", "代理节点名称", "路由测试目标", "测试路由", "复制覆写"} {
+	for _, name := range []string{"接入点范围", "代理名称", "路由测试目标", "测试路由", "复制覆写"} {
 		r, ok := tt.Find(name)
 		if !ok {
 			t.Fatalf("覆写页面未找到控件 %q", name)

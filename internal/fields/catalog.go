@@ -80,10 +80,10 @@ var catalog = map[string]Field{
 	"dns.fake-ip-range":           dns.field("虚拟地址池", "为 fake-ip 模式提供临时地址范围。", "IPv4 CIDR", "检查是否与局域网、其他 VPN 或虚拟接口网段重叠。", "fake-ip-range: 198.18.0.1/16"),
 	"dns.fake-ip-filter":          dns.field("虚拟地址筛选", "按配置的筛选模式决定哪些目标使用虚拟地址。", "域名模式或规则列表", "核对 fake-ip-filter-mode，检查依赖真实地址的应用。", ""),
 	"dns.default-nameserver":      dns.field("引导解析器", "用于解析上游 DNS 服务器自身的域名。", "以 IP 地址指定的解析器列表", "检查解析服务器的寻址是否依赖了自身。", ""),
-	"dns.proxy-server-nameserver": dns.field("节点域名解析器", "指定解析代理节点服务器域名时使用的上游。", "解析器列表", "检查节点建连前能否完成解析，避免依赖尚未建立的代理。", ""),
+	"dns.proxy-server-nameserver": dns.field("节点域名解析器", "指定解析代理服务器域名时使用的上游。", "解析器列表", "检查节点建连前能否完成解析，避免依赖尚未建立的代理。", ""),
 	"dns.nameserver-policy":       dns.field("按域名选择解析器", "为匹配特定条件的域名指定解析服务器。", "条件到解析器的映射", "优先于普通 nameserver，检查目标域名匹配的条件。", ""),
 
-	"proxies":                node.field("代理节点", "按文件顺序列出可用于出站的节点定义。", "节点映射列表", "改名或移除节点前检查组成员、规则和中转引用。", ""),
+	"proxies":                node.field("代理", "按文件顺序列出可用于出站的节点定义。", "节点映射列表", "改名或移除节点前检查组成员、规则和中转引用。", ""),
 	"proxies[]":              node.field("节点定义", "此项描述一个出站节点及其协议参数。", "节点映射", "所需字段由协议和传输方式决定。", ""),
 	"proxies[].name":         node.field("节点名称", "策略组和规则可使用此名称引用节点。", "唯一名称", "重命名时需检查所有引用和已记住的选择。", "name: 示例节点"),
 	"proxies[].type":         node.field("代理协议", "决定客户端如何连接和使用该节点。", "如 trojan、socks5、ss、vmess", "认证、传输和 TLS 参数随协议变化。", "type: socks5"),

@@ -71,7 +71,7 @@ func TestAutomaticSelectionConsentConfirmationEvidenceAndUndo(t *testing.T) {
 	w.reviewSelection(false)
 	probes.check(t, nil)
 	if len(w.selected) != 0 || !w.HasText("4 个节点符合条件") || !w.HasText("最多 12 次探测") ||
-		!w.HasText("搜索和折叠不缩小范围") || !w.HasText("嵌套策略组") || !w.HasText("不是代理节点") || !w.HasText(testTarget) {
+		!w.HasText("搜索和折叠不缩小范围") || !w.HasText("嵌套策略组") || !w.HasText("不属于可选代理") || !w.HasText(testTarget) {
 		t.Fatal(w.selected, w.Texts())
 	}
 	w.click("修改条件")

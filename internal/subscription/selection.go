@@ -24,11 +24,11 @@ type Facts struct {
 func (p Policy) excluded(name, protocol, relay string, facts Facts) string {
 	switch strings.ToLower(protocol) {
 	case "direct", "reject", "reject-drop", "rejectdrop", "dns", "pass", "pass-rule", "passrule", "compatible":
-		return "不是代理节点"
+		return "不属于可选代理"
 	}
 	switch {
 	case name == "" || builtin(name):
-		return "不是代理节点"
+		return "不属于可选代理"
 	case p.Fixed != "" && p.Fixed != name:
 		return "已固定其他线路"
 	case p.NoRelay && relay != "":

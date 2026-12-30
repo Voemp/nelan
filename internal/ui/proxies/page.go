@@ -415,7 +415,7 @@ func (p *page) list() {
 					p.strip(r)
 				}
 			}).Header(row.header).RowStyle(s.Of(s.Padding(0), s.Radius(0))).
-				Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0)).Label("代理节点")
+				Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0)).Label("代理")
 			list.Element.Key("proxies-list").TrackScroll(p.scroll)
 			// The width resolves after mounting, and only then is the number of
 			// columns known. A normal refresh must not steal the user's scroll.

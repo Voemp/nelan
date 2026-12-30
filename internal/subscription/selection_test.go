@@ -27,7 +27,7 @@ func TestExclusionBeforeProbingMatchesChoose(t *testing.T) {
 	}
 	for _, proto := range []string{"Direct", "PassRule", "RejectDrop", "Compatible"} {
 		o.Type = proto
-		if reason := (Policy{}).Exclusion(o); reason != "不是代理节点" {
+		if reason := (Policy{}).Exclusion(o); reason != "不属于可选代理" {
 			t.Errorf("policy admitted %q: %q", proto, reason)
 		}
 	}

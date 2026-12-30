@@ -135,7 +135,7 @@ func (a *autoSession) form(d autoDraft) {
 		case d.route.Get() == via && strings.TrimSpace(d.relay.Get()) == "":
 			return "请填写指定中转的完整名称。"
 		case d.route.Get() == direct || d.route.Get() == unknown:
-			return "自动选择只比较代理节点，请明确更换当前的路径条件。"
+			return "自动选择只比较可用代理。请先调整路径条件。"
 		}
 		return ""
 	}

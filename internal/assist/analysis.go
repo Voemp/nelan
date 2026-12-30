@@ -75,7 +75,7 @@ var fields = map[string]definition{
 	"dns.enable":                 {"启用内核 DNS 处理", "DNS", "影响经内核解析的查询", "true|false"},
 	"dns.enhanced-mode":          {"选择 DNS 增强模式", "DNS", "影响域名与目标地址的映射", "fake-ip|redir-host"},
 	"proxies[].port":             {"代理服务器端口", "代理出站", "改变连接代理服务器所用端口，目标服务端口不变", "port"},
-	"proxies[].type":             {"代理节点使用的传输协议", "代理出站", "协议需要与服务端及认证参数匹配", "trojan|socks5|http|ss|vmess|vless|hysteria2|tuic"},
+	"proxies[].type":             {"代理使用的传输协议", "代理出站", "协议需要与服务端及认证参数匹配", "trojan|socks5|http|ss|vmess|vless|hysteria2|tuic"},
 	"proxies[].tls":              {"为代理连接启用 TLS", "TLS", "改变与代理服务器的握手要求", "true|false"},
 	"proxies[].skip-cert-verify": {"跳过代理服务器证书校验", "TLS", "启用后无法可靠验证代理服务器身份", "true|false"},
 }

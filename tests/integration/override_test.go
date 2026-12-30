@@ -152,7 +152,7 @@ func TestOverridePageAndRouteTester(t *testing.T) {
 	tt.Frame()
 
 	// Change proxy node name
-	if err := tt.Click("代理节点名称"); err != nil {
+	if err := tt.Click("代理名称"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Key(ui.Cmd, ui.KeyA)
@@ -404,7 +404,7 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 		}
 	}
 	assertNoGuideText("JS")
-	for _, wantText := range []string{"接入点范围", "代理节点名称", "规则筛选", "输出格式"} {
+	for _, wantText := range []string{"接入点范围", "代理名称", "规则筛选", "输出格式"} {
 		if !tt.HasText(wantText) {
 			t.Fatalf("覆写控制卡片缺少标签 %q：%v", wantText, tt.Texts())
 		}
@@ -414,12 +414,12 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 	if !ok || scopeRect.H != 36 {
 		t.Fatalf("接入点范围控件异常：ok=%v rect=%+v", ok, scopeRect)
 	}
-	proxyRect, ok := tt.Find("代理节点名称")
+	proxyRect, ok := tt.Find("代理名称")
 	if !ok || proxyRect.H != 36 {
-		t.Fatalf("代理节点名称控件异常：ok=%v rect=%+v", ok, proxyRect)
+		t.Fatalf("代理名称控件异常：ok=%v rect=%+v", ok, proxyRect)
 	}
 	if math.Abs(float64(scopeRect.Y-proxyRect.Y)) > 0.5 {
-		t.Fatalf("接入点范围 (Y=%.1f) 与代理节点名称 (Y=%.1f) 未垂直对齐", scopeRect.Y, proxyRect.Y)
+		t.Fatalf("接入点范围 (Y=%.1f) 与代理名称 (Y=%.1f) 未垂直对齐", scopeRect.Y, proxyRect.Y)
 	}
 
 	previewRect, ok := tt.Find("覆写代码预览")
@@ -440,8 +440,8 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 		}
 	}
 
-	if info, found := tt.AccessByRole(ui.RoleTextField, "代理节点名称"); !found || info.Disabled {
-		t.Fatalf("JS 模式下代理节点名称应可用：found=%v info=%+v", found, info)
+	if info, found := tt.AccessByRole(ui.RoleTextField, "代理名称"); !found || info.Disabled {
+		t.Fatalf("JS 模式下代理名称应可用：found=%v info=%+v", found, info)
 	}
 
 	// 2. YAML mode: no guide comments, proxy name stays enabled.
@@ -450,8 +450,8 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 	}
 	tt.Advance(240 * time.Millisecond)
 	assertNoGuideText("YAML")
-	if info, found := tt.AccessByRole(ui.RoleTextField, "代理节点名称"); !found || info.Disabled {
-		t.Fatalf("YAML 模式下代理节点名称应可用：found=%v info=%+v", found, info)
+	if info, found := tt.AccessByRole(ui.RoleTextField, "代理名称"); !found || info.Disabled {
+		t.Fatalf("YAML 模式下代理名称应可用：found=%v info=%+v", found, info)
 	}
 
 	// 3. RuleSet mode: no guide comments, proxy name disabled with hint.
@@ -463,8 +463,8 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 	if !tt.HasText("（规则集不使用）") {
 		t.Fatalf("规则集模式缺少禁用提示：%v", tt.Texts())
 	}
-	if info, found := tt.AccessByRole(ui.RoleTextField, "代理节点名称"); !found || !info.Disabled {
-		t.Fatalf("规则集模式下代理节点名称应禁用：found=%v info=%+v", found, info)
+	if info, found := tt.AccessByRole(ui.RoleTextField, "代理名称"); !found || !info.Disabled {
+		t.Fatalf("规则集模式下代理名称应禁用：found=%v info=%+v", found, info)
 	}
 
 	// Switching back to YAML re-enables proxy name input and hides RuleSet hint.
@@ -473,8 +473,8 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 	}
 	tt.Advance(240 * time.Millisecond)
 	assertNoGuideText("YAML")
-	if info, found := tt.AccessByRole(ui.RoleTextField, "代理节点名称"); !found || info.Disabled {
-		t.Fatalf("切回 YAML 模式后代理节点名称应恢复可用：found=%v info=%+v", found, info)
+	if info, found := tt.AccessByRole(ui.RoleTextField, "代理名称"); !found || info.Disabled {
+		t.Fatalf("切回 YAML 模式后代理名称应恢复可用：found=%v info=%+v", found, info)
 	}
 	if tt.HasText("（规则集不使用）") {
 		t.Fatalf("切回 YAML 模式后状态未还原：%v", tt.Texts())

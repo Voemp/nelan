@@ -363,14 +363,14 @@ func (w *workspace) renderOverridePage() {
 						kit.TextField(w.overrideProxyName,
 							kit.WithPlaceholder("默认 nelan"),
 							kit.WithKey("input-override-proxy-name"),
-							kit.WithAriaLabel("代理节点名称"),
+							kit.WithAriaLabel("代理名称"),
 							kit.WithInputSize(kit.SizeMD),
 							kit.WithFullWidth(),
 							kit.WithDisabled(isRuleSet),
 							kit.WithStyle(style.Disabled(style.Cursor(style.CursorDefault))),
 						)
 						ui.Row().Style(style.Height(18), style.Align(style.Center), style.Gap(4)).Children(func() {
-							ui.Text("代理节点名称").Style(overrideFieldLabelStyle)
+							ui.Text("代理名称").Style(overrideFieldLabelStyle)
 							ui.Show(isRuleSet, func() {
 								ui.Text("（规则集不使用）").Style(
 									style.FontSize(11.5),

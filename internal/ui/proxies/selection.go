@@ -75,14 +75,14 @@ func (c *catalog) exclusion(group string, o subscription.Observation, policy sub
 	case c.groups[o.Name] != nil || live.All != nil || groupProtocol(o.Type):
 		return "嵌套策略组，由内核选路"
 	case isBuiltin(o.Name) || o.Name == "." || o.Name == "..":
-		return "不是代理节点"
+		return "不属于可选代理"
 	case o.Type == "":
 		return "内核未报告节点类型"
 	case live.Name != "" && live.Name != o.Name || o.RelayUnknown && c.nodes[o.Name].Name != "":
 		return "无法核实同名节点来源"
 	}
 	if n, ok := c.nodes[o.Name]; ok && !concrete(n) {
-		return "无法确认代理节点定义"
+		return "无法确认节点定义"
 	}
 	return policy.Exclusion(o)
 }
