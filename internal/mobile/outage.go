@@ -62,17 +62,22 @@ func (q *outageInbox) action(exit device.ExitSelection, action string) {
 	q.signal()
 }
 
-func (q *outageInbox) dismiss(exit device.ExitSelection) {
+// The exit can recover while Android has no mounted Activity. Remember the
+// revision even if its matching notification callback has not arrived yet.
+func (q *outageInbox) retireThrough(revision uint64) {
 	q.mu.Lock()
-	if exit.Revision <= q.retired || q.event.ExitSelection != exit {
+	if revision <= q.retired {
 		q.mu.Unlock()
 		return
 	}
-	q.retired = exit.Revision
-	q.event, q.request = device.Notification{}, nil
+	q.retired = revision
+	if q.event.Revision <= revision {
+		q.event, q.request = device.Notification{}, nil
+	}
 	q.mu.Unlock()
+	q.signal()
 	if q.retire != nil {
-		go q.retire(exit.Revision)
+		go q.retire(revision)
 	}
 }
 
@@ -116,7 +121,7 @@ func (v *phoneView) syncOutage() {
 	v.remote.Set(remote)
 	if n.Revision == 0 || !remote || v.mesh.Selection() != n.ExitSelection {
 		v.notice.Set(device.Notification{})
-		q.dismiss(n.ExitSelection)
+		q.retireThrough(n.Revision)
 		return
 	}
 	v.notice.Set(n)
@@ -142,7 +147,7 @@ func (v *phoneView) openOutage(exit device.ExitSelection, action string) {
 	if !ui.Untrack(v.canOpenOutage) || !exit.Blocked || v.notice.Peek().ExitSelection != exit {
 		return
 	}
-	v.alerts.dismiss(exit)
+	v.alerts.retireThrough(exit.Revision)
 	v.notice.Set(device.Notification{})
 	if !v.mesh.Remote() || v.mesh.Selection() != exit {
 		return

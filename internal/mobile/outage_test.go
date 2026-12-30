@@ -55,6 +55,34 @@ func drop(rev uint64) device.Notification {
 		Title: "家中主机 A 暂时不可用", Body: "已暂停经 A 转发的流量。恢复连接后将自动继续。"}
 }
 
+func TestOutageRecoveredWithoutMountedScreen(t *testing.T) {
+	m, _, _ := phone(t, "ios")
+	a := newApp(m, t.TempDir(), documents{})
+	mesh := &outageMesh{events: make(chan struct{}, 1)}
+	a.mesh = mesh
+	shown := 0
+	a.alerts.show = func(device.Notification, func(device.ExitSelection, string)) { shown++ }
+	first, next := drop(4), drop(6)
+	mesh.change(first.ExitSelection)
+	a.alerts.retireThrough(first.Revision)
+	a.notify(first)
+	if shown != 0 {
+		t.Fatal("late callback showed retired outage")
+	}
+	mesh.change(next.ExitSelection)
+	a.notify(next)
+	a.alerts.action(next.ExitSelection, "direct")
+	a.alerts.retireThrough(first.Revision + 1)
+	if shown != 1 || a.alerts.event != next || a.alerts.request == nil {
+		t.Fatal("earlier recovery withdrew newer action")
+	}
+	a.alerts.retireThrough(next.Revision)
+	a.alerts.action(next.ExitSelection, "direct")
+	if a.alerts.event.Revision != 0 || a.alerts.request != nil {
+		t.Fatal("outage survived recovery with no Activity")
+	}
+}
+
 func notificationScreen(t *testing.T, prepare func(*phoneApp)) (*phoneHarness, *outageMesh) {
 	m, f, _ := phone(t, "android")
 	peers := &outageMesh{events: make(chan struct{}, 1)}

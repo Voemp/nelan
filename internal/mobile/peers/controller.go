@@ -64,8 +64,9 @@ type Controller struct {
 
 // New does not connect or bind a port. localBusy must report true for active,
 // pending or unknown VPN/TUN state. A missing callback also prevents forwarding.
-func New(dir string, secrets store.Secrets, localBusy func() bool, notify func(device.Notification)) (*Controller, error) {
-	service, err := device.New(device.Options{Dir: dir, Secrets: secrets, Hostname: "nelan-mobile", Notify: notify})
+func New(dir string, secrets store.Secrets, localBusy func() bool, notify func(device.Notification), retire func(uint64)) (*Controller, error) {
+	service, err := device.New(device.Options{Dir: dir, Secrets: secrets, Hostname: "nelan-mobile",
+		Notify: notify, RetireNotification: retire})
 	if err != nil {
 		return nil, err
 	}

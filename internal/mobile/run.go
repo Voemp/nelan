@@ -56,7 +56,7 @@ func Run() {
 			}
 			app.alerts.retire = banner.RetireThrough
 		}
-		if mesh, err := peers.New(dir, secrets, m.localBusy, app.notify); err == nil {
+		if mesh, err := peers.New(dir, secrets, m.localBusy, app.notify, app.alerts.retireThrough); err == nil {
 			app.mesh = mesh
 			m.remote = mesh.Remote
 		}

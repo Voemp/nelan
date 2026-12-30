@@ -18,7 +18,7 @@ import (
 )
 
 func TestNewAndCloseRemainOffline(t *testing.T) {
-	c, err := New(t.TempDir(), nil, nil, nil)
+	c, err := New(t.TempDir(), nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestNewAndCloseRemainOffline(t *testing.T) {
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New("", nil, nil, nil); err == nil {
+	if _, err := New("", nil, nil, nil, nil); err == nil {
 		t.Fatal("empty data directory accepted")
 	}
 }

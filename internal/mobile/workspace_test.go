@@ -50,7 +50,7 @@ func screen(t *testing.T, platform string, w, h float32, dark bool, raw string) 
 		}
 		return "done", err
 	}})
-	mesh, err := peers.New(dir, keys, m.localBusy, p.app.notify)
+	mesh, err := peers.New(dir, keys, m.localBusy, p.app.notify, p.app.alerts.retireThrough)
 	if err != nil {
 		t.Fatal(err)
 	}
