@@ -242,6 +242,30 @@ rules:
 	w.press("change-undo")
 	waitChoice("Zulu", false)
 
+	// Follow both sides of a group membership, including an explicit
+	// request to locate its reference and then its definition. Neither
+	// navigation nor inspection should select a different node.
+	w.press("proxies-dependencies")
+	w.wait("dependency-objects")
+	w.pressLabel("查看策略组 备用")
+	w.wait("dependency-links")
+	w.pressLabel("定位组成员 2 · Alpha")
+	w.until("小编辑器定位组内引用", func(tr autoTree) bool { return treeHasLabel(tr, "查看说明 · 组内引用") })
+	w.pressLabel("追踪组成员 2 · Alpha")
+	w.pressLabel("定位定义")
+	w.until("两处反向引用", func(tr autoTree) bool {
+		return treeHasLabel(tr, "查看说明 · 节点定义") && treeHasLabel(tr, "追踪组成员 1 · 默认") && treeHasLabel(tr, "追踪组成员 2 · 备用")
+	})
+	w.shot("subscription-dependencies")
+	w.pressLabel("上一级")
+	w.pressLabel("被引用")
+	w.pressLabel("追踪规则出口 · 规则 1")
+	w.pressLabel("定位定义")
+	w.until("小编辑器定位来源规则", func(tr autoTree) bool { return treeHasLabel(tr, "查看说明 · 目标地址段") })
+	w.shot("subscription-rule-reference")
+	w.pressLabel("返回代理")
+	waitChoice("Zulu", false)
+
 	w.press("nav-rules")
 	w.until("按来源顺序展示规则", func(tr autoTree) bool {
 		first, ok := visibleLabel(tr, "第 1 条，IP-CIDR,127.0.0.1/32,备用,no-resolve")
