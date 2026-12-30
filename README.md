@@ -106,6 +106,8 @@ nelan 用 Go 和 [MyGo](https://github.com/egoist/mygo) 原生界面管理 Mihom
 
 桌面 TUN 需要系统网络权限。独立安全接入的专用 TUN 在 Windows 可申请管理员授权，macOS 可单次授权或安装网络助手。Mihomo 的 TUN 另行检查权限、路由和恢复记录。SOCKS5、接入点管理和覆写功能不需要管理员权限。
 
+Linux 上若内核意外退出，请先保留客户端和恢复日志。客户端会检查本次接管期间实际收到的策略变更，遇到冲突会暂停清理。确认冲突已解除后可点「重试恢复」。重启客户端后只核对释放结果，详见 [Linux TUN 释放条件](internal/mihomo/README.md#linux-tun-释放)。
+
 移动端优先使用可自包含的配置，连接前需明确 DNS 上游并确认系统接管范围。Android 的系统 VPN 与 TUN 都经系统授权，普通安装缺少独立 root TUN 所需的权限时会明确拒绝。移动端作为远程终端时，仅为手动指定本机 SOCKS5 的应用转发 TCP，离开前台暂停。移动内核兼容范围与限制见[移动端配置](mobile/core/README.md#配置边界)。
 
 ## 已发布桌面版本安装
